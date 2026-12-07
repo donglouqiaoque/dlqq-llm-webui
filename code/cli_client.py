@@ -18,20 +18,45 @@ import uuid
 import cli_logs
 
 
-def _read_output(pipe, log, capture):
+def _codex_summary(line, on_summary):
+    # exec 的 JSONL 和诊断日志共用管道，只转发 CLI 明确输出的思考摘要。
+    if not line.startswith("{"):
+        return
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return
+    if event.get("type") != "item.completed":
+        return
+    item = event.get("item")
+    if isinstance(item, dict) and item.get("type") == "reasoning":
+        text = item.get("text")
+        if isinstance(text, str) and text.strip():
+            on_summary(text)
+
+
+def _read_output(pipe, log, capture, on_summary=None):
     # read1 不等待换行；增量解码保留跨块 UTF-8、回车、退格和 ANSI 序列。
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     parts = []
     tail = ""
+    pending = ""
     while raw := pipe.read1(16384):
         text = decoder.decode(raw)
         log.write(text)
+        if on_summary:
+            lines = (pending + text).split("\n")
+            pending = lines.pop()
+            for line in lines:
+                _codex_summary(line.strip(), on_summary)
         if capture:
             parts.append(text)
         else:
             tail = (tail + text)[-600:]
     final = decoder.decode(b"", final=True)
     log.write(final)
+    if on_summary:
+        _codex_summary((pending + final).strip(), on_summary)
     return "".join(parts) + final if capture else (tail + final)[-600:]
 
 
@@ -45,13 +70,14 @@ def _write_prompt(pipe, prompt):
             raise
 
 
-def _run_logged(args, log, *, timeout, cwd=None, prompt=None, poll=None, catalog=False):
+def _run_logged(args, log, *, timeout, cwd=None, prompt=None, poll=None, catalog=False,
+                on_summary=None):
     # 生成命令的两个输出流接到同一管道，保留写入顺序。目录命令单独解析 stdout JSON。
     with subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE if prompt is not None else subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE if catalog else subprocess.STDOUT,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                           start_new_session=os.name != "nt") as proc, ThreadPoolExecutor(max_workers=2) as io:
-        output = io.submit(_read_output, proc.stdout, log, catalog)
+        output = io.submit(_read_output, proc.stdout, log, catalog, on_summary)
         other = None
         if catalog:
             other = io.submit(_read_output, proc.stderr, log, False)
@@ -110,7 +136,7 @@ def _codex_path():
     return shutil.which("codex.exe")
 
 
-def _codex_reply(executable, model, messages, tools, poll, effort, log):
+def _codex_reply(executable, model, messages, tools, poll, effort, log, on_summary=None):
     request = {"messages": messages}
     instructions = "Answer the latest user message using the supplied conversation history."
     with tempfile.TemporaryDirectory(prefix="dlqq-cli-") as folder:
@@ -156,7 +182,8 @@ def _codex_reply(executable, model, messages, tools, poll, effort, log):
             args.extend(["--output-schema", str(schema_path)])
         prompt = (instructions + "\n" + json.dumps(request, ensure_ascii=False)).encode("utf-8")
         try:
-            result = _run_logged(args + ["-"], log, cwd=folder, prompt=prompt, poll=poll, timeout=600)
+            result = _run_logged(args + ["-"], log, cwd=folder, prompt=prompt, poll=poll,
+                                 timeout=600, on_summary=on_summary)
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError("Codex CLI 响应超时") from exc
         if result is None:
@@ -270,7 +297,7 @@ def model_info(name):
     raise ValueError(f"CLI 模型 {slug} 不在当前目录中，请重新检测或选择模型")
 
 
-def reply(name, messages, tools, poll, thinking=None, source="对话"):
+def reply(name, messages, tools, poll, thinking=None, source="对话", on_summary=None):
     info = model_info(name)
     label, locate, generate, _, _ = ADAPTERS[name.partition("/")[0]]
     with cli_logs.call(f"{source} · {label} exec · {info['model'] or '默认模型'}") as log:
@@ -284,7 +311,8 @@ def reply(name, messages, tools, poll, thinking=None, source="对话"):
                 raise ValueError(f"{label} 当前只支持文本会话")
         try:
             effort = thinking if thinking in (info["thinking"].get("values") or []) else None
-            return generate(executable, info["model"], messages, tools, poll, effort, log)
+            return generate(executable, info["model"], messages, tools, poll, effort, log,
+                            on_summary=on_summary)
         except (BrokenPipeError, ConnectionResetError):
             raise
         except OSError as exc:

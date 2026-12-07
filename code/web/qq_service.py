@@ -22,7 +22,7 @@ import qq_client
 
 from webui_mcp import ensure_mcp_client, load_mcp_servers
 from qq_workspaces import QQ_SPACES
-from webui_sessions import load_session, remove_session_files
+from webui_sessions import load_session, remove_session_files, save_qq_turn
 from webui_state import CACHE_DIR, HUB, STATE, AGENT_INBOX, AGENT_INBOX_LOCK
 
 QQ_CONFIG_FILE = os.path.join(CACHE_DIR, "qq_bot.json")
@@ -38,44 +38,137 @@ SEND_FILE_TOOL = {"type": "function", "function": {
 
 
 class QQTurn:
-    """QQ 没有浏览器代写步骤，按 Agent 回放格式收集本轮 SSE。"""
-    def __init__(self):
+    """将 Agent 的事件流同步到 QQ 页，按同一轮次 ID 更新会话末尾的消息。"""
+    def __init__(self, wid, sid):
+        self.wid = wid
+        self.sid = sid
+        self.id = uuid.uuid4().hex
+        self.ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        self.lock = threading.RLock()
+        self.seq = 0
+        self.ended = False
+        self.last_save = 0
         self.steps = []
         self.tools = {}
 
-    def record(self, event, data):
-        if event in ("token", "reasoning"):
-            kind = "answer" if event == "token" else "think"
-            if not self.steps or self.steps[-1]["type"] != kind:
-                self.steps.append({"type": kind, "chunks": [], "ts": time.strftime("%H:%M:%S")})
-            self.steps[-1]["chunks"].append(data.get("text", ""))
-        elif event == "inject":
-            self.steps.extend({"type": "inject", "item": item} for item in data.get("items", []))
-        elif event == "tool":
-            tool = {"type": "tool", "name": data["name"], "args": data.get("arguments"),
-                    "ts": time.strftime("%H:%M:%S"), "status": "调用中"}
-            self.tools[data.get("index")] = tool
-            self.steps.append(tool)
-        elif event == "tool_result":
-            tool = self.tools.pop(data.get("index"), None)
-            if tool:
-                failed = bool(data.get("is_error"))
-                tool.update(text=data.get("text"), isError=failed, status="失败" if failed else "完成")
+    def publish(self, **change):
+        HUB.push("qq-turn", {"workspace_id": self.wid, "session_id": self.sid,
+                             "turn_id": self.id, "seq": self.seq, **change})
 
-    def history(self):
-        result = []
+    def summary(self, text):
+        self.record("reasoning", {"text": text + "\n"})
+
+    def record(self, event, data):
+        with self.lock:
+            if self.ended:
+                return
+            if event in ("done", "error"):
+                self.finish(event, data)
+                return
+            stamp = time.strftime("%H:%M:%S")
+            force = True
+            if event in ("token", "reasoning"):
+                kind = "answer" if event == "token" else "think"
+                text = data.get("text") or ""
+                if not text:
+                    return
+                force = not self.steps or self.steps[-1]["type"] != kind
+                if force:
+                    self.steps.append({"type": kind, "chunks": [], "ts": stamp})
+                self.steps[-1]["chunks"].append(text)
+                change = {"kind": kind, "delta": text}
+            elif event == "inject":
+                items = data.get("items") or []
+                if not items:
+                    return
+                self.steps.extend({"type": "inject", "item": item} for item in items)
+                change = {"items": items}
+            elif event in ("tool_pending", "tool", "tool_result"):
+                index = data.get("index")
+                pos = self.tools.get(index)
+                if pos is None:
+                    if event == "tool_result":
+                        return
+                    pos = len(self.steps)
+                    self.tools[index] = pos
+                    self.steps.append({"type": "tool", "name": data["name"], "ts": stamp})
+                tool = self.steps[pos]
+                if event == "tool_result":
+                    self.tools.pop(index)
+                    failed = bool(data.get("is_error"))
+                    tool.update(text=data.get("text"), isError=failed, status="失败" if failed else "完成")
+                else:
+                    tool.update(args=data.get("arguments") or {},
+                                status="准备中…" if event == "tool_pending" else "调用中")
+                change = {"pos": pos, "tool": dict(tool)}
+            else:
+                return
+            self.seq += 1
+            self.publish(**change)
+            if force or time.monotonic() - self.last_save >= 1:
+                self.save(self.message())
+
+    def message(self, *, running=False, completed=False, stopped=False, text=""):
+        # 磁盘中的草稿按中断处理，只有仍在本进程运行的轮次才显示“运行中”。
+        steps = []
         for step in self.steps:
             item = dict(step)
             if "chunks" in item:
                 key = "raw" if item["type"] == "answer" else "text"
                 item[key] = "".join(item.pop("chunks"))
-            result.append(item)
-        return result
+            steps.append(item)
+        if not running:
+            for pos in self.tools.values():
+                steps[pos].update(status="已中断", isError=True, text="本轮已中断，未收到工具结果。")
+        message = {"role": "assistant", "ts": self.ts, "qq_turn_id": self.id,
+                   "content": text or "".join(s["raw"] for s in steps if s["type"] == "answer"),
+                   "steps": steps, "seq": self.seq}
+        if running:
+            message["running"] = True
+        elif not completed:
+            message.update(failed="stopped" if stopped else True,
+                           label="已停止" if stopped else "已中断")
+        return message
+
+    def save(self, message):
+        self.last_save = time.monotonic()
+        try:
+            save_qq_turn(self.sid, message)
+        except OSError as exc:
+            QQ.log("warn", str(exc))
+
+    def finish(self, event="error", data=None):
+        with self.lock:
+            if self.ended:
+                return
+            data = data or {}
+            self.ended = True
+            self.seq += 1
+            stopped = bool(data.get("stopped"))
+            message = self.message(completed=event == "done" and not stopped,
+                                   stopped=stopped, text=data.get("text"))
+            self.save(message)
+            self.publish(ended=True, label=message.get("label") or "已完成",
+                         pending_tools=bool(self.tools))
+
+
+def qq_history(sid):
+    with AGENT_INBOX_LOCK:
+        turn = (AGENT_INBOX.get(sid) or {}).get("qq_turn")
+    history = (load_session(sid) or {}).get("history") or []
+    if turn and history and history[-1].get("qq_turn_id") == turn.id:
+        with turn.lock:
+            if turn.ended:
+                return (load_session(sid) or {}).get("history") or []
+            history[-1] = turn.message(running=True)
+    return history
 
 DEFAULT_CONFIG = {
     "app_id_env": "QQ_BOT_APP_ID",
     "app_secret_env": "QQ_BOT_APP_SECRET",
     "model": "",
+    "default_model": "",
+    "default_thinking": "default",
     "require_mention": True,
 }
 
@@ -98,14 +191,24 @@ def normalize_qq_config(data):
     out["app_secret_env"] = str(out.get("app_secret_env") or
                                 DEFAULT_CONFIG["app_secret_env"]).strip()
     out["model"] = str(out.get("model") or "").strip()
+    out["default_model"] = str(out.get("default_model") or out["model"] or "").strip()
+    out["default_thinking"] = (str(out.get("default_thinking") or
+                                   "default").strip() or "default")
     out["require_mention"] = bool(out.get("require_mention", True))
     return out
 
 
 def save_qq_config(data):
-    cfg = normalize_qq_config(data)
+    raw = data if isinstance(data, dict) else {}
+    old = load_qq_config()
+    cfg = normalize_qq_config(raw)
+    # 凭据表单不携带默认模型时，保留当前默认模型；旧 model 字段仅作兼容。
+    if "default_model" not in raw:
+        cfg["default_model"] = old.get("default_model") or old.get("model") or ""
+    if "default_thinking" not in raw:
+        cfg["default_thinking"] = old.get("default_thinking") or "default"
     # 旧配置的模型仅用于补齐历史和初始化；保存凭据不能改动任何会话的选择。
-    cfg["model"] = load_qq_config().get("model") or ""
+    cfg["model"] = old.get("model") or ""
     os.makedirs(CACHE_DIR, exist_ok=True)
     tmp = QQ_CONFIG_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -113,6 +216,24 @@ def save_qq_config(data):
         f.write("\n")
     os.replace(tmp, QQ_CONFIG_FILE)
     return cfg
+
+
+def save_qq_defaults(model, thinking=None):
+    """保存新会话默认模型；thinking 省略时沿用已保存的默认思考等级。"""
+    models = {m.get("name"): m for m in qq_models()}
+    model = str(model or "").strip()
+    if model and model not in models:
+        raise ValueError("所选新会话默认模型已不可用，请刷新模型列表")
+    cfg = load_qq_config()
+    if thinking is None:
+        thinking = cfg.get("default_thinking") or "default"
+    levels = qq_thinking_levels(models[model]) if model else ["default"]
+    level = str(thinking or "default").strip()
+    if level not in levels:
+        level = "default"
+    cfg["default_model"] = model
+    cfg["default_thinking"] = level
+    return save_qq_config(cfg)
 
 
 class QQService:
@@ -488,7 +609,7 @@ class QQService:
             raise RuntimeError(f"Agent HTTP {e.code}: {raw[:300]}") from e
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             raise RuntimeError(f"调用本机 Agent 失败：{e}") from e
-        return answer.strip() or "（Agent 没有返回内容）"
+        raise RuntimeError("本机 Agent 响应中断，未收到结束事件")
 
 
 QQ = QQService()
@@ -515,8 +636,20 @@ def qq_models():
 
 def prepare_qq_models():
     models = qq_models()
-    legacy = load_qq_config().get("model")
+    cfg = load_qq_config()
+    legacy = cfg.get("model") or ""
+    configured = cfg.get("default_model") or ""
     first = models[0]["name"] if models else ""
-    initial = legacy if any(m["name"] == legacy for m in models) else first
-    QQ_SPACES.initialise_models(initial, legacy, load_session)
+    initial = configured if any(m["name"] == configured for m in models) else (
+        legacy if any(m["name"] == legacy for m in models) else first)
+    thinking = cfg.get("default_thinking") or "default"
+    if initial:
+        if thinking not in qq_thinking_levels(next(
+                m for m in models if m["name"] == initial)):
+            thinking = "default"
+    else:
+        thinking = "default"
+    QQ_SPACES.initialise_models(initial, legacy, load_session,
+                                initial_thinking=thinking,
+                                use_default=bool(initial))
     return models

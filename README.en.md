@@ -1116,11 +1116,15 @@ The tree displays `<path>（QQ group name or private nickname）`. Starting the 
 
 Ask the bot in a group or private chat to “send me `report.pdf` from this workspace.” The built-in `qq_send_file` tool replies to that message with the attachment. You can also ask the bot to generate a file with an MCP tool and send the result. The tool accepts a path inside the current chat's workspace and supports nonempty files up to 100 MiB. Files of 5 MiB or more use chunked upload. After QQ confirms the send, the tool step shows the filename and QQ message ID.
 
+The QQ tab expands the active reply and shows incoming reasoning, tool calls and answer text as they arrive. Codex CLI updates appear when it emits a public summary or returns a call result. Refreshing the page or returning to a session restores its current progress. The QQ chat receives the final reply and any attachments sent by the bot.
+
+If generation fails, the connection drops or the turn stops, the session keeps the content received so far and marks the turn as interrupted or stopped. After a forced WebUI shutdown, reopening the session shows the last saved progress.
+
 QQ discovers tools from the configured MCP servers before each conversation turn. The QQ status shows separate built-in and MCP tool counts. Session tool steps show calls and results, and the QQ log records server connection failures.
 
-Use **＋** on a workspace row to create and activate a session there. Like `/session new`, it inherits that workspace’s current session model. The model selector beside the session title saves your selection for the viewed session. It takes effect on that session’s next message. Switching back restores its saved model.
+Use **＋** on a workspace row to create and activate a session there; the new session uses the model and reasoning level chosen from the **New session default model** button at the top of the QQ tab. The first session of a new workspace also uses that setting. Existing sessions keep their own model. The model selector beside the session title saves your selection for the viewed session. It takes effect on that session’s next message. Switching back restores its saved model.
 
-The QQ session header stays on one line; long model names scroll horizontally. Its model button opens the same menu as Agent with the model’s supported reasoning levels. Default uses the provider setting. New sessions inherit both settings. Switching to a model that lacks the previous level restores Default.
+The QQ session header stays on one line; long model names scroll horizontally. Its model button opens the same menu as Agent with the model’s supported reasoning levels. Default uses the provider setting. Reasoning levels are saved per session; new sessions use the top default model and reasoning level. Switching to a model that lacks the previous level restores Default.
 
 In a QQ group or private chat, send `/model` to list the current model and numbered choices. Send `/model 2` or a full listed name such as `/model Codex/GPT-6.2 Astra（CLI）`. Send `/model thinking` to see the current and available reasoning levels, then use a listed value such as `/model thinking high`. The selection is saved to the current session, appears in the QQ tab and applies to the next message. Mention the bot if required in the group.
 

@@ -8,6 +8,8 @@ let qqModels = [];
 const qqModelSaves = new Map();
 let qqSelected = '';
 let qqHistoryRequest = 0;
+let qqLive = null;
+let qqHistoryPending = null;
 let qqTreeRequest = 0;
 let qqNameVersion = 0;
 const qqNameUpdates = new Map();
@@ -84,8 +86,10 @@ function qqOnLog(entry) {
   if (id) QQ_LAST_ID = Math.max(QQ_LAST_ID, id);
   if ($('#qq').classList.contains('on') && ['chat', 'session', 'workspace'].includes(entry.level)) {
     const sid = entry.data && entry.data.session_id;
-    if (entry.level === 'chat' && entry.data.direction === 'in' && sid === qqSelected) {
-      agentMsg('user', entry.text, qqTime(entry.ts), null, $('#qqChat'));
+    if (entry.level === 'chat' && sid === qqSelected) {
+      if (entry.data.direction === 'in') {
+        agentMsg('user', entry.text, qqTime(entry.ts), null, $('#qqChat'));
+      }
     } else {
       const peer = qqSelectedPeer();
       const follow = entry.level === 'session' && peer && peer.id === entry.data.workspace_id
@@ -146,6 +150,99 @@ function qqFillModels(session) {
   const button = $('#btnQqModel');
   button.disabled = !session || !qqModels.length || qqModelSaves.has(session.id);
   setModelButtonLabel(button, sel, think);
+}
+
+function qqFillDefaultThinking(modelName, level) {
+  const select = $('#qqDefaultThinking');
+  if (!select) return;
+  const model = qqModels.find(m => m.name === modelName);
+  const info = model && {...model.thinking, reasoning_efforts: model.reasoning_efforts};
+  fillThinkingSelect(select, thinkingAvailable(info) ? info : null);
+  const values = [...select.options].map(o => o.value);
+  select.disabled = !values.length;
+  select.value = values.includes(level) ? level : (values.includes('default') ? 'default' : (values[0] || ''));
+}
+
+function qqDefaultModelButtonLabel() {
+  const button = $('#btnQqDefaultModel');
+  const select = $('#qqDefaultModel');
+  const think = $('#qqDefaultThinking');
+  if (!button || !select) return;
+  const label = select.selectedOptions[0]?.textContent.trim() || '选择模型';
+  const level = think && think.value && think.value !== 'default'
+    ? ' · ' + thinkingLabel(think.value) : '';
+  button.textContent = `新会话默认模型：${label}${level} ▾`;
+  button.title = `新会话默认模型：${label}${level ? `（${thinkingLabel(think.value)}）` : ''}`;
+}
+
+function qqRenderDefaultModel() {
+  const select = $('#qqDefaultModel');
+  const think = $('#qqDefaultThinking');
+  const button = $('#btnQqDefaultModel');
+  if (!select) return;
+  if (!qqModels.length) {
+    select.replaceChildren();
+    if (think) think.replaceChildren();
+    select.disabled = true;
+    if (think) think.disabled = true;
+    if (button) {
+      button.disabled = true;
+      button.textContent = '新会话默认模型：没有可用模型';
+    }
+    return;
+  }
+  const previous = (QQ_CFG && QQ_CFG.default_model) || '';
+  select.replaceChildren(...qqModels.map(m => new Option(m.label || m.name, m.name)));
+  select.value = qqModels.some(m => m.name === previous) ? previous : qqModels[0].name;
+  select.disabled = false;
+  qqFillDefaultThinking(select.value, (QQ_CFG && QQ_CFG.default_thinking) || 'default');
+  if (button) button.disabled = false;
+  qqDefaultModelButtonLabel();
+}
+
+function qqOpenDefaultModelMenu() {
+  const button = $('#btnQqDefaultModel');
+  const modelSelect = $('#qqDefaultModel');
+  const thinkSelect = $('#qqDefaultThinking');
+  if (!button || !modelSelect || !modelSelect.options.length) return;
+  showModelChoices(button, modelSelect, thinkSelect,
+    model => qqDefaultModelChosen(model),
+    level => qqDefaultThinkingChosen(level));
+}
+
+async function qqSaveDefaultModel(model, thinking) {
+  if (!model) return false;
+  closePopover(true);
+  try {
+    const r = await api('qq/default-model', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model, thinking }),
+    });
+    if (!r.ok) throw new Error(r.error || '保存新会话默认模型失败');
+    QQ_CFG = r.config || { ...(QQ_CFG || {}), default_model: model, default_thinking: thinking };
+    qqModels = Array.isArray(r.models) ? r.models : qqModels;
+    qqRenderDefaultModel();
+    toast('新会话默认模型和思考等级已保存');
+    return true;
+  } catch (e) {
+    qqRenderDefaultModel();
+    toast('保存新会话默认设置失败：' + e.message);
+    return false;
+  }
+}
+
+async function qqDefaultModelChosen(model) {
+  const think = $('#qqDefaultThinking');
+  qqFillDefaultThinking(model, (QQ_CFG && QQ_CFG.default_thinking) || 'default');
+  const saved = await qqSaveDefaultModel(model, think ? think.value : 'default');
+  // 与其它模型菜单一致：选完模型后可继续选择该模型的思考等级。
+  const thinkSelect = $('#qqDefaultThinking');
+  if (saved && thinkSelect && thinkSelect.options.length > 1 &&
+      $('#qq').classList.contains('on')) qqOpenDefaultModelMenu();
+}
+
+function qqDefaultThinkingChosen(level) {
+  qqSaveDefaultModel($('#qqDefaultModel').value, level);
 }
 
 function qqOpenModelMenu() {
@@ -266,22 +363,110 @@ function qqRenderTree() {
     ? peer.title + ' / ' + peer.sessions.find(s => s.id === qqSelected).title : '选择会话';
 }
 
+function qqOnTurn(change) {
+  if (!$('#qq').classList.contains('on') || change.session_id !== qqSelected ||
+      change.workspace_id !== qqSelectedPeer()?.id) return;
+  if (qqHistoryPending) {
+    qqHistoryPending.push(change);
+    return;
+  }
+  const live = qqLive;
+  if (live && live.id === change.turn_id && change.seq <= live.seq) return;
+  if (!live || live.id !== change.turn_id || change.seq !== live.seq + 1 || change.pending_tools) {
+    qqLoadHistory().catch(e => qqSetState(e.message, false));
+    return;
+  }
+  const box = $('#qqChat');
+  const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
+  const out = live.out;
+  live.seq = change.seq;
+  if (change.ended) {
+    flushAgentAnswers(out);
+    out.turn.classList.remove('running');
+    out.title.textContent = change.label;
+    qqLive = null;
+  } else if (change.kind === 'think') {
+    const last = out.flow.lastElementChild;
+    const think = agentEnsureThink(out);
+    if (think.box !== last) think.box.open = true;
+    const node = agentThinkText(think);
+    const follow = think.flow.scrollHeight - think.flow.scrollTop - think.flow.clientHeight < 40;
+    node.textContent += change.delta;
+    agentUpdateThinkPreview(think);
+    if (follow) think.flow.scrollTop = think.flow.scrollHeight;
+  } else if (change.kind === 'answer') {
+    const answer = agentEnsureAnswer(out);
+    answer.raw += change.delta;
+    scheduleStreamMarkdown(answer.body, answer.raw);
+  } else if (change.items) {
+    agentRenderSavedSteps(out, change.items.map(item => ({type:'inject', item})));
+  } else if (change.tool) {
+    const old = out.flow.children[change.pos];
+    agentRenderSavedSteps(out, [change.tool]);
+    if (old) {
+      const card = out.flow.lastElementChild;
+      card.open = old.open;
+      old.replaceWith(card);
+    }
+  }
+  if (stick) box.scrollTop = box.scrollHeight;
+}
+
 async function qqLoadHistory() {
   const request = ++qqHistoryRequest;
   const peer = qqSelectedPeer();
   const box = $('#qqChat');
+  const sid = qqSelected;
+  qqHistoryPending = null;
   if (!peer) return box.replaceChildren();
-  const r = await api('qq/history?' + new URLSearchParams({ workspace: peer.id, session: qqSelected }));
-  if (request !== qqHistoryRequest) return;
-  box.replaceChildren();
+  // 请求期间的增量可能已经包含在快照里，回放时按轮次和序号去重。
+  const pending = [];
+  qqHistoryPending = pending;
+  let r;
+  try {
+    r = await api('qq/history?' + new URLSearchParams({ workspace: peer.id, session: sid }));
+  } finally {
+    if (request === qqHistoryRequest) qqHistoryPending = null;
+  }
+  if (request !== qqHistoryRequest || sid !== qqSelected) return;
   if (!r.ok) throw new Error(r.error || '会话读取失败');
+  const previous = qqLive;
+  const sameSession = box.dataset.session === sid;
+  const stick = !sameSession || box.scrollHeight - box.scrollTop - box.clientHeight < 160;
+  const scroll = box.scrollTop;
+  qqLive = null;
+  box.dataset.session = sid;
+  box.replaceChildren();
   for (const m of r.history) {
     if (!['user', 'assistant'].includes(m.role)) continue;
     if (m.role === 'user') agentMsg('user', m.content, qqTime(m.ts), null, box);
-    else agentRenderSavedTurn(m, null, box);
+    else {
+      const out = agentRenderSavedTurn(m, null, box);
+      if (!m.qq_turn_id) continue;
+      const expand = previous?.id === m.qq_turn_id
+        ? !previous.out.turn.classList.contains('collapsed') : m.running || m.failed;
+      if (expand) {
+        out.turn.classList.remove('collapsed');
+        out.turn.querySelector('.agent-turn-head').setAttribute('aria-expanded', 'true');
+      }
+      if (m.running) {
+        qqLive = {id:m.qq_turn_id, seq:m.seq, out};
+        const think = out.flow.lastElementChild?._think;
+        if (think) {
+          think.box.open = true;
+          think.flow.scrollTop = think.flow.scrollHeight;
+        }
+      }
+    }
   }
   if (!box.childElementCount) box.append(el('div', 'empty', '暂无消息'));
-  box.scrollTop = box.scrollHeight;
+  box.scrollTop = stick ? box.scrollHeight : scroll;
+  const last = r.history.at(-1);
+  for (const change of pending) {
+    if (change.turn_id === last?.qq_turn_id && change.seq <= last.seq) continue;
+    qqOnTurn(change);
+    if (qqHistoryPending) break;
+  }
 }
 
 async function qqRefreshTree(followSession = '') {
@@ -371,6 +556,7 @@ async function qqLoadConfig() {
     if (!r.ok) return;
     QQ_CFG = r.config || {};
     qqModels = (r.models || []).filter(m => m && m.tool_use !== 'none');
+    qqRenderDefaultModel();
     $('#qqRoot').value = r.root;
     await qqRefreshTree();
     if ($('#qqAppIdEnv')) $('#qqAppIdEnv').value = QQ_CFG.app_id_env || 'QQ_BOT_APP_ID';
@@ -452,6 +638,7 @@ async function qqActivate() {
 if ($('#btnQqStart')) {
   $('#btnQqModel').onclick = qqOpenModelMenu;
   $('#btnQqUseSession').onclick = () => qqSessionCommand(false).catch(e => toast(e.message));
+  $('#btnQqDefaultModel').onclick = qqOpenDefaultModelMenu;
   $('#btnQqMove').onclick = qqMoveRoot;
   $('#btnQqStart').addEventListener('click', qqStart);
   $('#btnQqStop').addEventListener('click', qqStop);

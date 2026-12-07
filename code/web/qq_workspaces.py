@@ -22,11 +22,16 @@ class QQWorkspaces:
         self.file = Path(CACHE_DIR, "qq_workspaces.json")
         self.state = None
         self.initial_model = ""
+        self.initial_thinking = "default"
+        self.use_default = False
 
-    def initialise_models(self, initial_model, legacy_model, load_history):
+    def initialise_models(self, initial_model, legacy_model, load_history,
+                          initial_thinking="default", use_default=False):
         """旧树没有 model。优先恢复该会话实际请求过的模型，再使用初始选择。"""
         with self.lock:
             self.initial_model = initial_model
+            self.initial_thinking = initial_thinking or "default"
+            self.use_default = bool(use_default)
             state = self._load()
             missing = [(p["id"], i, s["id"]) for p in state["workspaces"].values()
                        for i, s in enumerate(p["sessions"]) if not s.get("model")]
@@ -101,10 +106,13 @@ class QQWorkspaces:
             if wid not in peers:
                 if any(p["target"].casefold() == target.casefold() for p in peers.values()):
                     raise ValueError("该 ID 的目录已经归属于另一个 QQ 聊天")
-                peers[wid] = {"id": wid, "kind": kind, "target": target,
-                              "sessions": [{"id": key, "title": "会话 1", "model": self.initial_model}],
-                              "current": key}
-            path.mkdir(exist_ok=True)
+                peers[wid] = {
+                    "id": wid, "kind": kind, "target": target,
+                    "sessions": [{"id": key, "title": "会话 1",
+                                  "model": self.initial_model,
+                                  "thinking": self.initial_thinking if self.use_default else "default"}],
+                    "current": key}
+                path.mkdir(exist_ok=True)
             peer = peers[wid]
             if display_name:
                 peer["display_name"] = display_name
@@ -120,9 +128,13 @@ class QQWorkspaces:
                 elif verb == "new":
                     number = peer.get("next_number", len(sessions) + 1)
                     parent = next(s for s in sessions if s["id"] == peer["current"])
+                    model = self.initial_model if self.use_default else (
+                        parent.get("model") or self.initial_model)
+                    thinking = (self.initial_thinking if self.use_default else
+                                parent.get("thinking") or "default")
                     item = {"id": uuid.uuid4().hex, "number": number,
-                            "model": parent.get("model") or self.initial_model,
-                            "thinking": parent.get("thinking") or "default",
+                            "model": model,
+                            "thinking": thinking,
                             "title": arg.strip()[:80] or f"会话 {number}"}
                     sessions.append(item)
                     peer["next_number"] = number + 1

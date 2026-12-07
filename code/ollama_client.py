@@ -302,21 +302,26 @@ def open_embed(payload, base=None, timeout=300):
     return conn, conn.getresponse()
 
 
-def iter_sse(response):
+def iter_sse(response, require_end=False):
     """逐条解析 Ollama 的 OpenAI SSE，返回 dict。"""
+    finished = False
     for raw in response:
         line = raw.decode("utf-8", errors="replace").strip()
         if not line.startswith("data:"):
             continue
         data = line[5:].strip()
         if data == "[DONE]":
-            break
+            return
         try:
             obj = json.loads(data)
         except ValueError:
             continue
         if isinstance(obj, dict):
+            if require_end and any(c.get("finish_reason") for c in obj.get("choices") or []):
+                finished = True
             yield obj
+    if require_end and not finished:
+        raise OSError("模型响应流提前结束")
 
 
 def delta_text(obj):

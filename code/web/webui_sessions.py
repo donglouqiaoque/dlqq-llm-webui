@@ -1116,6 +1116,20 @@ def remove_session_files(sid):
     return True
 
 
+def save_qq_turn(sid, message):
+    """仅更新本轮的 UI 消息，保留 Agent 同时写入的模型历史、用量和检查点。"""
+    with SESSION_LOCK:
+        data = load_session(sid)
+        history = (data or {}).get("history")
+        if not history or history[-1].get("qq_turn_id") != message["qq_turn_id"]:
+            return False
+        history[-1] = message
+        data["updated_at"] = time.time()
+        if not _write_json_atomic(_session_path(sid), data):
+            raise OSError("QQ 会话进度保存失败")
+        return True
+
+
 def save_session_model_history(sid, messages, updates=None):
     """保存 Agent 的完整模型消息，保证下一轮仍是上一轮请求的前缀。"""
     clean = _strip_ui_messages([m for m in messages or [] if isinstance(m, dict)])

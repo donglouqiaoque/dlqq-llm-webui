@@ -425,7 +425,7 @@ class Handler(BaseHTTPRequestHandler):
             sid = (qs.get("session") or [""])[0]
             if not QQ_SPACES.owns(wid, sid):
                 return self._err(404, "此 QQ 工作区没有该会话")
-            self._json({"ok": True, "history": (load_session(sid) or {}).get("history") or []})
+            self._json({"ok": True, "history": qq_service.qq_history(sid)})
         elif path == "/api/qq/logs":
             since = (qs.get("since") or ["0"])[0]
             self._json({"ok": True, "status": qq_service.QQ.status(),
@@ -693,6 +693,15 @@ class Handler(BaseHTTPRequestHandler):
                 except (OSError, ValueError) as e:
                     return self._err(400, f"{type(e).__name__}: {e}")
                 self._json({"ok": True, "config": cfg,
+                            "status": qq_service.QQ.status()})
+            elif path == "/api/qq/default-model":
+                try:
+                    cfg = qq_service.save_qq_defaults(body.get("model"),
+                                                      body.get("thinking"))
+                except (OSError, ValueError) as e:
+                    return self._err(400, f"{type(e).__name__}: {e}")
+                self._json({"ok": True, "config": cfg,
+                            "models": qq_service.prepare_qq_models(),
                             "status": qq_service.QQ.status()})
             elif path == "/api/qq/root":
                 try:
@@ -1917,13 +1926,18 @@ class Handler(BaseHTTPRequestHandler):
             if wid.startswith("qq-") and not QQ_SPACES.owns(wid, session_id):
                 raise ValueError("QQ 会话与工作区不匹配")
             workspace = find_workspace(wid) or default_workspace(reg)
-            if wid.startswith("qq-"):
-                self._qq_turn = qq_service.QQTurn()
+            if wid.startswith("qq-") and not body.get("compact"):
+                turn = qq_service.QQTurn(wid, session_id)
                 history = list((session or {}).get("history") or [])
                 history.append({"role": "user", "content": msgs[-1]["content"],
                                 "ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+                history.append(turn.message())
                 save_session({"id": session_id, "kind": "agent", "workspace_id": wid,
                               "history": history, "model": model_label})
+                self._qq_turn = turn
+                with AGENT_INBOX_LOCK:
+                    agent_runtime["qq_turn"] = turn
+                turn.publish(started=True)
             # 新会话的第一条消息在进入模型前先落一次 session：即使前端首轮保存
             # 失败、生成中被刷新或进程重启，会话也已经带上工作区和用户消息。
             if session_id and not wid.startswith("qq-") and (not isinstance(session, dict)
@@ -2550,7 +2564,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 同步写进 history，刷新后仍能看到结果（正常在线时前端随后
                 # 会用带 steps 的完整时间线覆盖它）。
                 ui_updates = {}
-                if extra_text and (wid.startswith("qq-") or getattr(self, "_sse_client_gone", False)):
+                if extra_text and not wid.startswith("qq-") and getattr(self, "_sse_client_gone", False):
                     current = load_session(session_id) or {}
                     ui_history = list(current.get("history") or [])
                     last = ui_history[-1] if ui_history else None
@@ -2565,8 +2579,6 @@ class Handler(BaseHTTPRequestHandler):
                                 "%Y-%m-%d %H:%M:%S.%f")[:-3],
                         })
                         ui_updates["history"] = ui_history
-                        if wid.startswith("qq-"):
-                            ui_history[-1]["steps"] = self._qq_turn.history()
                 try:
                     saved = save_session_model_history(
                         session_id, history_messages,
@@ -2862,8 +2874,10 @@ class Handler(BaseHTTPRequestHandler):
                         self._sse("error", {"error": f"API 返回错误：{e.body[:500]}"})
                         return
                 elif backend == "cli":
+                    qq_turn = getattr(self, "_qq_turn", None)
                     delta = cli_client.reply(model, messages, tools, agent_cancelled,
-                                             body.get("thinking"), source="QQ" if wid.startswith("qq-") else "Agent")
+                                             body.get("thinking"), source="QQ" if qq_turn else "Agent",
+                                             on_summary=qq_turn.summary if qq_turn else None)
                     finish = "tool_calls" if delta.get("tool_calls") else "stop"
                     events = [{"choices": [{"delta": delta, "finish_reason": finish}]}]
                     conn = None
@@ -2897,7 +2911,7 @@ class Handler(BaseHTTPRequestHandler):
                 stream_error = ""
                 try:
                     if conn is not None:
-                        events = ollama.iter_sse(resp)
+                        events = ollama.iter_sse(resp, require_end=wid.startswith("qq-"))
                     for obj in events:
                         if agent_cancelled():
                             break
@@ -3204,7 +3218,7 @@ class Handler(BaseHTTPRequestHandler):
                         text, "".join(reasoning_parts))
                 self._sse("done", done)
                 return
-        except (BrokenPipeError, ConnectionResetError, OSError):
+        except (BrokenPipeError, ConnectionResetError, OSError) as exc:
             # 用户停止/关闭页面时客户端先断开，必须把已经完成的 tool 轮次和
             # 用户消息写回 model_history；否则下一轮会从旧检查点继续，丢掉中断段。
             if "persist_agent_model_history" in locals():
@@ -3212,7 +3226,8 @@ class Handler(BaseHTTPRequestHandler):
                     persist_agent_model_history()
                 except (OSError, TypeError, ValueError):
                     pass
-            pass
+            if getattr(self, "_qq_turn", None) is not None:
+                self._sse("error", {"error": f"Agent 连接中断：{exc}"})
         except Exception as e:
             if "persist_agent_model_history" in locals():
                 try:
@@ -3225,9 +3240,12 @@ class Handler(BaseHTTPRequestHandler):
                 pass
         finally:
             if agent_runtime is not None:
-                self._qq_turn = None
-                _agent_runtime_unregister(
-                    locals().get("session_id") or "", agent_runtime)
+                try:
+                    if getattr(self, "_qq_turn", None) is not None:
+                        self._qq_turn.finish()
+                finally:
+                    self._qq_turn = None
+                    _agent_runtime_unregister(session_id, agent_runtime)
 
     def _sign(self, body):
         mode = "verify" if (body.get("mode") == "verify") else "compute"

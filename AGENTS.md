@@ -302,10 +302,12 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | POST | `/api/agent/stop` | 显式停止某个 Agent 轮次：请求体 `session_id`；设置该轮次取消标志，后台循环在步骤边界落盘并结束，返回 `stopped` 和尚未 claim 的 `pending_steering`。浏览器关闭 SSE 不等于停止 |
 | GET | `/api/qq/config` | 读取机器人配置、Agent 模型、QQ 根目录、聊天工作区树和运行状态 |
 | POST | `/api/qq/config` | 保存环境变量名和群聊 @ 设置 |
-| POST | `/api/qq/session/model` | 按工作区和会话 ID 保存模型路由名。旧会话优先恢复最后实际请求的模型，其次使用旧配置。新会话从工作区当前会话继承，入站消息固定使用接收时的会话和模型 |
+| POST | `/api/qq/default-model` | 保存「新会话默认模型」及思考等级；之后新建的 QQ 会话和新建工作区的第一个会话使用这组设置，已有会话保持不变 |
+| POST | `/api/qq/session/model` | 按工作区和会话 ID 保存模型路由名。旧会话优先恢复最后实际请求的模型，其次使用旧配置。新建会话使用「新会话默认模型」，入站消息固定使用接收时的会话和模型 |
 | QQ 指令 | `/model [编号或名称]` | 在 Agent 调用前处理。编号对应本会话最近展示的列表，切换复用会话模型校验、保存和界面通知 |
 | QQ 指令 | `/model thinking [等级]` | 列出或设置当前会话模型支持的等级。与页面共用 `/api/qq/session/model` 的校验逻辑；模型与等级一起持久化、继承并传入 Agent 请求。旧记录缺少等级时读取为 default |
 | GET | `/api/qq/workspaces`、`/api/qq/history` | 读取 QQ 工作区树；按工作区与会话 ID 校验归属后读取历史 |
+| SSE | `qq-turn` | 按工作区、会话、轮次 ID 和序号推送思考、回答增量及工具状态。页面重连或序号跳跃时通过 `/api/qq/history` 补齐运行中的轮次 |
 | POST | `/api/qq/root`、`/api/qq/session` | 移动根目录；在选定聊天新建或切换会话 |
 | POST | `/api/qq/workspace/name` | 保存工作区显示名；留空恢复 QQ 事件提供的群名或私聊昵称。子目录始终以目标 ID 命名 |
 | SSE | `qq-workspace-name` | 网关收包或后台资料查询发现名称变化时更新树，不重载会话历史。启动和打开 QQ 页时按已登记的目标 ID 刷新，群/私聊查询按各自限频合并排队 |
@@ -464,11 +466,13 @@ API Key 环境变量时，前端工具列表会显示这些工具，默认全选
 **QQ 机器人**：`qq_client.py` 用标准库实现 QQ 开放平台 access_token、WebSocket gateway
 （HELLO/Identify/心跳/重连）和 C2C/群聊 @ 消息回复；`web/qq_service.py` 管理
 `.cache/qq_bot.json`（只保存 AppID/Secret 环境变量名）、收集本机内置工具和 MCP 工具，
-并通过本机 `/api/agent/chat` 执行完整 Agent 循环后把最终回答发回 QQ。QQ 页可配置模型、
-根工作区、群聊 @ 策略，启停服务并按工作区查看会话。默认根目录为 `.runtime/qqbot`，每个目标 ID 对应固定的一级子目录。工作区与当前会话持久化在 `.cache/qq_workspaces.json`，Agent 会话历史沿用已有存储。旧目标的首个会话保留原 ID；`/session` 命令先于模型处理。日志通过 SSE `qq-log` 实时推送并支持
+并通过本机 `/api/agent/chat` 执行完整 Agent 循环后把最终回答发回 QQ。QQ 页可配置新的
+「新会话默认模型」及思考等级、根工作区、群聊 @ 策略，启停服务并按工作区查看会话。默认根目录为 `.runtime/qqbot`，每个目标 ID 对应固定的一级子目录。工作区与当前会话持久化在 `.cache/qq_workspaces.json`，Agent 会话历史沿用已有存储。旧目标的首个会话保留原 ID；`/session` 命令先于模型处理。日志通过 SSE `qq-log` 实时推送并支持
 `/api/qq/logs` 回填。QQ 根路径只读，浏览按钮向 `/api/workspaces/pick` 传 `scope=qq`，选择新目录并确认后才迁移。QQ 会话复用 Agent 的消息和步骤回放组件，显式传入 QQ 容器。新回答按同一格式保存思考、工具和答案步骤。QQ 服务依赖 WebUI 内部端口和一次性 token，只在 WebUI 进程内运行。
 协议客户端参考官方 `@tencent-connect/qqbot-nodejs` 的公开源码，但运行时未使用、也未分发
 官方 Node.js SDK；其 MIT 许可证见 `licenses\QQBOT-NODEJS-MIT.txt` 和 `THIRD-PARTY-NOTICES.txt`。
+
+`QQTurn` 在每段文本首块、持续输出期间约每秒及步骤边界原子更新同一条 UI 消息。结束、停止和出错时立即保存。磁盘草稿标记为已中断，读取时由当前 Agent 运行时提供实时快照。CLI 仅转发公开的 `item.completed` 思考摘要。QQ 页的增量与模型上下文、发往 QQ 的最终回复分别处理。
 
 QQ 的 `tools` 请求字段使用 MCP 原始工具名。Agent 按服务器投影模型侧名称，再以原名执行。QQ 回合通过临时回复标识、工作区和会话共同绑定 `qq_send_file`。模型只提供文件路径，网关事件决定收件人和被回复的消息。普通文件使用类型 4 上传，再以类型 7 回复；同一入站消息的文件和文本回复共享递增序号。达到 5 MiB 时分片，普通文件上限 100 MiB。
 

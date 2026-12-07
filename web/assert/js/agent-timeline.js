@@ -277,11 +277,8 @@ function agentAppendSavedAnswer(out, raw, ts, forceNew) {
   else a.body.textContent = a.raw;
 }
 
-function agentRenderSavedTurn(m, index, container) {
-  const out = agentMsg('assistant', '', m.ts, index, container);
-  out.turn.classList.remove('running');
-  let hasAnswer = false;
-  (m.steps || []).forEach(step => {
+function agentRenderSavedSteps(out, steps) {
+  steps.forEach(step => {
     if (!step || typeof step !== 'object') return;
     if (step.type === 'inject') {
       const item = Object.assign({}, step.item || {});
@@ -313,8 +310,10 @@ function agentRenderSavedTurn(m, index, container) {
       if (timeEl) timeEl.textContent = step.ts || '';
       card.done = true;
       card.details.dataset.isError = step.isError ? '1' : '0';
-      renderAgentToolResult(card, step.name || '工具', step.text || '',
-        !!step.isError);
+      if (step.text != null || !['准备中…', '调用中'].includes(status)) {
+        renderAgentToolResult(card, step.name || '工具', step.text || '',
+          !!step.isError);
+      }
       if (step.isError) card.details.classList.add('err');
       agentToolStatus(card, status);
     } else if (step.type === 'image') {
@@ -331,17 +330,23 @@ function agentRenderSavedTurn(m, index, container) {
     } else if (step.type === 'answer') {
       if (!step.raw) return;
       agentAppendSavedAnswer(out, step.raw, step.ts, true);
-      hasAnswer = true;
     }
   });
-  if (!hasAnswer && m.content) {
+}
+
+function agentRenderSavedTurn(m, index, container) {
+  const out = agentMsg('assistant', '', m.ts, index, container);
+  agentRenderSavedSteps(out, m.steps || []);
+  if (!out.answers.length && m.content) {
     agentAppendSavedAnswer(out, m.content, m.ts);
   }
   const duration = m.duration ? ` · 用时 ${m.duration}` : '';
-  if (m.label) out.title.textContent = m.label;
+  if (m.running && m.qq_turn_id) out.turn.classList.add('running');
+  else if (m.label) out.title.textContent = m.label;
   else if (m.failed === 'stopped') out.title.textContent = `已停止${duration}`;
   else if (m.failed) out.title.textContent = `失败${duration}`;
   else out.title.textContent = `已完成${duration}`;
+  return out;
 }
 
 function agentFindToolCard(cards, data) {

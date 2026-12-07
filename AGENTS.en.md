@@ -345,10 +345,12 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | POST | `/api/agent/stop` | explicitly stop one Agent turn: body `session_id`; sets that turn's cancel flag and the background loop persists and exits at the next step boundary, returning `stopped` and any unclaimed `pending_steering`. Closing the browser SSE is not a stop |
 | GET | `/api/qq/config` | read bot settings, Agent models, QQ root, chat workspace tree and runtime status |
 | POST | `/api/qq/config` | save credential environment variable names and group mention settings |
-| POST | `/api/qq/session/model` | persist the routing model ID for the specified workspace and session. Legacy sessions recover their last requested model or the legacy config. New sessions inherit the workspace’s current session model. Each reply uses the session and model selected at dispatch |
+| POST | `/api/qq/default-model` | save the **new-session default model** and reasoning level; sessions created afterwards and the first session of a new workspace use both, while existing sessions keep their settings |
+| POST | `/api/qq/session/model` | persist the routing model ID for the specified workspace and session. Legacy sessions recover their last requested model or the legacy config. New sessions use the **new-session default model**. Each reply uses the session and model selected at dispatch |
 | QQ command | `/model [number or name]` | handled before Agent dispatch. Numbers refer to the list last shown in the session. Switching shares the UI’s model validation, persistence and change notification |
 | QQ command | `/model thinking [level]` | list or set a level supported by the session model. The command and UI share model/level validation. Persist, inherit and dispatch the settings together. Older sessions without a level use default |
 | GET | `/api/qq/workspaces`, `/api/qq/history` | read the workspace tree or verify workspace/session ownership and return history |
+| SSE | `qq-turn` | stream reasoning and answer deltas and tool status by workspace, session, turn ID and sequence number. On reconnect or sequence gaps, reload the active turn via `/api/qq/history` |
 | POST | `/api/qq/root`, `/api/qq/session` | relocate the root or create/switch a session in one chat |
 | POST | `/api/qq/workspace/name` | save a display name; clear it to use the group name or private nickname supplied by QQ. Directories use target IDs |
 | SSE | `qq-workspace-name` | gateway events and profile lookups update the tree without reloading the transcript. Startup and tab entry enqueue saved target IDs with separate rate limits and duplicate suppression for groups and users |
@@ -532,13 +534,15 @@ tools.
 (HELLO/Identify/heartbeat/reconnect) and C2C/group @ replies using only the standard library.
 `web/qq_service.py` manages `.cache/qq_bot.json` (AppID/Secret environment variable names only),
 collects built-in and MCP tools, calls the local `/api/agent/chat` for the full Agent loop, and
-sends the final answer back to QQ. The QQ tab selects the model and root, defaulting to `.runtime/qqbot`. Each target ID has a fixed direct child directory. The workspace tree and current sessions persist in `.cache/qq_workspaces.json`; history uses the existing Agent session store. The first session retains the legacy ID. The bot handles `/session` before model routing. The tab configures group @
+sends the final answer back to QQ. The QQ tab configures the **new-session default model and reasoning level**, root, group @ setting, start/stop and per-workspace sessions. The root defaults to `.runtime/qqbot`. Each target ID has a fixed direct child directory. The workspace tree and current sessions persist in `.cache/qq_workspaces.json`; history uses the existing Agent session store. The first session retains the legacy ID. The bot handles `/session` before model routing. The tab configures group @
 behavior, starts/stops the service and shows chat/runtime logs; logs stream over the `qq-log` SSE
 event and can be backfilled from `/api/qq/logs`. The read-only root path uses the native picker with `scope=qq` and confirmation for relocation. QQ reuses the Agent message and step renderers with an explicit QQ container. New turns persist reasoning, tools and answers in the same playback format. QQ runs only inside the WebUI process and uses
 its internal port and one-time token. The protocol client was written with reference to Tencent's
 public `@tencent-connect/qqbot-nodejs` source; the official Node.js SDK is not used at runtime and
 is not distributed. Its MIT license is in `licenses\QQBOT-NODEJS-MIT.txt` and
 `THIRD-PARTY-NOTICES.txt`.
+
+`QQTurn` atomically updates the same UI message on the first chunk of each text segment, about once per second during continuous output and at step boundaries. Completion, cancellation and errors trigger an immediate save. On disk, drafts are marked interrupted. The active Agent runtime supplies a live snapshot on read. CLI reasoning updates use public `item.completed` summaries. The QQ tab handles progress separately from model context and the final reply sent to QQ.
 
 QQ submits raw MCP tool names in the `tools` request field. Agent assigns model-facing names per server and dispatches calls by their original names. A temporary reply key, workspace and session bind `qq_send_file` to a live QQ turn. The model supplies the file path. The gateway event determines the recipient and the message being answered. Regular files use upload type 4 and message type 7. File and text replies to the same inbound message share an increasing sequence. Chunking starts at 5 MiB and regular files are limited to 100 MiB.
 

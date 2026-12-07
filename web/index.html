@@ -132,6 +132,11 @@
       <button class="primary" id="btnQqStart">启动QQ</button>
       <button class="danger" id="btnQqStop" disabled>停止</button>
       <span class="muted" id="qqState">未运行</span>
+      <button type="button" class="btn-model" id="btnQqDefaultModel"
+              aria-label="设置新会话默认模型和思考等级" disabled>新会话默认模型 ▾</button>
+      <select id="qqDefaultModel" hidden></select>
+      <select id="qqDefaultThinking" hidden></select>
+      <span class="muted">仅影响之后新建的会话</span>
     </div>
     <div class="row oneline">
       <label for="qqRoot">根工作区</label>

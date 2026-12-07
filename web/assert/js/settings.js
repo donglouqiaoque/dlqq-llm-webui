@@ -901,6 +901,7 @@ function bindEvents() {
     try { qqOnLog(JSON.parse(e.data)); } catch (err) { /* QQ 日志失败不阻断其它事件 */ }
   });
   es.addEventListener('qq-workspace-name', e => qqWorkspaceName(JSON.parse(e.data)));
+  es.addEventListener('qq-turn', e => qqOnTurn(JSON.parse(e.data)));
   es.addEventListener('open', () => {
     if ($('#qq').classList.contains('on')) qqRefreshTree().catch(e => qqSetState(e.message, false));
   });
