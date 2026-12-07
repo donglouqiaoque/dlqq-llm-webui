@@ -1,4 +1,4 @@
-# dlqq-llm-train · Character-level GPT: training and chat
+# dlqq-llm-webui · Comprehensive local AI toolchain
 
 [中文](README.md) ｜ **English**
 
@@ -10,19 +10,28 @@
 
 Weights trained by this project ｜ [ModelScope model hub](https://www.modelscope.cn/donglouqiaoque/dlqq-llm-model)
 
-A minimal language-model toolchain built on transformers: character-level vocabulary, GPT-2
-architecture, trained from scratch — **no pretrained weights, no HuggingFace tokenizer**.
-Corpus in, model out — and you can chat with it when training finishes.
+**dlqq-llm-webui** is a comprehensive local AI project: it covers character-level GPT-2 corpus
+training and chat, an Agent with a tool system, the official QQ bot, OpenAI-compatible
+API/CLI models, a local bridge service, MCP/RAGFlow, environment installation, weight
+signature verification and release packaging.
 
-**Project history**: This project was migrated here from the `dlqq-llm` repository and is now named **`dlqq-llm-train`**. The old repository was deleted and rebuilt; this is a new repository with a fresh commit history; the open-source license was changed from Apache 2.0 to MIT.
+Core capabilities:
+
+- **Local models**: character-level vocabulary, GPT-2 training from scratch, chat and sampling; **no third-party pretrained weights** and no HuggingFace tokenizer.
+- **Agent / QQ**: the Agent supports built-in tools, MCP tools and RAGFlow retrieval; the official QQ bot supports groups, private chats, images, quotes, reply policies and command keyboards.
+- **External models**: OpenAI-compatible APIs, Ollama and Codex CLI; an OpenAI-compatible bridge serves DSH and other clients.
+- **Engineering**: a 12-tab WebUI, bundled project Python, environment detection/installation, MCP/RAG configuration, SHA-256 model signing and release packaging.
+
+**Project history**: This project was migrated here from the `dlqq-llm` repository and was then named **`dlqq-llm-train`**. The old repository was deleted and rebuilt; this is a new repository with a fresh commit history; the open-source license was changed from Apache 2.0 to MIT. It has since grown into a comprehensive local AI project and is now further renamed **`dlqq-llm-webui`**.
 
 ```
 corpus  →  character-level vocab  →  GPT-2 (from scratch)  →  AdamW training  →  sampling
 ```
 
-The network is `GPT2LMHeadModel` from transformers; training starts from random initialisation
-via `GPT2Config(...)` and uses only this project's corpus. Inference only calls `from_pretrained`
-on a standard directory this project saved itself — **no third-party pretrained weights**.
+The local model network is `GPT2LMHeadModel` from transformers; training starts from random
+initialisation via `GPT2Config(...)` and uses only this project's corpus. Inference only calls
+`from_pretrained` on a standard directory this project saved itself — **no third-party
+pretrained weights**.
 The default tier has ~0.8 M parameters; an 8 GB laptop GPU trains it in minutes.
 
 > The old hand-written GPT `.pt` files use different parameter names and **cannot be loaded
@@ -186,7 +195,10 @@ The script reads `project_name` / `version` from `code\config\version.json`, bui
   install directory is `D:\Soft\dlqq\dlt\<version>`; uninstall also removes the runtime-generated
   `code\__pycache__` and `code\web\__pycache__` directories, and shows a **Keep / Delete / Cancel**
   choice: **Keep** preserves `.cache` / `model` / `res` / the Agent workspace, while **Delete**
-  removes that user data as well.
+  removes that user data as well;
+- `.release\.iss_files\`: Inno Setup scripts generated from
+  `script\make_release\installer.iss.template`; the template is the only source of the Chinese UI
+  text, and `make_release_env.ps1` stays pure ASCII.
 
 The project copyright notice is at the top of `LICENSE` (`Copyright (c) 2026 鸫楼桥鹊`); there is
 no separate `COPYRIGHT` file. Third-party copyrights and licenses, plus the non-distributed
@@ -783,7 +795,7 @@ When VRAM is short: lower `batch_size` → lower `block_size` → drop to a smal
 script\                 source build scripts (launcher, runtime, release)
   compile_start\        builds .runtime\start.exe (C launcher + icon)
   make_runtime\         make_runtime_env.ps1: rebuilds .runtime\python from .env\bin\python
-  make_release\         make_release_env.ps1: produces .release\dlt-<version>\
+  make_release\         make_release_env.ps1 / installer.iss.template: produces .release\dlt-<version>\
 .env\                   read-only upstream environment samples (bin\python, bin\java, bin\mingw64, zip)
 .runtime\               local runtime and build output (not in git)
   start.exe             double-click tray entry: uses .runtime\python\python.exe to run code\webui.py
@@ -793,7 +805,7 @@ script\                 source build scripts (launcher, runtime, release)
   java\ libs\ dlqq_mcp_server.jar   built-in MCP server runtime
   default_workspace\    default Agent workspace
 licenses\               bundled third-party license texts and licenses of non-distributed reference implementations
-.release\               release output (bin / zip / exe, not in git)
+.release\               release output (bin / zip / exe / .iss_files, not in git)
 code\                   all Python
   config\version.json   project_name / version (read when building a release)
   webui.py              local web service entry: sets module path and calls main

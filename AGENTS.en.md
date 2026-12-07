@@ -1,4 +1,4 @@
-# AGENTS.md — dlqq-llm-train engineering conventions
+# AGENTS.md — dlqq-llm-webui engineering conventions
 
 > For AI assistants (DeepSeek Harness / Qwen Code / Claude Code / Cursor …): hard rules,
 > directory layout, startup chain, API contract and runtime behaviour.
@@ -53,7 +53,8 @@ Each CLI invocation has its own in-memory log in `code/cli_logs.py`. Generation 
 5. **AI must not run side-effecting actions**: training, corpus download/cleaning, installing,
    deleting, unpacking, bulk cleanup, starting the WebUI or the bridge server, or building the
    runtime. Read-only checks, syntax/static checks and doc edits are fine.
-6. **`.bat` files must stay pure ASCII**; `.py` / `.properties` / `.md` / `.html` / `.js` / `.css`
+6. **`.bat` / `.ps1` files must stay pure ASCII**; `.iss.template` and other files carrying
+   localized text use UTF-8 WITH BOM; `.py` / `.properties` / `.md` / `.html` / `.js` / `.css`
    are UTF-8 without BOM; text files use CRLF on Windows. AI-created temporary scripts/diagnostics
    must go under `.ai_res\script`, temporary output under `.ai_res\temp`; **never write them into
    `.cache`**, which is only for runtime cache data.
@@ -145,7 +146,7 @@ runtime under .runtime\, lives under code\ and web\.
 script/                 source build scripts
   compile_start/        compile_start_exe.bat / start.c / start.rc / logo.ico / logo.png: builds .runtime\start.exe
   make_runtime/         make_runtime_env.ps1: rebuilds .runtime\python from .env\bin\python
-  make_release/         make_release_env.ps1: produces .release\dlt-<version>\
+  make_release/         make_release_env.ps1 / installer.iss.template: produces .release\dlt-<version>\
 .env/                   read-only upstream environment samples (bin\python, bin\java, bin\mingw64, zip)
 .runtime/               local runtime and build output (not in git)
   start.exe             double-click tray entry: always .runtime\python\python.exe → runs code\webui.py
@@ -156,7 +157,7 @@ script/                 source build scripts
   dlqq_mcp_server.jar   built-in MCP server
   default_workspace/    default Agent workspace
   mingw64/              MinGW-w64 used to build start.exe (build output)
-.release/               release output (bin / zip / exe, not in git)
+.release/               release output (bin / zip / exe / .iss_files, not in git)
 licenses/               bundled third-party license texts and licenses of non-distributed reference implementations
 code/                   all Python
   config/version.json   project_name / version (read by the release script)
@@ -834,6 +835,6 @@ training config is rejected (it would slow training and may read a half-written 
 ## 9. References
 
 - Weights: [ModelScope · donglouqiaoque/dlqq-llm-model](https://www.modelscope.cn/donglouqiaoque/dlqq-llm-model)
-- Source mirrors: [GitHub](https://github.com/donglouqiaoque/dlqq-llm) ｜ [Gitee](https://gitee.com/donglouqiaoque/dlqq-llm)
+- Source mirrors: [GitHub](https://github.com/donglouqiaoque/dlqq-llm-webui) ｜ [Gitee](https://gitee.com/donglouqiaoque/dlqq-llm-webui)
 - PyTorch docs: <https://pytorch.org/docs/stable/index.html>
 - nanoGPT: <https://github.com/karpathy/nanoGPT>

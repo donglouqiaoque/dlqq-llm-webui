@@ -1,0 +1,154 @@
+﻿; Installer script template for dlqq-llm-webui.
+; make_release_env.ps1 substitutes the double-at placeholders below and writes
+; the generated script under .release/.iss_files before invoking ISCC.
+; Do not compile this file directly: the placeholders are not valid values.
+;
+; This file is UTF-8 WITH BOM. It contains Simplified Chinese UI text
+; (application name, shortcut labels and uninstall prompts), and Inno Setup
+; needs the BOM to decode it correctly.
+;
+; Installer UI language: Simplified Chinese only.
+
+#define MyAppName "鸫楼桥鹊AI大语言模型"
+#define MyAppExeName "start.exe"
+#define MyAppVersion "@@VERSION@@"
+#define MyAppPublisher "鸫楼桥鹊"
+#define MyAppURL "https://www.donglouqiaoque.com"
+#define MyAppId "{{3F7D2A61-8B4E-4C7A-9D21-6E5A0B3C8F42}"
+#define SrcDir "@@SRCDIR@@"
+#define OutDir "@@OUTDIR@@"
+#define OutBase "@@OUTBASE@@"
+#define IconFile "@@ICONFILE@@"
+#define LangDir "@@LANGDIR@@"
+
+[Languages]
+Name: "chinesesimplified"; MessagesFile: "{#LangDir}\ChineseSimplified.isl"
+
+[Setup]
+AppId={#MyAppId}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}
+AppUpdatesURL={#MyAppURL}
+VersionInfoVersion=@@FILEVERSION@@
+VersionInfoCompany={#MyAppPublisher}
+VersionInfoDescription={#MyAppName} 安装程序
+VersionInfoProductName={#MyAppName}
+VersionInfoProductVersion=@@FILEVERSION@@
+DefaultDirName=@@DEFAULTDIR@@
+UsePreviousAppDir=no
+DefaultGroupName={#MyAppName}
+DisableProgramGroupPage=yes
+PrivilegesRequired=admin
+PrivilegesRequiredOverridesAllowed=dialog
+OutputDir={#OutDir}
+OutputBaseFilename={#OutBase}
+SetupIconFile={#IconFile}
+UninstallDisplayName={#MyAppName} {#MyAppVersion}
+UninstallDisplayIcon={app}\start.exe
+Compression=lzma2/max
+SolidCompression=yes
+InternalCompressLevel=max
+LZMANumBlockThreads=4
+WizardStyle=modern
+ShowLanguageDialog=no
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+LicenseFile={#SrcDir}\LICENSE
+
+[Files]
+Source: "{#SrcDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{group}\启动 {#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppExeName}"; Comment: "启动 {#MyAppName}"
+Name: "{group}\第三方许可清单"; Filename: "{app}\THIRD-PARTY-NOTICES.txt"
+Name: "{group}\打开安装目录"; Filename: "{app}"
+Name: "{group}\卸载 {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; WorkingDir: "{app}"; IconFilename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+[Tasks]
+Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: "附加任务："
+
+[Run]
+Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\THIRD-PARTY-NOTICES.txt"; Description: "查看第三方许可清单"; Flags: postinstall shellexec skipifsilent unchecked
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\.runtime\python"
+Type: filesandordirs; Name: "{app}\.runtime\java"
+Type: filesandordirs; Name: "{app}\.runtime\libs"
+Type: filesandordirs; Name: "{app}\code\__pycache__"
+Type: filesandordirs; Name: "{app}\code\web\__pycache__"
+Type: dirifempty; Name: "{app}\licenses"
+
+[Code]
+var
+  KeepUserData: Boolean;
+
+function InitializeUninstall(): Boolean;
+var
+  Answer: Integer;
+begin
+  Result := True;
+  KeepUserData := True;
+
+  Answer := TaskDialogMsgBox(
+    '是否保留程序在运行期间生成的用户数据？',
+    '  .cache              训练缓存、会话和附件' + #13#10 +
+    '  model               本地模型权重' + #13#10 +
+    '  res                 训练语料' + #13#10 +
+    '  .runtime\default_workspace  Agent 工作区' + #13#10 + #13#10 +
+    '选择「保留」保留数据（下次安装可直接沿用）。' + #13#10 +
+    '选择「删除」连同数据一起删除。' + #13#10 +
+    '选择「取消」放弃卸载。',
+    mbConfirmation, MB_YESNOCANCEL, ['保留', '删除'], IDYES);
+
+  if Answer = IDCANCEL then
+  begin
+    Result := False;
+    Exit;
+  end;
+
+  KeepUserData := (Answer = IDYES);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  DataCache: String;
+  DataModel: String;
+  DataRes: String;
+  DataWorkspace: String;
+  DataRuntime: String;
+begin
+  if CurUninstallStep = usPostUninstall then
+  begin
+    DataCache := ExpandConstant('{app}\.cache');
+    DataModel := ExpandConstant('{app}\model');
+    DataRes := ExpandConstant('{app}\res');
+    DataWorkspace := ExpandConstant('{app}\.runtime\default_workspace');
+    DataRuntime := ExpandConstant('{app}\.runtime');
+
+    if KeepUserData then
+    begin
+      RemoveDir(DataCache);
+      RemoveDir(DataModel);
+      RemoveDir(DataRes);
+      RemoveDir(DataWorkspace);
+      RemoveDir(DataRuntime);
+    end
+    else
+    begin
+      DelTree(DataCache, True, True, True);
+      DelTree(DataModel, True, True, True);
+      DelTree(DataRes, True, True, True);
+      DelTree(DataWorkspace, True, True, True);
+      DelTree(DataRuntime, True, True, True);
+    end;
+
+    RemoveDir(ExpandConstant('{app}'));
+  end;
+end;

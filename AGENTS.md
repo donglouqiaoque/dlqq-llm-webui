@@ -1,4 +1,4 @@
-# AGENTS.md — dlqq-llm-train 工程约定
+# AGENTS.md — dlqq-llm-webui 工程约定
 
 > 本文给 AI 助手（DeepSeek Harness / Qwen Code / Claude Code / Cursor 等）阅读：
 > 硬性规则、目录结构、启动链路、接口约定与运行时行为。
@@ -47,7 +47,8 @@ CLI 子进程通过 `code/cli_logs.py` 建立独立的内存日志。生成和�
 5. **禁止 AI 执行有副作用的操作**：训练、下载/清洗语料、安装、删除、解包、批量清理、
    启动 WebUI 或桥接服务、构建运行环境，一律交给用户。AI 只做只读检查、语法与静态检查、
    文档改动。
-6. **`.bat` 只能出现 ASCII**；`.py` / `.properties` / `.md` / `.html` / `.js` / `.css` 用 UTF-8 无 BOM；
+6. **`.bat` / `.ps1` 只能出现 ASCII**；`.iss.template` 等需要本地化文本的文件用 UTF-8 WITH BOM；
+   `.py` / `.properties` / `.md` / `.html` / `.js` / `.css` 用 UTF-8 无 BOM；
    Windows 下文本文件统一 CRLF。AI 自己的临时脚本/诊断文件必须放 `.ai_res\script`，
    临时输出放 `.ai_res\temp`；**禁止写入 `.cache`**，`.cache` 只放程序运行时缓存。
 7. **入口/构建脚本位置固定**：源码构建脚本统一放 `script\`（`compile_start\` 编译 C 启动器、
@@ -114,7 +115,7 @@ CLI 子进程通过 `code/cli_logs.py` 建立独立的内存日志。生成和�
 script/                 源码构建脚本
   compile_start/        compile_start_exe.bat / start.c / start.rc / logo.ico / logo.png：编译 .runtime\start.exe
   make_runtime/         make_runtime_env.ps1：从 .env\bin\python 重建 .runtime\python
-  make_release/         make_release_env.ps1：生成 .release\dlt-<version>\
+  make_release/         make_release_env.ps1 / installer.iss.template：生成 .release\dlt-<version>\
 .env/                   只读上游环境样本（bin\python、bin\java、bin\mingw64、zip）
 .runtime/               本地运行时与构建产物（不进版本库）
   start.exe             双击托盘入口：固定用 .runtime\python\python.exe 运行 code\webui.py
@@ -125,7 +126,7 @@ script/                 源码构建脚本
   dlqq_mcp_server.jar   内置 MCP 服务器
   default_workspace/    Agent 默认工作区
   mingw64/              编译 start.exe 用的 MinGW-w64（构建产物）
-.release/               发行包输出（bin / zip / exe，不进版本库）
+.release/               发行包输出（bin / zip / exe / .iss_files，不进版本库）
 licenses/               随包第三方许可证文本与未随包分发的参考实现许可证
 code/                   所有 Python
   config/version.json   project_name / version（发行包脚本读取）
@@ -698,6 +699,6 @@ base64 字符数计费。聊天消息里的图片和输入框待发送图片预�
 ## 九、参考资料
 
 - 权重仓库：[ModelScope · donglouqiaoque/dlqq-llm-model](https://www.modelscope.cn/donglouqiaoque/dlqq-llm-model)
-- 源码镜像：[GitHub](https://github.com/donglouqiaoque/dlqq-llm) ｜ [Gitee](https://gitee.com/donglouqiaoque/dlqq-llm)
+- 源码镜像：[GitHub](https://github.com/donglouqiaoque/dlqq-llm-webui) ｜ [Gitee](https://gitee.com/donglouqiaoque/dlqq-llm-webui)
 - PyTorch 文档：<https://pytorch.org/docs/stable/index.html>
 - nanoGPT：<https://github.com/karpathy/nanoGPT>

@@ -1,4 +1,4 @@
-# dlqq-llm-train · 字符级 GPT 训练与对话
+# dlqq-llm-webui · 综合性本地 AI 工程
 
 **中文** ｜ [English](README.en.md)
 
@@ -10,16 +10,22 @@
 
 本项目训练出的权重 ｜ [ModelScope 模型仓库](https://www.modelscope.cn/donglouqiaoque/dlqq-llm-model)
 
-一套基于 transformers 的极小语言模型工具链：字符级词表、GPT-2 网络结构、从零训练，
-**不加载任何已有模型权重**，也不使用 HuggingFace tokenizer。
+**dlqq-llm-webui** 是一套本地运行的综合性 AI 工程：从字符级 GPT-2 的语料训练与对话，到带工具体系的 Agent、QQ 官方机器人、OpenAI 兼容 API/CLI、本地桥接服务、MCP/RAGFlow、环境安装、权重签名和发行打包。
 
-**项目沿革**：本项目由 `dlqq-llm` 仓库迁移至此，现在名为 **`dlqq-llm-train`**；旧仓库已删除并重建，当前仓库为新仓库，提交历史从零开始；开源许可证由 Apache 2.0 调整为 MIT。
+核心能力：
+
+- **本地模型**：字符级词表、GPT-2 从零训练、对话和采样；**不加载第三方预训练权重**，也不使用 HuggingFace tokenizer。
+- **Agent / QQ**：Agent 支持内置工具、MCP 工具和 RAGFlow 知识库检索；QQ 官方机器人支持群聊/私聊、图片、引用、回复策略和指令键盘。
+- **外部模型**：接入 OpenAI 兼容 API、Ollama 和 Codex CLI；提供 OpenAI 兼容桥接服务，可接 DSH 等客户端。
+- **工程能力**：WebUI 十二个标签页、项目内置 Python、环境检测与安装、MCP/RAG 配置、权重 SHA-256 签名和发行包构建。
+
+**项目沿革**：本项目由 `dlqq-llm` 仓库迁移至此，随后更名为 **`dlqq-llm-train`**；旧仓库已删除并重建，当前仓库为新仓库，提交历史从零开始；开源许可证由 Apache 2.0 调整为 MIT。项目现已扩展为综合性本地 AI 工程，并进一步更名为 **`dlqq-llm-webui`**。
 
 ```
 语料 txt  →  字符级词表  →  GPT-2（从零训练）  →  AdamW 训练  →  采样生成
 ```
 
-网络结构使用 transformers 提供的 `GPT2LMHeadModel`，训练时从 `GPT2Config(...)`
+本地模型网络结构使用 transformers 提供的 `GPT2LMHeadModel`，训练时从 `GPT2Config(...)`
 随机初始化开始，只用本项目语料训练；加载推理时只 `from_pretrained` 本项目自己保存的标准目录，
 **不加载任何第三方预训练权重**。
 默认档位约 80 万参数，8 GB 显存的笔记本显卡几分钟就能跑出结果。
@@ -155,7 +161,9 @@ script\make_release\make_release_env.ps1
 - `exe\`：Inno Setup 安装包（找不到 `ISCC.exe` 时用 `-Iscc <路径>` 指定），默认安装到
   `D:\Soft\dlqq\dlt\<版本号>`；卸载时会额外清理运行时生成的
   `code\__pycache__` / `code\web\__pycache__`，并弹出「保留 / 删除 / 取消」选择：
-  选择「保留」保留 `.cache` / `model` / `res` / Agent 工作区，选择「删除」连同这些用户数据一起删除。
+  选择「保留」保留 `.cache` / `model` / `res` / Agent 工作区，选择「删除」连同这些用户数据一起删除；
+- `.release\.iss_files\`：由 `script\make_release\installer.iss.template` 生成的 Inno Setup
+  脚本；模板是中文界面文本的唯一来源，`make_release_env.ps1` 保持纯 ASCII。
 
 项目版权声明写在 `LICENSE` 文件首部（`Copyright (c) 2026 鸫楼桥鹊`），不单独维护 `COPYRIGHT` 文件；第三方版权与许可证、未随包分发的设计/协议参考（含 DSH 与 QQ 官方 Node.js SDK）见 `THIRD-PARTY-NOTICES.txt` 和 `licenses\`。
 
@@ -685,7 +693,7 @@ autocast 行为差异导致训练结果不一致。没有可用加速器时自�
 script\                 源码构建脚本（构建入口、运行时、发行包）
   compile_start\        编译 .runtime\start.exe（C 启动器 + 图标）
   make_runtime\         make_runtime_env.ps1：从 .env\bin\python 重建 .runtime\python
-  make_release\         make_release_env.ps1：生成 .release\dlt-<version>\
+  make_release\         make_release_env.ps1 / installer.iss.template：生成 .release\dlt-<version>\
 .env\                   只读的上游环境样本（bin\python、bin\java、bin\mingw64、zip）
 .runtime\               本地运行时与构建产物（不进版本库）
   start.exe             双击托盘入口：用 .runtime\python\python.exe 起 code\webui.py
@@ -695,7 +703,7 @@ script\                 源码构建脚本（构建入口、运行时、发行�
   java\ libs\ dlqq_mcp_server.jar   内置 MCP 服务器运行时
   default_workspace\    Agent 默认工作区
 licenses\               随包第三方许可证文本，以及未随包分发的参考实现许可证
-.release\               发行包输出（bin / zip / exe，不进版本库）
+.release\               发行包输出（bin / zip / exe / .iss_files，不进版本库）
 code\                   所有 Python
   config\version.json   project_name / version（打开发行包时读取）
   webui.py              本地 Web 服务入口：设置模块路径并调用 main
