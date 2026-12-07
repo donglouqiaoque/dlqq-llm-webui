@@ -897,7 +897,10 @@ function userMessageContent(text, kind) {
   if (lines.length) {
     full = full ? `${full}\n\n${lines.join('\n')}` : lines.join('\n');
   }
-  const images = imageDraft(kind);
+  return messageWithImages(full, imageDraft(kind));
+}
+
+function messageWithImages(full, images) {
   if (!images.length) return full;
   const content = [];
   if (full) content.push({ type: 'text', text: full });

@@ -965,6 +965,23 @@ SOFTWARE.</pre>
 
 <div id="toast"></div>
 
+<dialog id="agentQueueEditor" class="modal-card queue-editor" aria-labelledby="queueEditTitle">
+  <div class="queue-edit-head">
+    <div class="modal-title" id="queueEditTitle">编辑排队消息</div>
+    <span id="queueEditCount"></span>
+  </div>
+  <textarea id="queueEditText" aria-label="排队消息正文" spellcheck="false"
+            placeholder="输入消息，或粘贴图片…" autofocus></textarea>
+  <div id="queueEditImages" class="queue-edit-images"></div>
+  <input id="queueEditFiles" type="file" accept="image/*" multiple hidden>
+  <div class="queue-edit-actions">
+    <button type="button" id="queueEditAdd">＋ 添加图片</button>
+    <span id="queueEditHint" role="status"></span>
+    <button type="button" id="queueEditCancel">取消</button>
+    <button type="button" id="queueEditSave" class="primary" title="Ctrl + Enter">保存</button>
+  </div>
+</dialog>
+
 <div id="textModal" class="modal-mask" hidden>
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="textModalTitle">
     <div class="modal-title" id="textModalTitle">重命名</div>

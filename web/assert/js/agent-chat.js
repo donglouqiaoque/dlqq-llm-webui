@@ -279,15 +279,15 @@ async function agentSend(options) {
       }
     : null;
   const queuedItem = options.queued || continuedItem;
-  const text = queuedItem ? queuedItem.text : $('#agentInput').value.trim();
+  const text = queuedItem ? queuedItem.text : $('#agentInput').value;
   const model = $('#agentModel').value;
   const mcpOn = $('#agentMcpEnabled') ? $('#agentMcpEnabled').checked : true;
-  if (!text && !imageDraft('agent').length && !fileDraft('agent').length &&
+  if (!String(text || '').trim() && !imageDraft('agent').length && !fileDraft('agent').length &&
       !queuedItem) return;
   if (!queuedItem && (imagePending('agent') || filePending('agent'))) {
     return toast('图片或文件还在读取，请稍候再发送');
   }
-  if (!queuedItem && text === '/compact' && !imageDraft('agent').length &&
+  if (!queuedItem && text.trim() === '/compact' && !imageDraft('agent').length &&
       !fileDraft('agent').length) {
     $('#agentInput').value = '';
     $('#agentInput').style.height = 'auto';
@@ -300,18 +300,18 @@ async function agentSend(options) {
   state.interrupted = null;
   agentClearInterruptedNotice(state);
   try { localStorage.setItem('dlqq-agent-session', state.id); } catch (e) {}
-  if (imageDraft('agent').length && !modelHasImages('agent')) {
-    return toast('当前模型未声明图片输入');
-  }
-  if (queuedItem && contentParts(queuedItem.content).images.length &&
-      !modelHasImages('agent')) {
+  const images = queuedItem ? contentParts(queuedItem.content).images : imageDraft('agent');
+  if (images.length && !modelHasImages('agent')) {
     return toast('当前模型未声明图片输入');
   }
   if (state.running || state.starting) {
     if (queuedItem) return;
     if (options.mode === 'steer') {
+      if (state.postingSteer) return toast('正在提交插话，请稍候');
       const steerContent = userMessageContent(text, 'agent');
       if (!steerContent) return;
+      const sentImages = imageDraft('agent').slice();
+      const sentFiles = fileDraft('agent').slice();
       const ts = nowStamp();
       const requestId = agentRequestId();
       const pendingSteer = state.turnOut
@@ -320,30 +320,33 @@ async function agentSend(options) {
       if (pendingSteer && CURRENT_AGENT_SESSION === state.id) {
         agentScrollIf(true);
       }
+      state.postingSteer = true;
       const posted = await agentPostSteer(
         state, steerContent, ts, requestId);
-      if (CURRENT_AGENT_SESSION !== state.id) return;
-      if (!posted || !posted.accepted) {
-        if (pendingSteer && pendingSteer.classList.contains('pending')) {
-          pendingSteer.remove();
-        }
-        enqueueAgentMessage(state, text);
-        $('#agentInput').value = '';
-        $('#agentInput').style.height = 'auto';
-        renderComposerPrimary('agent');
-        return toast('当前轮次即将结束，已转为排队发送');
+      state.postingSteer = false;
+      const delivered = pendingSteer && !pendingSteer.classList.contains('pending');
+      if (!posted?.accepted && !delivered) {
+        if (pendingSteer) pendingSteer.remove();
+        if (posted?.placement !== 'queue') return toast('插话请求失败，已保留输入内容');
+        agentQueued(state).push({ text, content: steerContent, ts });
+        if (CURRENT_AGENT_SESSION === state.id) renderAgentQueue(state);
+        agentKickQueue(state);
+        toast('本轮已停止接收插话，已转为排队发送');
+      } else {
+        toast(delivered ? '已注入' : '已插话，将在当前步骤结束后注入');
       }
-      composerClearForState('agent', state);
-      return toast('已插话，将在当前步骤结束后注入');
+      // 等待模型初始化或网络响应时，不能清掉用户新输入的下一条消息。
+      const unchanged = (before, after = []) => before.length === after.length &&
+        before.every((value, i) => value === after[i]);
+      const draft = CURRENT_AGENT_SESSION === state.id ? $('#agentInput').value : state.draftText;
+      if (draft === text && unchanged(sentImages, state.images) && unchanged(sentFiles, state.files)) {
+        composerClearForState('agent', state);
+      }
+      return;
     }
     enqueueAgentMessage(state, text);
-    $('#agentInput').value = '';
-    $('#agentInput').style.height = 'auto';
-    renderComposerPrimary('agent');
+    composerClearForState('agent', state);
     return toast('已加入排队，当前轮次结束后自动发送');
-  }
-  if (imageDraft('agent').length && !modelHasImages('agent')) {
-    return toast('当前模型未声明图片输入');
   }
   if (state.backgroundRunning) {
     return toast('该会话仍在后台运行，请等待完成或点击停止');
@@ -391,6 +394,8 @@ async function agentSend(options) {
   renderConversationRail('agent');
   const out = agentMsg('assistant', '');
   state.turnOut = out;
+  let resolveSteerReady;
+  out.steerReady = new Promise(resolve => { resolveSteerReady = resolve; });
   out.turn.classList.add('running');
   out.title.textContent = '运行中 · 0 秒';
   const sid = state.id;
@@ -482,6 +487,7 @@ async function agentSend(options) {
           continue;
         }
         if (ev[1] === 'meta') {
+          resolveSteerReady(true);
           const serverNames = Array.isArray(data.servers) ? data.servers : [];
           const label = serverNames.length
             ? serverNames.join('、')
@@ -663,6 +669,7 @@ async function agentSend(options) {
       }
     }
   } finally {
+    resolveSteerReady(false);
     turnPhase = 'ended';
     clearInterval(idleTimer);
     clearInterval(turnTimer);

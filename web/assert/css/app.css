@@ -476,6 +476,7 @@
   .agent-turn.collapsed .agent-step:not(.agent-answer):not(.agent-steer-step) { display:none; }
   /* 插话：右对齐的轻量用户气泡。标签/状态放在气泡外，正文单独成卡片，
      时间戳收在气泡下方，减少气泡内部的层级和视觉噪声。 */
+  .agent-pending-steers { display:flex; flex-direction:column; min-width:0; }
   .agent-step.agent-steer-step { align-self:flex-end; max-width:min(82%, 680px);
                       margin:8px 0 12px; padding:0; border-top:0; background:none;
                       animation:agent-steer-in .18s ease-out; }
@@ -535,6 +536,29 @@
   .agent-queue-item .agent-queue-text { flex:1 1 auto; min-width:0; overflow:hidden;
                                         text-overflow:ellipsis; white-space:nowrap; }
   .agent-queue-item button { padding:0 5px; font-size:11px; line-height:1.5; }
+  .modal-card.queue-editor { width:min(840px,94vw); max-height:92vh; box-sizing:border-box;
+                      margin:auto; padding:clamp(12px,2.5vw,24px); color:var(--fg); overflow:auto; }
+  .queue-editor::backdrop { background:rgba(2,6,12,.7); backdrop-filter:blur(5px); }
+  .queue-edit-head, .queue-edit-actions { display:flex; align-items:center; flex-wrap:wrap;
+                      gap:8px; color:var(--muted); font-size:12px; }
+  .queue-edit-head { justify-content:space-between; margin-bottom:12px; }
+  .queue-edit-head .modal-title { margin:0; }
+  .queue-editor textarea { display:block; width:100%; height:clamp(180px,42vh,530px);
+                      min-height:110px; resize:vertical; padding:14px 16px; box-sizing:border-box;
+                      background:#0b111b; border-color:#354a66; line-height:1.7; font-size:14px;
+                      white-space:pre-wrap; overflow-wrap:anywhere; tab-size:4; }
+  .queue-editor textarea:focus { outline:none; border-color:var(--accent);
+                      box-shadow:0 0 0 3px rgba(78,138,255,.15); }
+  .queue-edit-images { display:flex; gap:10px; flex-wrap:wrap; }
+  .queue-edit-images:not(:empty) { margin-top:14px; }
+  .queue-edit-images > div { display:grid; grid-template-columns:1fr 1fr; gap:4px;
+                      background:#0b111b; padding:5px; border:1px solid var(--line); border-radius:9px; }
+  .queue-edit-images img { grid-column:1/-1; width:104px; height:78px; object-fit:contain; }
+  .queue-edit-images button { padding:3px 6px; font-size:12px; }
+  .queue-edit-actions { margin-top:16px; }
+  #queueEditHint { flex:1 1 130px; }
+  #queueEditHint.error { color:var(--err); }
+  .queue-edit-actions .primary { padding-inline:20px; }
   .agent-flow { display:flex; flex-direction:column; }
   .agent-step { border-top:1px solid #1d2532; padding:7px 0; }
   .agent-step:first-child { border-top:0; }

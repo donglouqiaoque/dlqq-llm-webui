@@ -535,12 +535,16 @@ surface 的 append/replace 折叠生成，保留有效上下文；图片在请�
 `workspace_id` 指定；未指定时按 header.cwd 匹配已有工作区，再回退默认工作区。导入元数据
 `dsh_import` 在普通保存/移动/删除时必须保留或清理对应媒体目录。
 运行中的 Agent 支持 Enter 排队、Ctrl+Enter 插话：排队消息由前端会话状态管理并随会话
-保存，当前轮次结束后自动发送；队列项支持编辑、删除、转为插话。插话通过
+保存，当前轮次结束后自动发送；队列项支持编辑、删除、转为插话。多行编辑器从完整
+`content` 读取正文和图片，保留空白，保存时通过 `messageWithImages` 重建消息。
+编辑和转插话期间暂缓自动出队，避免旧内容提前发出。插话通过
 `POST /api/agent/inbox` 进入内存收件箱，后端在最近的步骤边界把
 user 消息追加到 `messages` 并发送 SSE `steer`，前端显示为时间线里的用户插话卡片。
-每条插话带稳定 id，前端 pending 气泡和 SSE `steer` 按 id 对账；pending 气泡不进入回答 flow，
+恢复上次中断的插话后发送 `meta`，前端等到该事件才提交本轮插话。每条插话带稳定 id，
+前端右对齐的 pending 气泡和 SSE `steer` 按 id 对账；pending 气泡不进入回答 flow，
 claim 后才移入 transcript。`POST /api/agent/stop` 会返回尚未 claim 的 `pending_steering`，
-前端把它们转成会话级排队，不会静默丢弃；轮次即将结束前仍按 DSH 语义停止接收并领取最后一次。
+前端把它们转成会话级排队。收尾时在同一把 `AGENT_INBOX_LOCK` 下领取插话或在空收件箱上关闭接收。
+有插话则先追加本次回答再追加插话，继续同一轮并保持接收。网络错误保留原输入或队列项。
 浏览器刷新/关闭标签会断开 SSE，但后端 Agent 轮次继续在后台执行并落盘；只有
 `POST /api/agent/stop` 才会显式取消。重新打开页面通过 `running` 状态恢复后台会话并轮询。
 显式停止、流错误和上下文溢出等中断出口统一调用持久化辅助函数：把已完成的用户消息、

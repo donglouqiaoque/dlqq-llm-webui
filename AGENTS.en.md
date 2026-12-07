@@ -622,15 +622,20 @@ without it, `header.cwd` is matched against registered workspaces and then the d
 is used. `dsh_import` metadata must survive normal save/move and be removed with its media folder
 on delete. A running Agent accepts Enter to queue and Ctrl+Enter to steer: queued messages are
 kept in the front-end session state and saved with the session, then sent automatically after the
-turn completes; queued rows can be edited, removed, or turned into steering. Steering goes
+turn completes; queued rows can be edited, removed, or turned into steering. The multiline
+editor reads full text and images from `content`, preserves whitespace and rebuilds the message
+with `messageWithImages`. Dispatch pauses while editing or converting a queued item into steering.
+Steering goes
 through `POST /api/agent/inbox` into the in-memory inbox, and the backend appends the user message
 at the nearest step boundary and emits an SSE `steer` event rendered as a user-interjection card.
-Each interjection carries a stable id so pending bubbles and SSE `steer` events reconcile by id;
+The client waits for `meta` after pending-message recovery before submitting steering.
+Each interjection carries a stable id so right-aligned pending bubbles and SSE `steer` events reconcile by id;
 pending bubbles stay outside the answer flow and move into the transcript only after claim.
 `POST /api/agent/stop` returns still-unclaimed `pending_steering`; the client converts them into
-session-level queue items instead of dropping them. Just before a turn finishes it still stops
-accepting steering and drains the last accepted item; any still-rejected interjection is converted
-to a queued message by the client. Refreshing or closing the
+session-level queue items. At the final boundary, claim messages or close an empty inbox under
+the same `AGENT_INBOX_LOCK`. If messages arrived, append the assistant response before them and
+keep accepting steering as the turn continues. Network errors preserve the draft or queue item.
+Refreshing or closing the
 browser disconnects SSE but the backend Agent turn continues in the background and persists; only
 `POST /api/agent/stop` explicitly cancels it. Reopening the page restores a background session from
 `running` and polls until it finishes. Explicit stop, stream errors and context-overflow failures pass

@@ -1466,9 +1466,13 @@ While Agent is running, Enter queues a message and Ctrl+Enter steers it into the
 the nearest step boundary; once the composer has content, **Queue** and **Steer** buttons appear
 next to the stop button (the primary button still stops generation). Queued messages are sent
 automatically after the turn completes and are listed above the composer with edit/remove/steer
-actions. Each steering message has a stable request ID; pending bubbles and SSE `steer` events
-reconcile by ID and never split the answer being streamed. If the turn is stopped before claim,
-unclaimed steering is kept as queued messages.
+actions. **Edit** opens the entire message in a multiline editor that preserves line breaks,
+indentation and spaces. Select, paste, drop, replace or remove images (up to four, 6 MB each).
+Image-only messages are supported. Automatic dispatch pauses while editing. Save or press
+Ctrl+Enter to apply changes. Cancel or press Esc to keep the original message.
+Steering bubbles stay on the right before and after injection. You can steer again while the
+same turn continues. Stopping returns unclaimed messages to the queue. A failed steering
+request leaves the draft or queue item in place and shows an error.
 Turns interrupted by Stop, a stream error, or context overflow persist completed user messages and
 tool calls/results into `model_history`; missing tool results receive DSH-style
 `TOOL_NOT_STARTED` / `TOOL_OUTCOME_UNKNOWN` results, so the next turn keeps the interrupted

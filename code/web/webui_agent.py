@@ -1568,15 +1568,20 @@ def _agent_steer(session_id, content, ts="", request_id=""):
     return item
 
 
-def _agent_take_steering(session_id):
+def _agent_take_steering(session_id, runtime=None, *, finish_if_empty=False):
+    """在同一把锁内领取插话或结束接收，有插话需要继续执行时保持入口开放。"""
     if not session_id:
         return []
     with AGENT_INBOX_LOCK:
-        runtime = AGENT_INBOX.get(session_id)
-        if runtime is None or not runtime.get("inbox"):
+        current = AGENT_INBOX.get(session_id)
+        if current is None or (runtime is not None and current is not runtime):
             return []
-        items = runtime["inbox"]
-        runtime["inbox"] = []
+        if not current["inbox"]:
+            if finish_if_empty:
+                current["accepting"] = False
+            return []
+        items = current["inbox"]
+        current["inbox"] = []
     _save_agent_pending(session_id, [])
     return items
 

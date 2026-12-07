@@ -2130,13 +2130,6 @@ class Handler(BaseHTTPRequestHandler):
                 "dsh/agentId": "dlqq-llm-agent",
                 "dsh/workspace": workspace.get("path") or _default_workspace_dir(),
             }
-            self._sse("meta", {"model": model_label,
-                               "server": server_label,
-                               "servers": [s.get("name") or s.get("id")
-                                           for s in server_entries],
-                               "tools": len(tools), "thinking": thinking,
-                               "tool_errors": tool_errors,
-                               "backend": backend})
             last_user = None
             for item in reversed(msgs):
                 if isinstance(item, dict) and item.get("role") == "user":
@@ -2294,6 +2287,14 @@ class Handler(BaseHTTPRequestHandler):
                             break
                     messages[insert_at:insert_at] = recovered
                 clear_agent_pending_steering(session_id)
+            # 前端收到 meta 后才提交本轮插话，避免与上次中断的恢复记录混在一起。
+            self._sse("meta", {"model": model_label,
+                               "server": server_label,
+                               "servers": [s.get("name") or s.get("id")
+                                           for s in server_entries],
+                               "tools": len(tools), "thinking": thinking,
+                               "tool_errors": tool_errors,
+                               "backend": backend})
             for item in reversed(msgs):
                 if isinstance(item, dict) and item.get("role") == "user":
                     user_query = _message_content_text(item)
@@ -2646,9 +2647,16 @@ class Handler(BaseHTTPRequestHandler):
                 if saved:
                     last_checkpoint_signature = signature
 
-            def drain_agent_steering():
+            def drain_agent_steering(*, finishing=False):
                 """在步骤边界领取插话；只有运行中的轮次能收到。"""
-                items = _agent_take_steering(session_id)
+                items = _agent_take_steering(
+                    session_id, agent_runtime, finish_if_empty=finishing)
+                if items and finishing and (text or reasoning_parts):
+                    # 时间线和模型上下文保持一致，刚生成的回答在新插话之前。
+                    assistant_msg = {"role": "assistant", "content": text}
+                    if reasoning_parts:
+                        assistant_msg["reasoning_content"] = "".join(reasoning_parts)
+                    messages.append(assistant_msg)
                 inserted = False
                 for item in items:
                     content = item.get("content")
@@ -3194,18 +3202,8 @@ class Handler(BaseHTTPRequestHandler):
                         return
                     continue
                 text = "".join(parts)
-                # 轮次即将结束：先关闭插话接收，再领取最后一次到达的插话，
-                # 避免“已接受但轮次立刻结束”导致消息丢失。
-                if session_id:
-                    _agent_runtime_deactivate(session_id, agent_runtime)
-                if drain_agent_steering():
-                    if text or reasoning_parts:
-                        assistant_msg = {"role": "assistant",
-                                         "content": text}
-                        if reasoning_parts:
-                            assistant_msg["reasoning_content"] = "".join(
-                                reasoning_parts)
-                        messages.append(assistant_msg)
+                # 只有确定没有待处理插话才关闭入口。
+                if drain_agent_steering(finishing=True):
                     continue
                 done = {"text": text, "end_reason": "completed"}
                 usage = _usage_event(turn_usage) if backend == "openai" else None
