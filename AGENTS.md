@@ -115,7 +115,7 @@ CLI 子进程通过 `code/cli_logs.py` 建立独立的内存日志。生成和�
 script/                 源码构建脚本
   compile_start/        compile_start_exe.bat / start.c / start.rc / logo.ico / logo.png：编译 .runtime\start.exe
   make_runtime/         make_runtime_env.ps1：从 .env\bin\python 重建 .runtime\python
-  make_release/         make_release_env.ps1 / installer.iss.template：生成 .release\dlt-<version>\
+  make_release/         make_release_env.ps1 / installer.iss.template：生成 .release\dlw-<version>\
 .env/                   只读上游环境样本（bin\python、bin\java、bin\mingw64、zip）
 .runtime/               本地运行时与构建产物（不进版本库）
   start.exe             双击托盘入口：固定用 .runtime\python\python.exe 运行 code\webui.py

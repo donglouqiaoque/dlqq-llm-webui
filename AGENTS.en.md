@@ -146,7 +146,7 @@ runtime under .runtime\, lives under code\ and web\.
 script/                 source build scripts
   compile_start/        compile_start_exe.bat / start.c / start.rc / logo.ico / logo.png: builds .runtime\start.exe
   make_runtime/         make_runtime_env.ps1: rebuilds .runtime\python from .env\bin\python
-  make_release/         make_release_env.ps1 / installer.iss.template: produces .release\dlt-<version>\
+  make_release/         make_release_env.ps1 / installer.iss.template: produces .release\dlw-<version>\
 .env/                   read-only upstream environment samples (bin\python, bin\java, bin\mingw64, zip)
 .runtime/               local runtime and build output (not in git)
   start.exe             double-click tray entry: always .runtime\python\python.exe → runs code\webui.py

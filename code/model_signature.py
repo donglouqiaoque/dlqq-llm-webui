@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 r"""模型权重数字签名：计算与校验
 ================================================================
-dlqq-llm-train 训练出来的权重放在 model\<名字>\（HuggingFace 标准目录），
+dlqq-llm-webui 训练出来的权重放在 model\<名字>\（HuggingFace 标准目录），
 权重文件为 model.safetensors 或 pytorch_model.bin。本脚本给权重文件生成一份
 SHA-256 摘要文件：训练完核对一遍，之后传到模型仓库（dlqq-llm-model）的就是同一份字节。
 

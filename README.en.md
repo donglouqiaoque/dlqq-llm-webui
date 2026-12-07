@@ -192,13 +192,15 @@ The script reads `project_name` / `version` from `code\config\version.json`, bui
   `model\chat_demo`, `res\chat_demo` and licenses; README files are intentionally not included;
 - `zip\`: `*-win-x86_64-bin.tar.xz` (falls back to zip when `tar.exe` is unavailable);
 - `exe\`: Inno Setup installer (pass `-Iscc <path>` when `ISCC.exe` is not on PATH). The default
-  install directory is `D:\Soft\dlqq\dlt\<version>`; uninstall also removes the runtime-generated
+  install directory is `D:\Soft\dlqq\dlw\<version>`; uninstall also removes the runtime-generated
   `code\__pycache__` and `code\web\__pycache__` directories, and shows a **Keep / Delete / Cancel**
   choice: **Keep** preserves `.cache` / `model` / `res` / the Agent workspace, while **Delete**
   removes that user data as well;
 - `.release\.iss_files\`: Inno Setup scripts generated from
   `script\make_release\installer.iss.template`; the template is the only source of the Chinese UI
-  text, and `make_release_env.ps1` stays pure ASCII.
+  text, and `make_release_env.ps1` stays pure ASCII;
+- `bin\.runtime\THIRD-PARTY-NOTICES.txt`: the bundled MCP server's own notice; the project-root
+  `THIRD-PARTY-NOTICES.txt` keeps the WebUI-side component list.
 
 The project copyright notice is at the top of `LICENSE` (`Copyright (c) 2026 鸫楼桥鹊`); there is
 no separate `COPYRIGHT` file. Third-party copyrights and licenses, plus the non-distributed
@@ -795,7 +797,7 @@ When VRAM is short: lower `batch_size` → lower `block_size` → drop to a smal
 script\                 source build scripts (launcher, runtime, release)
   compile_start\        builds .runtime\start.exe (C launcher + icon)
   make_runtime\         make_runtime_env.ps1: rebuilds .runtime\python from .env\bin\python
-  make_release\         make_release_env.ps1 / installer.iss.template: produces .release\dlt-<version>\
+  make_release\         make_release_env.ps1 / installer.iss.template: produces .release\dlw-<version>\
 .env\                   read-only upstream environment samples (bin\python, bin\java, bin\mingw64, zip)
 .runtime\               local runtime and build output (not in git)
   start.exe             double-click tray entry: uses .runtime\python\python.exe to run code\webui.py

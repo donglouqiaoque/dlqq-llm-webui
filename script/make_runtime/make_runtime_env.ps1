@@ -160,7 +160,7 @@ function Invoke-Rollback {
 # ------------------------------------------------------------
 Write-Host ''
 Write-Host '============================================================'
-Write-Host ' dlqq-llm-train - rebuild .runtime\python'
+Write-Host ' dlqq-llm-webui - rebuild .runtime\python'
 Write-Host '============================================================'
 Write-Host ''
 

@@ -159,11 +159,13 @@ script\make_release\make_release_env.ps1
   `model\chat_demo`、`res\chat_demo` 和许可证；不包含 README（仓库文档不随安装包分发）；
 - `zip\`：`*-win-x86_64-bin.tar.xz`（没有 `tar.exe` 时回退 zip）；
 - `exe\`：Inno Setup 安装包（找不到 `ISCC.exe` 时用 `-Iscc <路径>` 指定），默认安装到
-  `D:\Soft\dlqq\dlt\<版本号>`；卸载时会额外清理运行时生成的
+  `D:\Soft\dlqq\dlw\<版本号>`；卸载时会额外清理运行时生成的
   `code\__pycache__` / `code\web\__pycache__`，并弹出「保留 / 删除 / 取消」选择：
   选择「保留」保留 `.cache` / `model` / `res` / Agent 工作区，选择「删除」连同这些用户数据一起删除；
 - `.release\.iss_files\`：由 `script\make_release\installer.iss.template` 生成的 Inno Setup
-  脚本；模板是中文界面文本的唯一来源，`make_release_env.ps1` 保持纯 ASCII。
+  脚本；模板是中文界面文本的唯一来源，`make_release_env.ps1` 保持纯 ASCII；
+- `bin\.runtime\THIRD-PARTY-NOTICES.txt`：内置 MCP 服务器自身的版权声明；
+  项目根 `THIRD-PARTY-NOTICES.txt` 仍保留 WebUI 的第三方组件清单。
 
 项目版权声明写在 `LICENSE` 文件首部（`Copyright (c) 2026 鸫楼桥鹊`），不单独维护 `COPYRIGHT` 文件；第三方版权与许可证、未随包分发的设计/协议参考（含 DSH 与 QQ 官方 Node.js SDK）见 `THIRD-PARTY-NOTICES.txt` 和 `licenses\`。
 
@@ -693,7 +695,7 @@ autocast 行为差异导致训练结果不一致。没有可用加速器时自�
 script\                 源码构建脚本（构建入口、运行时、发行包）
   compile_start\        编译 .runtime\start.exe（C 启动器 + 图标）
   make_runtime\         make_runtime_env.ps1：从 .env\bin\python 重建 .runtime\python
-  make_release\         make_release_env.ps1 / installer.iss.template：生成 .release\dlt-<version>\
+  make_release\         make_release_env.ps1 / installer.iss.template：生成 .release\dlw-<version>\
 .env\                   只读的上游环境样本（bin\python、bin\java、bin\mingw64、zip）
 .runtime\               本地运行时与构建产物（不进版本库）
   start.exe             双击托盘入口：用 .runtime\python\python.exe 起 code\webui.py

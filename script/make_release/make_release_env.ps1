@@ -5,12 +5,12 @@
 # .release only carries what an end user needs, plus every license file.
 #
 # Layout produced:
-#   .release\dlt-<version>\
+#   .release\dlw-<version>\
 #       bin\    the payload that goes into the archive
-#       zip\    dlt-<version>-win-x86_64-bin.tar.xz
-#       exe\    dlt-<version>-win-x86_64-installer.exe
+#       zip\    dlw-<version>-win-x86_64-bin.tar.xz
+#       exe\    dlw-<version>-win-x86_64-installer.exe
 #   .release\.iss_files\
-#       dlt-<version>-installer.iss   generated installer script fed to ISCC
+#       dlw-<version>-installer.iss   generated installer script fed to ISCC
 #
 # Steps:
 #   0. build the launcher (compile_start\compile_start_exe.bat -ai)
@@ -23,7 +23,8 @@
 #   7. copy the Python license material                -> bin\.runtime\python\licenses
 #   8. copy the MCP dependency jars                    -> bin\.runtime\libs
 #   9. copy the consolidated license texts             -> bin\licenses
-#  10. copy the jar, launcher, code, web, properties   -> bin\
+#  10. copy the jar, launcher, code, web, properties,
+#      and the MCP server notice                      -> bin\, bin\.runtime\
 #  11. copy LICENSE and THIRD-PARTY-NOTICES.txt        -> bin\
 #  12. archive bin as tar.xz (LZMA2, falls back to zip)-> zip\
 #  13. generate installer.iss from installer.iss.template,
@@ -390,7 +391,7 @@ function Invoke-Rollback {
 # ------------------------------------------------------------
 Write-Host ''
 Write-Host '============================================================'
-Write-Host ' dlqq-llm-train - build release package'
+Write-Host ' dlqq-llm-webui - build release package'
 Write-Host '============================================================'
 Write-Host ''
 
@@ -438,6 +439,7 @@ try {
     $JlinkExe  = Join-Path $JavaHome 'bin\jlink.exe'
     $JmodsDir  = Join-Path $JavaHome 'jmods'
     $JarFile   = Join-Path $RuntimeDir 'dlqq_mcp_server.jar'
+    $McpNotices = Join-Path $RuntimeDir 'THIRD-PARTY-NOTICES.txt'
     $PyRuntime = Join-Path $RuntimeDir 'python'
     $LibsDir   = Join-Path $RuntimeDir 'libs'
     $ProjectLicense = Join-Path $ProjectDir 'LICENSE'
@@ -453,6 +455,7 @@ try {
         @{ Path = $JlinkExe;       Name = 'Java jlink.exe' },
         @{ Path = $JmodsDir;       Name = 'Java jmods' },
         @{ Path = $JarFile;        Name = 'dlqq_mcp_server.jar' },
+        @{ Path = $McpNotices;     Name = '.runtime\THIRD-PARTY-NOTICES.txt (MCP server notices)' },
         @{ Path = (Join-Path $PyRuntime 'python.exe'); Name = 'Python runtime' },
         @{ Path = $LibsDir;        Name = 'MCP dependency jars' },
         @{ Path = $ProjectLicense; Name = 'LICENSE' },
@@ -686,6 +689,7 @@ $([IO.File]::ReadAllText($BaseLicense))
     Write-Step 'Copying launcher, MCP jar and application files...'
     [IO.File]::Copy($StartExe, (Join-Path $NewBin 'start.exe'), $true)
     [IO.File]::Copy($JarFile, (Join-Path $BinRuntime 'dlqq_mcp_server.jar'), $true)
+    [IO.File]::Copy($McpNotices, (Join-Path $BinRuntime 'THIRD-PARTY-NOTICES.txt'), $true)
     [IO.File]::Copy($IconFile, (Join-Path $BinRuntime 'logo.ico'), $true)
     [IO.File]::Copy($IconPng, (Join-Path $BinRuntime 'logo.png'), $true)
 
@@ -787,7 +791,7 @@ $([IO.File]::ReadAllText($BaseLicense))
         }
         Ensure-Dir $IssDir
         $IssPath = Join-Path $IssDir "$Package-installer.iss"
-        $DefaultInstallDir = "D:\Soft\dlqq\dlt\$Version"
+        $DefaultInstallDir = "D:\Soft\dlqq\dlw\$Version"
         $issText = [IO.File]::ReadAllText($IssTemplate, [Text.UTF8Encoding]::new($false))
         $issText = $issText.Replace('@@VERSION@@', $Version)
         $issText = $issText.Replace('@@FILEVERSION@@', $InnoVersion)

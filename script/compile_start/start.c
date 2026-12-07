@@ -48,8 +48,8 @@
 #define TIMER_POLL 1
 #define EXIT_LAYOUT 1
 
-/* 鸫楼桥鹊AI大语言模型 */
-#define APP_DISPLAY_NAME L"\u9E2B\u697C\u6865\u9E4AAI\u5927\u8BED\u8A00\u6A21\u578B"
+/* 鸫楼桥鹊AI大模型WebUI */
+#define APP_DISPLAY_NAME L"\u9E2B\u697C\u6865\u9E4AAI\u5927\u6A21\u578BWebUI"
 
 static const wchar_t CLASS_NAME[] = L"DlqqLlmTrayWindow";
 

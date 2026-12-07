@@ -9,7 +9,7 @@
 ;
 ; Installer UI language: Simplified Chinese only.
 
-#define MyAppName "鸫楼桥鹊AI大语言模型"
+#define MyAppName "鸫楼桥鹊AI大模型WebUI"
 #define MyAppExeName "start.exe"
 #define MyAppVersion "@@VERSION@@"
 #define MyAppPublisher "鸫楼桥鹊"
