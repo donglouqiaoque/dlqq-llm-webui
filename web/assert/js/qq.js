@@ -40,6 +40,7 @@ function qqApplySnapshot(peers, startedVersion) {
   }
 }
 const qqCollapsed = new Set();
+const qqSessionCollapsed = new Set();
 
 function qqTime(ts) {
   if (!ts) return '';
@@ -88,7 +89,8 @@ function qqOnLog(entry) {
     const sid = entry.data && entry.data.session_id;
     if (entry.level === 'chat' && sid === qqSelected) {
       if (entry.data.direction === 'in') {
-        agentMsg('user', entry.text, qqTime(entry.ts), null, $('#qqChat'));
+        const sender = entry.data.sender ? '[QQ用户ID: ' + entry.data.sender + ']\n' : '';
+        agentMsg('user', sender + (entry.text || '（图片）'), qqTime(entry.ts), null, $('#qqChat'));
       }
     } else {
       const peer = qqSelectedPeer();
@@ -131,7 +133,10 @@ function qqFillModels(session) {
   const sel = $('#qqModel');
   const settings = session && (qqModelSaves.get(session.id) || session);
   const selected = settings?.model;
-  const options = qqModels.map(m => new Option(m.label || m.name, m.name));
+  const allowed = Array.isArray(settings?.allowed_models) ? settings.allowed_models : [];
+  const available = allowed.length
+    ? qqModels.filter(m => allowed.includes(m.name)) : qqModels.slice();
+  const options = available.map(m => new Option(m.label || m.name, m.name));
   if (!selected || !options.some(o => o.value === selected)) {
     const text = selected ? selected + '（不可用）' :
       (options.length ? '选择模型' : '没有可用的 Agent 模型');
@@ -148,8 +153,13 @@ function qqFillModels(session) {
   const level = settings?.thinking || 'default';
   think.value = [...think.options].some(o => o.value === level) ? level : 'default';
   const button = $('#btnQqModel');
-  button.disabled = !session || !qqModels.length || qqModelSaves.has(session.id);
+  button.disabled = !session || !available.length || qqModelSaves.has(session.id);
   setModelButtonLabel(button, sel, think);
+  const allowedBtn = $('#btnQqAllowedModels');
+  if (allowedBtn) {
+    allowedBtn.disabled = !session;
+    allowedBtn.textContent = allowed.length ? `可选模型 ${allowed.length}/${qqModels.length} ▾` : '可选模型 全部 ▾';
+  }
 }
 
 function qqFillDefaultThinking(modelName, level) {
@@ -245,6 +255,103 @@ function qqDefaultThinkingChosen(level) {
   qqSaveDefaultModel($('#qqDefaultModel').value, level);
 }
 
+function qqOpenAllowedModelsMenu() {
+  const peer = qqSelectedPeer();
+  const session = peer?.sessions.find(s => s.id === qqSelected);
+  if (!peer || !session || !qqModels.length) return;
+  const selected = new Set(Array.isArray(session.allowed_models)
+    ? session.allowed_models : qqModels.map(m => m.name));
+  const pop = el('div', 'popmenu model-choices');
+  pop.appendChild(el('div', 'pophead', '本会话可选模型'));
+  pop.appendChild(el('div', 'popdetail',
+    '勾选后本会话只能在这些模型之间切换；全部不勾选表示不限制。'));
+  let page = 0;
+  let filtered = qqModels.slice();
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.className = 'popsearch';
+  search.placeholder = '搜索模型';
+  pop.appendChild(search);
+  const list = el('div', 'model-list');
+  pop.appendChild(list);
+  const pager = el('div', 'poprow model-pager');
+  pop.appendChild(pager);
+  const actions = el('div', 'poprow');
+  const allBtn = el('button', '', '全选');
+  const noneBtn = el('button', '', '清空');
+  const saveBtn = el('button', 'primary', '保存');
+  allBtn.type = noneBtn.type = saveBtn.type = 'button';
+  actions.append(allBtn, noneBtn, saveBtn);
+  pop.appendChild(actions);
+  const render = () => {
+    list.replaceChildren();
+    pager.replaceChildren();
+    const pageSize = 12;
+    const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    page = Math.max(0, Math.min(page, pages - 1));
+    filtered.slice(page * pageSize, (page + 1) * pageSize).forEach(model => {
+      const row = el('label', 'popitem');
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.checked = selected.has(model.name);
+      check.onchange = () => {
+        if (check.checked) selected.add(model.name);
+        else selected.delete(model.name);
+      };
+      row.append(check, el('span', '', model.label || model.name));
+      list.appendChild(row);
+    });
+    if (pages > 1) {
+      const prev = el('button', '', '上一页');
+      prev.type = 'button';
+      prev.disabled = page <= 0;
+      prev.onclick = () => { page -= 1; render(); };
+      const info = el('span', '', `${page + 1} / ${pages}`);
+      const next = el('button', '', '下一页');
+      next.type = 'button';
+      next.disabled = page >= pages - 1;
+      next.onclick = () => { page += 1; render(); };
+      pager.append(prev, info, next);
+    }
+  };
+  search.oninput = () => {
+    const q = search.value.trim().toLowerCase();
+    filtered = qqModels.filter(m => (m.label || m.name).toLowerCase().includes(q));
+    page = 0;
+    render();
+  };
+  allBtn.onclick = () => {
+    qqModels.forEach(m => selected.add(m.name));
+    render();
+  };
+  noneBtn.onclick = () => {
+    selected.clear();
+    render();
+  };
+  saveBtn.onclick = async () => {
+    saveBtn.disabled = true;
+    try {
+      const allSelected = qqModels.every(m => selected.has(m.name));
+      const values = allSelected ? [] :
+        qqModels.filter(m => selected.has(m.name)).map(m => m.name);
+      const r = await api('qq/session/allowed-models', {
+        method: 'POST', headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({workspace_id: peer.id, session_id: qqSelected,
+                              models: values}),
+      });
+      if (!r.ok) throw new Error(r.error || '保存可选模型失败');
+      closePopover(true);
+      await qqRefreshTree();
+      toast(values.length ? '本会话可选模型已保存' : '本会话已取消模型限制');
+    } catch (e) {
+      toast(e.message);
+      saveBtn.disabled = false;
+    }
+  };
+  render();
+  openPopover($('#btnQqAllowedModels'), pop);
+}
+
 function qqOpenModelMenu() {
   const peer = qqSelectedPeer();
   if (!peer) return;
@@ -324,7 +431,18 @@ function qqRenderTree() {
     if (expanded) {
       const pathLabel = peer.path + (peer.display_name ? '（' + peer.display_name + '）' : '');
       group.append(el('div', 'wspath', pathLabel));
-      for (const session of peer.sessions) {
+      const sessionsCollapsed = qqSessionCollapsed.has(peer.id);
+      const section = el('div', 'session-section');
+      section.append(el('span', 'caret', sessionsCollapsed ? '▸ ' : '▾ '),
+                     el('span', '', `会话 (${peer.sessions.length})`));
+      section.title = sessionsCollapsed ? '展开会话列表' : '收起会话列表';
+      section.onclick = () => {
+        if (sessionsCollapsed) qqSessionCollapsed.delete(peer.id);
+        else qqSessionCollapsed.add(peer.id);
+        qqRenderTree();
+      };
+      group.append(section);
+      if (!sessionsCollapsed) for (const session of peer.sessions) {
         const name = session.title + (session.id === peer.current ? '（当前）' : '');
         const row = el('div', 'sessionrow child');
         const select = el('button', 't', name);
@@ -386,9 +504,7 @@ function qqOnTurn(change) {
     out.title.textContent = change.label;
     qqLive = null;
   } else if (change.kind === 'think') {
-    const last = out.flow.lastElementChild;
     const think = agentEnsureThink(out);
-    if (think.box !== last) think.box.open = true;
     const node = agentThinkText(think);
     const follow = think.flow.scrollHeight - think.flow.scrollTop - think.flow.clientHeight < 40;
     node.textContent += change.delta;
@@ -444,19 +560,12 @@ async function qqLoadHistory() {
       const out = agentRenderSavedTurn(m, null, box);
       if (!m.qq_turn_id) continue;
       const expand = previous?.id === m.qq_turn_id
-        ? !previous.out.turn.classList.contains('collapsed') : m.running || m.failed;
+        ? !previous.out.turn.classList.contains('collapsed') : false;
       if (expand) {
         out.turn.classList.remove('collapsed');
         out.turn.querySelector('.agent-turn-head').setAttribute('aria-expanded', 'true');
       }
-      if (m.running) {
-        qqLive = {id:m.qq_turn_id, seq:m.seq, out};
-        const think = out.flow.lastElementChild?._think;
-        if (think) {
-          think.box.open = true;
-          think.flow.scrollTop = think.flow.scrollHeight;
-        }
-      }
+      if (m.running) qqLive = {id:m.qq_turn_id, seq:m.seq, out};
     }
   }
   if (!box.childElementCount) box.append(el('div', 'empty', '暂无消息'));
@@ -546,7 +655,6 @@ function qqFormConfig() {
   return {
     app_id_env: ($('#qqAppIdEnv') ? $('#qqAppIdEnv').value.trim() : 'QQ_BOT_APP_ID'),
     app_secret_env: ($('#qqAppSecretEnv') ? $('#qqAppSecretEnv').value.trim() : 'QQ_BOT_APP_SECRET'),
-    require_mention: !!($('#qqRequireMention') && $('#qqRequireMention').checked),
   };
 }
 
@@ -561,7 +669,6 @@ async function qqLoadConfig() {
     await qqRefreshTree();
     if ($('#qqAppIdEnv')) $('#qqAppIdEnv').value = QQ_CFG.app_id_env || 'QQ_BOT_APP_ID';
     if ($('#qqAppSecretEnv')) $('#qqAppSecretEnv').value = QQ_CFG.app_secret_env || 'QQ_BOT_APP_SECRET';
-    if ($('#qqRequireMention')) $('#qqRequireMention').checked = QQ_CFG.require_mention !== false;
     qqRenderStatus(r.status);
     await qqLoadLogs();
   } catch (e) {
@@ -637,6 +744,7 @@ async function qqActivate() {
 
 if ($('#btnQqStart')) {
   $('#btnQqModel').onclick = qqOpenModelMenu;
+  $('#btnQqAllowedModels').onclick = qqOpenAllowedModelsMenu;
   $('#btnQqUseSession').onclick = () => qqSessionCommand(false).catch(e => toast(e.message));
   $('#btnQqDefaultModel').onclick = qqOpenDefaultModelMenu;
   $('#btnQqMove').onclick = qqMoveRoot;

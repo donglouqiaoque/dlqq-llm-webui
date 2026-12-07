@@ -715,11 +715,12 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     return self._err(400, str(exc))
                 self._json({"ok": True})
-            elif path in ("/api/qq/session/rename", "/api/qq/session/delete", "/api/qq/session/model"):
+            elif path in ("/api/qq/session/rename", "/api/qq/session/delete",
+                          "/api/qq/session/model", "/api/qq/session/allowed-models"):
                 try:
                     qq_service.QQ.edit_session(str(body.get("workspace_id") or ""),
                                                str(body.get("session_id") or ""),
-                                               path.rsplit("/", 1)[1], body)
+                                               path.rsplit("/", 1)[1].replace("-", "_"), body)
                 except (ValueError, OSError) as exc:
                     return self._err(400, str(exc))
                 self._json({"ok": True})
@@ -1612,6 +1613,10 @@ class Handler(BaseHTTPRequestHandler):
             qq_sid = _session_id(body.get("session_id"))
             if qq_key and qq_service.QQ.file_sender(qq_key, qq_wid, qq_sid):
                 local_defs = [*local_defs, qq_service.SEND_FILE_TOOL]
+            # qq_send_reply 是 QQ 回合的固定内置工具，不能依赖本轮运行时的
+            # send_text 回调是否已经登记；模型必须先能看到工具声明。
+            if qq_key:
+                local_defs = [*local_defs, qq_service.QQ_SEND_REPLY_TOOL]
             current_catalog_names = []
             # 本轮运行期间的 MCP 工具目录基线：下一 step 发现新增/删除时，
             # 立即把更新注入当前 messages，而不是等下一轮会话。
@@ -3071,6 +3076,9 @@ class Handler(BaseHTTPRequestHandler):
                                     session_id, started_tool_calls)
                                 if name == qq_service.SEND_FILE_NAME:
                                     text, is_error = qq_service.QQ.send_workspace_file(
+                                        qq_key, qq_wid, qq_sid, args)
+                                elif name == qq_service.QQ_SEND_REPLY_NAME:
+                                    text, is_error = qq_service.QQ.send_qq_reply(
                                         qq_key, qq_wid, qq_sid, args)
                                 else:
                                     text, is_error = agent_tools.execute(name, args)

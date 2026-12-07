@@ -525,37 +525,63 @@ function openModelMenu(kind) {
 function showModelChoices(anchor, sel, think, chooseModel, chooseLevel) {
   const pop = el('div', 'popmenu model-choices');
   pop.appendChild(el('div', 'pophead', '模型'));
-  const options = [...sel.options].filter(o => o.value && !o.disabled);
-  if (!options.length) {
+  const allOptions = [...sel.options].filter(o => o.value && !o.disabled);
+  if (!allOptions.length) {
     pop.appendChild(el('div', 'popempty', '没有可用模型'));
   } else {
-    const items = [];
+    const pageSize = 12;
+    let page = 0;
+    let filtered = allOptions;
     let search = null;
-    if (options.length > 8) {
+    if (allOptions.length > 8) {
       search = document.createElement('input');
       search.type = 'search';
       search.className = 'popsearch';
       search.placeholder = '搜索模型';
       pop.appendChild(search);
     }
-    options.forEach(opt => {
-      const item = el('button', 'popitem' + (opt.value === sel.value ? ' on' : ''));
-      item.type = 'button';
-      item.appendChild(el('span', '', opt.textContent.trim()));
-      if (opt.value === sel.value) item.appendChild(el('span', 'tag', '当前'));
-      item.onclick = () => chooseModel(opt.value);
-      items.push(item);
-      pop.appendChild(item);
-    });
+    const list = el('div', 'model-list');
+    pop.appendChild(list);
+    const pager = el('div', 'poprow model-pager');
+    pop.appendChild(pager);
+    const render = () => {
+      list.replaceChildren();
+      pager.replaceChildren();
+      const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+      page = Math.max(0, Math.min(page, pages - 1));
+      const slice = filtered.slice(page * pageSize, (page + 1) * pageSize);
+      if (!slice.length) list.appendChild(el('div', 'popempty', '没有匹配模型'));
+      slice.forEach(opt => {
+        const item = el('button', 'popitem' + (opt.value === sel.value ? ' on' : ''));
+        item.type = 'button';
+        item.appendChild(el('span', '', opt.textContent.trim()));
+        if (opt.value === sel.value) item.appendChild(el('span', 'tag', '当前'));
+        item.onclick = () => chooseModel(opt.value);
+        list.appendChild(item);
+      });
+      if (pages > 1) {
+        const prev = el('button', '', '上一页');
+        prev.type = 'button';
+        prev.disabled = page <= 0;
+        prev.onclick = () => { page -= 1; render(); };
+        const info = el('span', '', `${page + 1} / ${pages}`);
+        const next = el('button', '', '下一页');
+        next.type = 'button';
+        next.disabled = page >= pages - 1;
+        next.onclick = () => { page += 1; render(); };
+        pager.append(prev, info, next);
+      }
+    };
     if (search) {
       search.oninput = () => {
         const q = search.value.trim().toLowerCase();
-        items.forEach(item => {
-          item.style.display = !q ||
-            item.textContent.toLowerCase().includes(q) ? '' : 'none';
-        });
+        filtered = allOptions.filter(opt =>
+          !q || opt.textContent.toLowerCase().includes(q));
+        page = 0;
+        render();
       };
     }
+    render();
   }
   if (think && think.options.length) {
     pop.appendChild(el('div', 'popsep'));

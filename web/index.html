@@ -150,8 +150,6 @@
       <label>Secret 环境变量</label>
       <input id="qqAppSecretEnv" type="text" value="QQ_BOT_APP_SECRET"
              autocomplete="off" spellcheck="false">
-      <label class="muted"><input type="checkbox" id="qqRequireMention" checked>
-        群聊需 @</label>
       <button id="btnQqSave">保存配置</button>
     </div>
     <div class="muted qqhelp">
@@ -177,6 +175,8 @@
           <div class="qq-model-scroll">
             <button type="button" class="btn-model" id="btnQqModel" aria-label="选择模型与思考等级" disabled>选择模型 ▾</button>
           </div>
+          <button type="button" class="btn-model" id="btnQqAllowedModels"
+                  aria-label="设置本会话可选模型" disabled>可选模型 ▾</button>
           <button id="btnQqUseSession" disabled>设为当前会话</button>
         </div>
         <div class="msgs" id="qqChat"></div>

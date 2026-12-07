@@ -283,7 +283,7 @@ saved**. After training a sample is generated so you can see where the model sta
 
 Install Codex CLI under the account that starts the WebUI and sign in with `codex login`. The fifth startup check locates the executable, checks login status, and reads the visible entries from its installed catalog with `codex debug models --bundled`. The **CLI** provider menu currently lists **Codex**. Click **检测模型** (detect models) to refresh.
 
-Select a specific model in **Chat**, **Agent**, or **QQ**, for example **Codex/GPT-6.2 Astra（CLI）**. The adapter passes its ID, `gpt-6.2-astra`, to `codex exec --model` and uses the existing login. It accepts text history and displays the answer when each generation step finishes. WebUI runs the tools selected for the Agent or QQ session. CLI models are also available in the Service bridge and RAG LLM retrieval.
+Select a specific model in **Chat**, **Agent**, or **QQ**, for example **Codex/GPT-6.2 Astra（CLI）**. The adapter passes its ID, `gpt-6.2-astra`, to `codex exec --model` and uses the existing login. It accepts text history; images are written to temporary files and passed through `codex exec --image`. The answer is displayed when each generation step finishes. WebUI runs the tools selected for the Agent or QQ session. CLI models are also available in the Service bridge and RAG LLM retrieval.
 
 WebUI starts Codex generation over HTTPS streaming so each new process skips the WebSocket handshake and fallback delay. This setting applies only to generation processes launched by WebUI. Codex selects the service endpoint for the active sign-in method. When a specific model is selected, generation reuses the bundled model catalog from the latest detection and skips the per-turn remote catalog refresh.
 
@@ -1107,16 +1107,41 @@ The **QQ** tab connects the local Agent to an official QQ bot:
    starting WebUI, for example `QQ_BOT_APP_ID` / `QQ_BOT_APP_SECRET`; the page stores only the
    variable names, never the secret;
 2. press **Start QQ** on the QQ tab. The read-only root path defaults to `.runtime/qqbot`. Click **浏览工作区目录** to open the directory picker. While the bot is idle, choose an empty destination and confirm to relocate the root and its files. Cancel to keep the current root;
-3. QQ private messages and group @ messages enter the local Agent, which uses the same built-in
+3. QQ private messages and group messages enter the local Agent, which uses the same built-in
    tools and enabled MCP tools as the Agent tab, and the final answer is sent back through the QQ
-   API;
+   API. Group messages are all received by default; use `/reply at` if a mention should trigger the model;
 4. The first group or private message creates a fixed workspace at `<root>/<group ID or user ID>`. The tree shows the group name or private contact nickname when available. Use the pencil to set a display name while keeping the ID directory. Group members share the group’s current session. Each private chat has its own sessions. Select a session for a read-only Agent view with message bubbles, Markdown answers and recorded tool steps, or click **设为当前会话** to use it for the next reply.
 
 The tree displays `<path>（QQ group name or private nickname）`. Starting the bot or opening the QQ tab while it runs queues profile lookups for saved group and user IDs. Incoming messages update names immediately or queue a lookup when the event omits the name. Changes are pushed to the page. A local alias changes only the heading. Failed lookups retain the last name and appear in the QQ log. Group profiles require platform allowlisting and user profiles require a friend relationship.
 
 Ask the bot in a group or private chat to “send me `report.pdf` from this workspace.” The built-in `qq_send_file` tool replies to that message with the attachment. You can also ask the bot to generate a file with an MCP tool and send the result. The tool accepts a path inside the current chat's workspace and supports nonempty files up to 100 MiB. Files of 5 MiB or more use chunked upload. After QQ confirms the send, the tool step shows the filename and QQ message ID.
 
-The QQ tab expands the active reply and shows incoming reasoning, tool calls and answer text as they arrive. Codex CLI updates appear when it emits a public summary or returns a call result. Refreshing the page or returning to a session restores its current progress. The QQ chat receives the final reply and any attachments sent by the bot.
+Every QQ turn also registers the `qq_send_reply` tool for sending a text message to the current chat. Under `/show simple` the automatic final answer is suppressed and only messages emitted by this tool are sent.
+
+The QQ tab shows the active reply in real time, including incoming reasoning, tool calls and answer text. Codex CLI updates appear when it emits a public summary or returns a call result. Refreshing the page or returning to a session restores its current progress. Reasoning and tool calls are collapsed by default; expand the turn header to view them. The QQ chat receives the final reply and any attachments sent by the bot.
+
+All group messages are always received; there is no **require @ in groups** switch. By default every group message follows the current session reply mode. To trigger only on mentions, send `/reply at`; stored history is then sent together with the current @ (including @all) message. Every message carries its sender's QQ user ID, and quoted messages include the quoted text and quoted author's user ID. Send `/stop` (no mention needed) to stop the current reply; no final reply is sent for that stopped turn. Receiving all group messages still requires the all-messages permission for the bot on the QQ Open Platform.
+
+The **new-session default model** control at the top of the QQ tab is a dropdown button. Long model names scroll horizontally. The model menu is paginated and searchable. **Allowed models** next to the session selector limits which models that session may switch to. Buttons in model and command lists fill the chat input with the command; press send to apply. The session list under each workspace can be collapsed independently.
+
+The QQ bot supports these session commands:
+
+- `/model [number|name]`: paginated model list and switch; `/model list <page>`.
+- `/model thinking [level]`: inspect or set reasoning level.
+- `/reply off|read|at|all [count]`:
+  - `off`: ignore ordinary messages (commands still work);
+  - `read`: receive and store history only, never call the model;
+  - `at`: only a bot mention or @all sends stored history plus the current message to the model;
+  - `all [count]`: send immediately when the threshold is reached; @ messages bypass the threshold and send immediately.
+- `/history <max count> <max content bytes>`: per-session history limits. Truncate by count first, then reduce count if content is too long, keeping at least one message.
+- `/show simple|reply <all/final>|tools <error/noerror>|think|all`: controls what is sent to QQ. `simple` only sends messages explicitly emitted by the `qq_send_reply` tool; `reply` selects final or all answers; `tools` adds tool progress and optionally failed tool results; `think` adds reasoning and tool progress; `all` also adds context-injection messages. Session-interrupting errors are always sent.
+- `/session [number|new]`: list or switch sessions.
+- `/stop`: stop the current reply.
+- `/help`: list all commands.
+
+Group `@all` triggers the same path as a bot mention. Tool and model lists are paginated so large catalogs are never dumped into one message.
+
+Images sent to the bot are downloaded from the message attachments and passed to the Agent as `image_url` content blocks. They are saved with the user message in the QQ session history and remain visible after a refresh. Up to 4 images are read per message, each up to 12 MiB. The current session model must support image input: enable image input for API models under **API → model settings**, Ollama vision models are detected automatically, and Codex CLI images are passed through `codex exec --image`.
 
 If generation fails, the connection drops or the turn stops, the session keeps the content received so far and marks the turn as interrupted or stopped. After a forced WebUI shutdown, reopening the session shows the last saved progress.
 
@@ -1126,11 +1151,11 @@ Use **＋** on a workspace row to create and activate a session there; the new s
 
 The QQ session header stays on one line; long model names scroll horizontally. Its model button opens the same menu as Agent with the model’s supported reasoning levels. Default uses the provider setting. Reasoning levels are saved per session; new sessions use the top default model and reasoning level. Switching to a model that lacks the previous level restores Default.
 
-In a QQ group or private chat, send `/model` to list the current model and numbered choices. Send `/model 2` or a full listed name such as `/model Codex/GPT-6.2 Astra（CLI）`. Send `/model thinking` to see the current and available reasoning levels, then use a listed value such as `/model thinking high`. The selection is saved to the current session, appears in the QQ tab and applies to the next message. Mention the bot if required in the group.
+In a QQ group or private chat, send `/model` to list the current model and numbered choices. Send `/model 2` or a full listed name such as `/model Codex/GPT-6.2 Astra（CLI）`. Send `/model thinking` to see the current and available reasoning levels, then use a listed value such as `/model thinking high`. The selection is saved to the current session, appears in the QQ tab and applies to the next message. Send `/stop` (or `/停止`) to stop the current reply without mentioning the bot; no final reply is sent for the stopped turn.
 
 Use the pencil on a session row to rename it. Non-current sessions also have a delete button. Confirm both names to delete the session and its history. An unfinished reply must finish before deletion. Other session numbers stay the same.
 
-Send `/session` in QQ to list the chat’s numbered sessions and current selection. Use `/session new [name]` to create and activate a session, or `/session 2` or `/session use 2` to switch to session number 2. Group commands follow the group mention setting. The selection survives restarts. When an existing chat contacts the upgraded bot, its original session ID becomes session 1.
+Send `/session` in QQ to list the chat’s numbered sessions and current selection. Use `/session new [name]` to create and activate a session, or `/session 2` or `/session use 2` to switch to session number 2. The selection survives restarts. When an existing chat contacts the upgraded bot, its original session ID becomes session 1.
 
 QQ uses a standard-library Python WebSocket implementation and requires access to
 `bots.qq.com` and `api.sgroup.qq.com`; Node/MCP is not involved. Group messages are processed only

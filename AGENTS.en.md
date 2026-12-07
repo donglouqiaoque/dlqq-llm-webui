@@ -344,11 +344,17 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | POST | `/api/agent/inbox` | Running-Agent interjection inbox: `session_id` + `content` (string or OpenAI content array) + optional `ts` / `request_id`; returns `accepted=true, placement=steering, id=<stable id>` while the current turn can still accept it, otherwise `accepted=false, placement=queue` so the client queues it; identical messages are reconciled by id |
 | POST | `/api/agent/stop` | explicitly stop one Agent turn: body `session_id`; sets that turn's cancel flag and the background loop persists and exits at the next step boundary, returning `stopped` and any unclaimed `pending_steering`. Closing the browser SSE is not a stop |
 | GET | `/api/qq/config` | read bot settings, Agent models, QQ root, chat workspace tree and runtime status |
-| POST | `/api/qq/config` | save credential environment variable names and group mention settings |
+| POST | `/api/qq/config` | save credential environment variable names and QQ service settings |
 | POST | `/api/qq/default-model` | save the **new-session default model** and reasoning level; sessions created afterwards and the first session of a new workspace use both, while existing sessions keep their settings |
 | POST | `/api/qq/session/model` | persist the routing model ID for the specified workspace and session. Legacy sessions recover their last requested model or the legacy config. New sessions use the **new-session default model**. Each reply uses the session and model selected at dispatch |
-| QQ command | `/model [number or name]` | handled before Agent dispatch. Numbers refer to the list last shown in the session. Switching shares the UI’s model validation, persistence and change notification |
+| POST | `/api/qq/session/allowed-models` | save the session's allowed model list; an empty list means unrestricted. If the current model is no longer allowed, switch to the first allowed model |
+| QQ command | `/model [number or name]` | handled before Agent dispatch. Numbers refer to the paginated list last shown in the session; only allowed models are listed |
 | QQ command | `/model thinking [level]` | list or set a level supported by the session model. The command and UI share model/level validation. Persist, inherit and dispatch the settings together. Older sessions without a level use default |
+| QQ command | `/reply off\|read\|at\|all [count]` | per-session reply mode: off ignores ordinary messages, read stores history only, at sends history + current only on @/@all, all sends when the threshold is reached or immediately on @ |
+| QQ command | `/history <count> <bytes>` | per-session history limits; truncate by count, then reduce count by UTF-8 content bytes, keeping at least one message |
+| QQ command | `/show simple\|reply <all/final>\|tools <error/noerror>\|think\|all` | controls what is sent to QQ; simple only allows messages emitted by `qq_send_reply` |
+| QQ command | `/stop` (also `/停止`) | no mention required; calls local `/api/agent/stop` for the active turn in that chat and suppresses the final reply for the stopped turn |
+| QQ command | `/help` | list all QQ commands; the reply carries click-to-fill command buttons |
 | GET | `/api/qq/workspaces`, `/api/qq/history` | read the workspace tree or verify workspace/session ownership and return history |
 | SSE | `qq-turn` | stream reasoning and answer deltas and tool status by workspace, session, turn ID and sequence number. On reconnect or sequence gaps, reload the active turn via `/api/qq/history` |
 | POST | `/api/qq/root`, `/api/qq/session` | relocate the root or create/switch a session in one chat |
@@ -531,7 +537,7 @@ process instead of MCP. They are independent of the MCP master switch and are no
 tools.
 
 **QQ bot**: `qq_client.py` implements the QQ Open Platform access token, WebSocket gateway
-(HELLO/Identify/heartbeat/reconnect) and C2C/group @ replies using only the standard library.
+(HELLO/Identify/heartbeat/reconnect) and C2C/group message replies using only the standard library.
 `web/qq_service.py` manages `.cache/qq_bot.json` (AppID/Secret environment variable names only),
 collects built-in and MCP tools, calls the local `/api/agent/chat` for the full Agent loop, and
 sends the final answer back to QQ. The QQ tab configures the **new-session default model and reasoning level**, root, group @ setting, start/stop and per-workspace sessions. The root defaults to `.runtime/qqbot`. Each target ID has a fixed direct child directory. The workspace tree and current sessions persist in `.cache/qq_workspaces.json`; history uses the existing Agent session store. The first session retains the legacy ID. The bot handles `/session` before model routing. The tab configures group @
@@ -544,7 +550,11 @@ is not distributed. Its MIT license is in `licenses\QQBOT-NODEJS-MIT.txt` and
 
 `QQTurn` atomically updates the same UI message on the first chunk of each text segment, about once per second during continuous output and at step boundaries. Completion, cancellation and errors trigger an immediate save. On disk, drafts are marked interrupted. The active Agent runtime supplies a live snapshot on read. CLI reasoning updates use public `item.completed` summaries. The QQ tab handles progress separately from model context and the final reply sent to QQ.
 
-QQ submits raw MCP tool names in the `tools` request field. Agent assigns model-facing names per server and dispatches calls by their original names. A temporary reply key, workspace and session bind `qq_send_file` to a live QQ turn. The model supplies the file path. The gateway event determines the recipient and the message being answered. Regular files use upload type 4 and message type 7. File and text replies to the same inbound message share an increasing sequence. Chunking starts at 5 MiB and regular files are limited to 100 MiB.
+QQ image messages are downloaded from the event's `attachments`, converted to `image_url` data-URL content blocks for `/api/agent/chat`, and saved with the user message in QQ session history; up to 4 images per message, 12 MiB each. The current session model must declare image input (enable it for API models, Ollama vision models are detected automatically); Codex CLI images are written to temporary files and passed through `codex exec --image`.
+
+All group messages enter the QQ service; the client no longer drops messages by @ state or author bot flag before the software sees them, and session `reply_mode` decides whether to trigger the model. Each QQ session stores `messages` history plus `reply_mode` / `reply_threshold` / `history_count` / `history_bytes` / `allowed_models` / `show_*` fields in `qq_workspaces.json`. The default mode is `all`; `/reply read` stores only, `/reply at` sends stored history + current only on @ (including @all), and `/reply all [count]` sends at the threshold or immediately on @. History is truncated by count first, then by UTF-8 content length, keeping at least one message. Session `allowed_models` restricts the model list shown by `/model` and the page; both lists are paginated. `/show` supports simple/reply/tools/think/all; `simple` only sends messages emitted by `qq_send_reply`. `_msg_index` maps `message_scene.ext` `msg_idx` / `ref_msg_idx` values so quoted messages can recover their author ID. `/stop` is handled directly by the QQ client, calls local `/api/agent/stop` for the active session, and suppresses the final reply for that stopped turn.
+
+QQ submits raw MCP tool names in the `tools` request field. Agent assigns model-facing names per server and dispatches calls by their original names. Every QQ turn registers `qq_send_reply` and binds its send callback through a temporary reply key, workspace and session; `qq_send_file` is registered only when a file reply channel exists. The model supplies the file path. The gateway event determines the recipient and the message being answered. Regular files use upload type 4 and message type 7. File and text replies to the same inbound message share an increasing sequence. Chunking starts at 5 MiB and regular files are limited to 100 MiB.
 
 **MCP / Agent**: `mcp_client.py` uses only the standard library and supports STDIO (one JSON per
 line) and Streamable HTTP (JSON-RPC POST + Mcp-Session-Id). Configured MCP clients are created at

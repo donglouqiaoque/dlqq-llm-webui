@@ -8,13 +8,16 @@ QQ 协议在 qq_client.py；本模块负责：
     - 通过本机 /api/agent/chat 调用完整 Agent 循环，把最终回答发回 QQ；
     - 维护 QQ 运行/对话日志并通过 SSE qq-log 推给前端。
 """
+import base64
 import json
+import mimetypes
 import os
 from pathlib import Path
 import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 import uuid
 
 import agent_tools
@@ -35,6 +38,201 @@ SEND_FILE_TOOL = {"type": "function", "function": {
         "path": {"type": "string", "description": "当前 QQ 工作区内的文件路径，可以使用相对路径。"}},
         "required": ["path"], "additionalProperties": False},
 }}
+
+QQ_SEND_REPLY_NAME = "qq_send_reply"
+QQ_SEND_REPLY_TOOL = {"type": "function", "function": {
+    "name": QQ_SEND_REPLY_NAME,
+    "description": "在当前 QQ 会话中主动发送一条文本消息。",
+    "parameters": {"type": "object", "properties": {
+        "content": {"type": "string", "description": "要发送到 QQ 的文本内容。"}},
+        "required": ["content"], "additionalProperties": False},
+}}
+
+QQ_MODEL_PAGE = 8
+QQ_HISTORY_DEFAULT_COUNT = 50
+QQ_HISTORY_DEFAULT_BYTES = 16 * 1024
+QQ_COMMANDS = (
+    ("/model", "查看并切换本会话模型"),
+    ("/model thinking", "查看/设置思考等级"),
+    ("/reply", "回复模式：off/read/at/all [条数]"),
+    ("/history", "设置历史条数和内容长度"),
+    ("/show", "显示等级：simple/reply/tools/think/all"),
+    ("/session", "查看/切换会话"),
+    ("/stop", "停止当前回答"),
+    ("/help", "查看本帮助"),
+)
+
+
+def _qq_keyboard(buttons, per_row=3):
+    """构造 QQ 指令按钮；点击后把 action.data 填进输入框。"""
+    rows = []
+    row = []
+    for index, button in enumerate(buttons):
+        label = str(button.get("label") or button.get("command") or "")
+        command = str(button.get("command") or "")
+        if not command:
+            continue
+        row.append({
+            "id": str(index + 1),
+            "render_data": {"label": label[:20], "visited_label": label[:20],
+                            "style": 1},
+            "action": {"type": 2, "permission": {"type": 2},
+                       "data": command, "unsupport_tips": "请升级QQ版本"},
+        })
+        if len(row) >= per_row:
+            rows.append({"buttons": row})
+            row = []
+    if row:
+        rows.append({"buttons": row})
+    return {"content": {"rows": rows}} if rows else None
+
+
+def _qq_help_text():
+    return "QQ 机器人指令：\n" + "\n".join(
+        f"{name}：desc" for name, desc in QQ_COMMANDS)
+
+
+def _qq_show_config(values):
+    """把扁平字段整理成显示等级配置。"""
+    mode = values.get("show_mode") or "reply"
+    return {
+        "mode": mode,
+        "simple": mode == "simple",
+        "reply": values.get("show_reply") or ("all" if mode != "reply" else "final"),
+        "tools": bool(values.get("show_tools")) or mode in ("tools", "think", "all"),
+        "tools_error": bool(values.get("show_tools_error")) or mode in ("think", "all"),
+        "think": bool(values.get("show_think")) or mode in ("think", "all"),
+        "inject": bool(values.get("show_inject")) or mode == "all",
+    }
+
+QQ_IMAGE_MAX = 4
+QQ_IMAGE_MAX_BYTES = 12 * 1024 * 1024
+QQ_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+
+
+def _qq_image_attachments(attachments):
+    """从 QQ 消息附件中筛出图片；官方事件把图片放在 attachments。"""
+    out = []
+    for item in attachments if isinstance(attachments, list) else []:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        if not url or urlsplit(url).scheme.lower() not in ("http", "https"):
+            continue
+        ctype = str(item.get("content_type") or "").strip().lower()
+        filename = str(item.get("filename") or "").lower()
+        ext = os.path.splitext(filename)[1]
+        if not ctype.startswith("image/") and ext not in QQ_IMAGE_EXTENSIONS:
+            continue
+        out.append(dict(item, url=url))
+        if len(out) >= QQ_IMAGE_MAX:
+            break
+    return out
+
+
+def _qq_download_image(attachment):
+    url = attachment["url"]
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (compatible; dlqq-qqbot/1.0)",
+        "Accept": "image/*,*/*;q=0.8",
+    })
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        content_type = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        body = resp.read(QQ_IMAGE_MAX_BYTES + 1)
+    if len(body) > QQ_IMAGE_MAX_BYTES:
+        raise ValueError("图片超过大小限制")
+    if not body:
+        raise ValueError("图片为空")
+    declared = str(attachment.get("content_type") or "").split(";", 1)[0].strip().lower()
+    mime = content_type or declared
+    if not mime.startswith("image/"):
+        mime = mimetypes.guess_type(url)[0] or declared
+    if not mime.startswith("image/"):
+        raise ValueError("附件不是可识别的图片")
+    mime = "image/jpeg" if mime in ("image/jpg", "image/pjpeg") else mime
+    return f"data:{mime};base64," + base64.b64encode(body).decode("ascii")
+
+
+def _qq_message_content(text, images):
+    if not images:
+        return text
+    content = []
+    if text:
+        content.append({"type": "text", "text": text})
+    content.extend({"type": "image_url", "image_url": {"url": url}}
+                   for url in images)
+    return content
+
+
+def _qq_model_supports_images(model_name):
+    for item in qq_models():
+        if item.get("name") == model_name:
+            return "image" in (item.get("input_modalities") or ["text"])
+    return False
+
+
+def _qq_scene_values(raw):
+    if not isinstance(raw, dict):
+        return {}
+    scene = raw.get("message_scene")
+    ext = scene.get("ext") if isinstance(scene, dict) else None
+    values = {}
+    for item in ext if isinstance(ext, list) else []:
+        if not isinstance(item, str) or "=" not in item:
+            continue
+        key, value = item.split("=", 1)
+        key = key.strip()
+        if key:
+            values[key] = value.strip()
+    return values
+
+
+def _qq_author_id(author):
+    if not isinstance(author, dict):
+        return ""
+    for key in ("member_openid", "user_openid", "id"):
+        value = str(author.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _qq_author_name(author):
+    if not isinstance(author, dict):
+        return ""
+    for key in ("member_nickname", "nickname", "username"):
+        value = str(author.get(key) or "").strip()
+        if value:
+            return value
+    return ""
+
+
+def _qq_message_elements(raw):
+    """提取引用消息的正文、作者和附件；元素允许递归嵌套。"""
+    texts = []
+    author = {}
+    attachments = []
+
+    def walk(items):
+        nonlocal author
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            content = item.get("content")
+            if isinstance(content, str) and content.strip():
+                texts.append(content.strip())
+            elif isinstance(content, list):
+                for part in content:
+                    if (isinstance(part, dict) and part.get("type") == "text"
+                            and str(part.get("text") or "").strip()):
+                        texts.append(str(part["text"]).strip())
+            if not author and isinstance(item.get("author"), dict):
+                author = item["author"]
+            attachments.extend(item.get("attachments") or [])
+            walk(item.get("msg_elements"))
+
+    walk(raw.get("msg_elements") if isinstance(raw, dict) else None)
+    return texts, author, attachments
 
 
 class QQTurn:
@@ -169,7 +367,6 @@ DEFAULT_CONFIG = {
     "model": "",
     "default_model": "",
     "default_thinking": "default",
-    "require_mention": True,
 }
 
 
@@ -194,7 +391,6 @@ def normalize_qq_config(data):
     out["default_model"] = str(out.get("default_model") or out["model"] or "").strip()
     out["default_thinking"] = (str(out.get("default_thinking") or
                                    "default").strip() or "default")
-    out["require_mention"] = bool(out.get("require_mention", True))
     return out
 
 
@@ -249,7 +445,12 @@ class QQService:
         self._active = 0
         self._reply_sessions = set()
         self._file_replies = {}
+        self._text_replies = {}
         self._model_menus = {}
+        self._pending = {}
+        self._msg_index = {}
+        self._active_requests = {}
+        self._stopped_requests = set()
 
     # ---- 日志 ----
     def log(self, level, text, data=None):
@@ -326,7 +527,9 @@ class QQService:
                     tools.append(raw_name)
             servers.append(sid)
         tools.sort()
-        local_tools = sorted(item["name"] for item in agent_tools.metadata() if item.get("name"))
+        local_tools = sorted(
+            {item["name"] for item in agent_tools.metadata() if item.get("name")}
+            | {QQ_SEND_REPLY_NAME})
         with self._lock:
             changed = (servers, tools, local_tools) != (self._servers, self._tools, self._local_tools)
             self._servers = servers
@@ -354,6 +557,12 @@ class QQService:
         self.cleanup_deleted_sessions()
         save_qq_config(cfg)
         self.config = cfg
+        with self._lock:
+            self._pending.clear()
+            self._msg_index.clear()
+            self._active_requests.clear()
+            self._stopped_requests.clear()
+            self._text_replies.clear()
         self.refresh_tools()
         try:
             check_api = qq_client.QQApi(app_id, app_secret)
@@ -365,8 +574,9 @@ class QQService:
         bot = qq_client.QQBotClient(
             app_id, app_secret,
             agent_reply=self._agent_reply,
+            agent_stop=self.stop_turn,
             log=self.log,
-            require_mention=cfg["require_mention"],
+            require_mention=False,
             observe_name=self.observe_name,
         )
         self.bot = bot
@@ -378,6 +588,12 @@ class QQService:
         with self._lock:
             bot, self.bot = self.bot, None
             self._file_replies.clear()
+            self._text_replies.clear()
+            self._pending.clear()
+            self._msg_index.clear()
+            self._active_requests.clear()
+            self._stopped_requests.clear()
+            self._text_replies.clear()
         if bot:
             bot.stop()
             self.log("info", "QQ 服务已停止")
@@ -406,15 +622,27 @@ class QQService:
     def edit_session(self, wid, sid, action, body):
         with self._lock:
             if action == "model":
-                item = next((m for m in qq_models() if m["name"] == body.get("model")), None)
+                models = {m["name"]: m for m in qq_models()}
+                item = models.get(body.get("model"))
                 if not item:
                     raise ValueError("所选 Agent 模型已不可用，请刷新模型列表")
+                allowed = QQ_SPACES.session_config(wid, sid).get("allowed_models") or []
+                if allowed and body.get("model") not in allowed:
+                    raise ValueError("此会话未授权使用该模型，请先调整会话可选模型")
                 levels = qq_thinking_levels(item)
                 _, old_level = QQ_SPACES.session_settings(wid, sid)
                 level = body.get("thinking", old_level if old_level in levels else "default")
                 if level not in levels:
                     raise ValueError("此模型不支持所选思考等级")
                 body = dict(body, thinking=level)
+            elif action == "allowed_models":
+                models = {m["name"] for m in qq_models()}
+                values = body.get("models")
+                if not isinstance(values, list):
+                    raise ValueError("模型列表格式错误")
+                values = list(dict.fromkeys(
+                    str(x) for x in values if str(x) in models))
+                body = dict(body, models=values)
             if action == "delete":
                 with AGENT_INBOX_LOCK:
                     busy = sid in AGENT_INBOX
@@ -436,50 +664,325 @@ class QQService:
                 raise ValueError("请等待当前 QQ 回答结束，再移动根工作区")
             QQ_SPACES.move_root(path)
 
-    def _model_command(self, wid, sid, choice):
-        models = {m["name"]: m for m in qq_models()}
+    def _session_config(self, wid, sid):
+        cfg = QQ_SPACES.session_config(wid, sid)
+        defaults = {
+            "reply_mode": "", "reply_threshold": 1,
+            "history_count": QQ_HISTORY_DEFAULT_COUNT,
+            "history_bytes": QQ_HISTORY_DEFAULT_BYTES,
+            "show_mode": "reply", "show_reply": "final",
+            "show_tools": False, "show_tools_error": False,
+            "show_think": False, "show_inject": False,
+        }
+        for key, value in defaults.items():
+            if cfg.get(key) is None:
+                cfg[key] = value
+        if cfg.get("allowed_models") is None:
+            cfg["allowed_models"] = []
+        return cfg
+
+    def _reply_mode(self, cfg):
+        mode = str(cfg.get("reply_mode") or "").lower()
+        if mode not in ("off", "read", "at", "all"):
+            mode = "all"
+        return mode
+
+    def _allowed_models(self, cfg):
+        models = qq_models()
+        allowed = cfg.get("allowed_models") or []
+        if allowed:
+            models = [m for m in models if m.get("name") in allowed]
+        return models
+
+    def _command_reply(self, send_text, text, keyboard=None):
+        if send_text:
+            try:
+                send_text(text, keyboard)
+                return ""
+            except Exception:
+                pass
+        return text
+
+    def _command_keyboard(self, buttons):
+        return _qq_keyboard(buttons)
+
+    def _help_command(self, send_text):
+        text = _qq_help_text() + "\n点击下方按钮会把指令填入聊天框，确认后发送即可。"
+        keyboard = self._command_keyboard([
+            {"label": name, "command": name} for name, _ in QQ_COMMANDS
+        ])
+        return self._command_reply(send_text, text, keyboard)
+
+    def _reply_command(self, wid, sid, arg, send_text):
+        cfg = self._session_config(wid, sid)
+        mode = self._reply_mode(cfg)
+        args = arg.split()
+        if not args or args[0] == "status":
+            text = (f"当前回复模式：{mode}\n"
+                    f"阈值：{max(1, int(cfg.get('reply_threshold') or 1))}\n"
+                    "/reply off：不接收也不回复普通消息\n"
+                    "/reply read：只记录历史，不调用模型\n"
+                    "/reply at：仅 @（含 @全体成员）时发送历史+当前消息\n"
+                    "/reply all [条数]：达到条数立即发送；@ 立即发送")
+            keyboard = self._command_keyboard([
+                {"label": "off", "command": "/reply off"},
+                {"label": "read", "command": "/reply read"},
+                {"label": "at", "command": "/reply at"},
+                {"label": "all", "command": "/reply all"},
+                {"label": "all 5", "command": "/reply all 5"},
+            ])
+            return self._command_reply(send_text, text, keyboard)
+        mode_new = args[0].lower()
+        if mode_new not in ("off", "read", "at", "all"):
+            return self._command_reply(send_text, "未知回复模式；可用：off、read、at、all")
+        threshold = max(1, int(cfg.get("reply_threshold") or 1))
+        if mode_new == "all" and len(args) > 1:
+            try:
+                threshold = max(1, int(args[1]))
+            except (TypeError, ValueError):
+                return self._command_reply(send_text, "条数必须是正整数")
+        if mode_new == "all":
+            QQ_SPACES.clear_qq_messages(wid, sid)
+        QQ_SPACES.update_session_config(wid, sid, {
+            "reply_mode": mode_new,
+            "reply_threshold": threshold if mode_new == "all" else 1,
+        })
+        suffix = f"（阈值 {threshold}）" if mode_new == "all" else ""
+        return self._command_reply(send_text, f"本会话回复模式已设为：{mode_new}{suffix}")
+
+    def _history_command(self, wid, sid, arg, send_text):
+        cfg = self._session_config(wid, sid)
+        args = arg.split()
+        if not args:
+            keyboard = self._command_keyboard([
+                {"label": "20 条 / 8KB", "command": "/history 20 8192"},
+                {"label": "50 条 / 16KB", "command": "/history 50 16384"},
+                {"label": "100 条 / 32KB", "command": "/history 100 32768"},
+            ])
+            return self._command_reply(
+                send_text,
+                f"当前历史设置：最多 {cfg['history_count']} 条，"
+                f"内容最多 {cfg['history_bytes']} Byte。", keyboard)
+        if len(args) != 2:
+            return self._command_reply(
+                send_text, "用法：/history <最大条数> <最大内容长度Byte>；条数最少为 1。")
+        try:
+            count, size = int(args[0]), int(args[1])
+        except (TypeError, ValueError):
+            return self._command_reply(send_text, "条数和内容长度必须是正整数")
+        if count < 1 or size < 1:
+            return self._command_reply(send_text, "条数最少为 1，内容长度必须为正整数")
+        QQ_SPACES.update_session_config(wid, sid, {
+            "history_count": count, "history_bytes": size})
+        return self._command_reply(
+            send_text, f"历史设置已保存：最多 {count} 条，内容最多 {size} Byte。")
+
+    def _show_command(self, wid, sid, arg, send_text):
+        cfg = self._session_config(wid, sid)
+        show = _qq_show_config(cfg)
+        args = arg.split()
+        if not args or args[0] == "status":
+            text = (f"当前显示等级：{show['mode']}\n"
+                    f"回答：{show['reply']}；工具：{'开' if show['tools'] else '关'}；"
+                    f"工具报错：{'开' if show['tools_error'] else '关'}；"
+                    f"思考：{'开' if show['think'] else '关'}；"
+                    f"上下文注入：{'开' if show['inject'] else '关'}")
+            keyboard = self._command_keyboard([
+                {"label": "simple", "command": "/show simple"},
+                {"label": "reply final", "command": "/show reply final"},
+                {"label": "reply all", "command": "/show reply all"},
+                {"label": "tools off", "command": "/show tools noerror"},
+                {"label": "tools error", "command": "/show tools error"},
+                {"label": "think", "command": "/show think"},
+                {"label": "all", "command": "/show all"},
+            ])
+            return self._command_reply(send_text, text, keyboard)
+        kind = args[0].lower()
+        values = {
+            "show_mode": "reply", "show_reply": "final", "show_tools": False,
+            "show_tools_error": False, "show_think": False, "show_inject": False,
+        }
+        if kind == "simple":
+            values = {"show_mode": "simple", "show_reply": "final",
+                      "show_tools": False, "show_tools_error": False,
+                      "show_think": False, "show_inject": False}
+        elif kind == "reply":
+            level = (args[1] if len(args) > 1 else "final").lower()
+            if level not in ("all", "final"):
+                return self._command_reply(send_text, "用法：/show reply <all|final>")
+            values.update(show_mode="reply", show_reply=level)
+        elif kind == "tools":
+            value = (args[1] if len(args) > 1 else "noerror").lower()
+            if value in ("error", "true", "on", "yes", "1"):
+                show_error = True
+            elif value in ("noerror", "false", "off", "no", "0"):
+                show_error = False
+            else:
+                return self._command_reply(send_text, "用法：/show tools <error|noerror>")
+            values.update(show_mode="tools", show_reply="all", show_tools=True,
+                          show_tools_error=show_error)
+        elif kind == "think":
+            values.update(show_mode="think", show_reply="all", show_tools=True,
+                          show_tools_error=True, show_think=True)
+        elif kind == "all":
+            values.update(show_mode="all", show_reply="all", show_tools=True,
+                          show_tools_error=True, show_think=True, show_inject=True)
+        else:
+            return self._command_reply(
+                send_text, "用法：/show simple|reply <all/final>|tools <error/noerror>|think|all")
+        QQ_SPACES.update_session_config(wid, sid, values)
+        show = _qq_show_config(values)
+        return self._command_reply(
+            send_text,
+            f"显示等级已设为 {show['mode']}："
+            f"回答={show['reply']}，工具={'开' if show['tools'] else '关'}，"
+            f"思考={'开' if show['think'] else '关'}，"
+            f"上下文={'开' if show['inject'] else '关'}。")
+
+    def _session_command(self, kind, target, command, display_name, send_text):
+        wid, sid, answer = QQ_SPACES.route(kind, target, command, display_name)
+        if command is None or not command.strip() or command.strip().split()[0] in ("list", "use") \
+                or command.strip().split()[0].isdigit():
+            peer = next((p for p in QQ_SPACES.snapshot()["workspaces"] if p["id"] == wid), None)
+            buttons = []
+            if peer:
+                for i, session in enumerate((peer.get("sessions") or [])[:12], 1):
+                    buttons.append({"label": f"{session.get('number', i)}. {session['title']}",
+                                    "command": f"/session {session.get('number', i)}"})
+                buttons.append({"label": "新建会话", "command": "/session new"})
+            answer = answer or "当前会话列表"
+            return self._command_reply(send_text, answer + "\n点击下方按钮切换会话。",
+                                       self._command_keyboard(buttons))
+        return self._command_reply(send_text, answer or "会话已更新")
+
+    def _model_command(self, wid, sid, choice, send_text=None):
+        cfg = self._session_config(wid, sid)
+        models = self._allowed_models(cfg)
         current, thinking = QQ_SPACES.session_settings(wid, sid)
         if not models:
-            return "暂无可用的 Agent 模型，请在 WebUI 的 API 或 CLI 页检测模型后再发 /model"
+            return self._command_reply(
+                send_text, "本会话没有可用模型；请调整会话可选模型或在 API/CLI 页检测模型。")
+        model_map = {m["name"]: m for m in models}
         command = choice.split(maxsplit=1)
         if command and command[0] == "thinking":
-            if current not in models:
-                return "请先使用 /model 选择可用模型"
-            levels = qq_thinking_levels(models[current])
+            if current not in model_map:
+                return self._command_reply(send_text, "请先使用 /model 选择可用模型")
+            levels = qq_thinking_levels(model_map[current])
             if len(levels) == 1:
-                return "该模型使用默认思考设置，没有可选档位"
+                return self._command_reply(send_text, "该模型使用默认思考设置，没有可选档位")
             if len(command) == 1 or command[1] not in levels:
-                return f"当前思考等级：{thinking}\n/model thinking 可选等级：" + "、".join(levels)
+                buttons = [{"label": f"思考 {level}", "command": f"/model thinking {level}"}
+                           for level in levels]
+                return self._command_reply(
+                    send_text,
+                    f"当前思考等级：{thinking}\n可选：" + "、".join(levels),
+                    self._command_keyboard(buttons))
             self.edit_session(wid, sid, "model", {"model": current, "thinking": command[1]})
-            return "本会话思考等级：" + command[1]
-        if not choice or choice == "list":
-            # 记住实际发给此会话的编号，防止目录更新后同一编号选中别的模型。
-            self._model_menus[sid] = tuple(models)
-            rows = [f"当前模型：{(models.get(current) or {}).get('label') or current or '未选择'}"]
-            for i, (key, m) in enumerate(models.items(), 1):
-                label = m.get("label") or key
-                rows.append(f"{i}. {label}" + ("（当前）" if key == current else ""))
-            rows.append("发送 /model 编号 或 /model 完整模型名 切换本会话。")
-            rows.append("发送 /model thinking 查看当前模型的思考等级。")
-            return "\n".join(rows)
+            return self._command_reply(send_text, f"本会话思考等级：{command[1]}")
+        if not choice or choice.split()[0] in ("list", "page"):
+            page = 1
+            if len(command) > 1:
+                try:
+                    page = max(1, int(command[1]))
+                except (TypeError, ValueError):
+                    page = 1
+            order = tuple(model_map)
+            self._model_menus[sid] = order
+            pages = max(1, (len(order) + QQ_MODEL_PAGE - 1) // QQ_MODEL_PAGE)
+            page = min(page, pages)
+            start = (page - 1) * QQ_MODEL_PAGE
+            page_models = order[start:start + QQ_MODEL_PAGE]
+            rows = [f"当前模型：{(model_map.get(current) or {}).get('label') or current or '未选择'}"]
+            for offset, key in enumerate(page_models):
+                number = start + offset + 1
+                label = model_map[key].get("label") or key
+                rows.append(f"{number}. {label}" + ("（当前）" if key == current else ""))
+            rows.append(f"第 {page}/{pages} 页；点击下方按钮把指令填入输入框。")
+            buttons = []
+            for offset, key in enumerate(page_models):
+                number = start + offset + 1
+                label = model_map[key].get("label") or key
+                buttons.append({"label": f"{number}. {label}", "command": f"/model {number}"})
+            if page > 1:
+                buttons.append({"label": "上一页", "command": f"/model list {page - 1}"})
+            if page < pages:
+                buttons.append({"label": "下一页", "command": f"/model list {page + 1}"})
+            buttons.append({"label": "思考等级", "command": "/model thinking"})
+            return self._command_reply(send_text, "\n".join(rows),
+                                       self._command_keyboard(buttons))
         if choice.isascii() and choice.isdigit():
-            order = self._model_menus.get(sid, tuple(models))
+            order = self._model_menus.get(sid, tuple(model_map))
             key = next((k for i, k in enumerate(order, 1) if str(i) == choice), None)
-            if key not in models:
-                return "该编号无效或模型已下线，发送 /model 查看最新列表"
-        elif choice in models:
+            if key not in model_map:
+                return self._command_reply(
+                    send_text, "该编号无效或模型已下线，发送 /model 查看最新列表")
+        elif choice in model_map:
             key = choice
         else:
-            matches = [k for k, m in models.items() if choice in (m.get("label"), m.get("model"))]
+            matches = [k for k, m in model_map.items()
+                       if choice in (m.get("label"), m.get("model"))]
             if len(matches) != 1:
-                return "未找到唯一匹配的模型，请发送 /model 并按编号选择"
+                return self._command_reply(
+                    send_text, "未找到唯一匹配的模型，请发送 /model 并按编号选择")
             key = matches[0]
         self.edit_session(wid, sid, "model", {"model": key})
-        return "本会话当前模型：" + (models[key].get("label") or key)
+        return self._command_reply(
+            send_text, "本会话当前模型：" + (model_map[key].get("label") or key))
+
+    def _handle_command(self, kind, target, wid, sid, text, display_name, send_text):
+        parts = text.strip().split(maxsplit=1)
+        name = parts[0].lower() if parts else ""
+        arg = parts[1] if len(parts) > 1 else ""
+        if name in ("/help", "/帮助"):
+            return self._help_command(send_text)
+        if name == "/session":
+            return self._session_command(kind, target, arg, display_name, send_text)
+        if name == "/model":
+            return self._model_command(wid, sid, arg, send_text)
+        if name == "/reply":
+            return self._reply_command(wid, sid, arg, send_text)
+        if name == "/history":
+            return self._history_command(wid, sid, arg, send_text)
+        if name == "/show":
+            return self._show_command(wid, sid, arg, send_text)
+        if name in ("/stop", "/停止"):
+            return self.stop_turn(kind, target, "")
+        if name == "/reply_status":
+            return self._reply_command(wid, sid, "", send_text)
+        return self._command_reply(
+            send_text, f"未知指令：{name}\n\n" + _qq_help_text(),
+            self._command_keyboard([
+                {"label": name, "command": name} for name, _ in QQ_COMMANDS
+            ]))
 
     def file_sender(self, key, wid, sid):
         with self._lock:
             return self._file_replies.get((key, wid, sid))
+
+    def text_sender(self, key, wid, sid):
+        with self._lock:
+            return self._text_replies.get((key, wid, sid))
+
+    def simple_sender(self, key, wid, sid):
+        try:
+            cfg = self._session_config(wid, sid)
+        except (OSError, ValueError):
+            return False
+        return _qq_show_config(cfg)["simple"] and self.text_sender(key, wid, sid) is not None
+
+    def send_qq_reply(self, key, wid, sid, args):
+        send = self.text_sender(key, wid, sid)
+        if not send:
+            return "该 QQ 消息的发送通道已结束", True
+        content = args.get("content") if isinstance(args, dict) else ""
+        content = str(content or "").strip()
+        if not content:
+            return "发送内容不能为空", True
+        try:
+            send(content)
+            return "已发送到 QQ", False
+        except Exception as exc:
+            return f"发送到 QQ 失败：{exc}", True
 
     def send_workspace_file(self, key, wid, sid, args):
         send = self.file_sender(key, wid, sid)
@@ -507,49 +1010,277 @@ class QQService:
         except (OSError, ValueError, RuntimeError, qq_client.QQError) as exc:
             return f"发送文件失败：{exc}", True
 
-    def _agent_reply(self, kind, target, sender, text, display_name=None, send_file=None):
-        reply_sid = None
-        reply_key = uuid.uuid4().hex if send_file else ""
-        wid = ""
+    def _remember_message(self, kind, target, sender, text, display_name, raw):
+        scene = _qq_scene_values(raw)
+        index = str(scene.get("msg_idx") or (raw.get("id") if isinstance(raw, dict) else "") or "")
+        ref_idx = str(scene.get("ref_msg_idx") or "")
+        texts, author, quote_attachments = _qq_message_elements(raw)
+        if not ref_idx:
+            elements = raw.get("msg_elements") if isinstance(raw, dict) else None
+            if isinstance(elements, list) and elements and isinstance(elements[0], dict):
+                ref_idx = str(elements[0].get("msg_idx") or "")
+        cached = {}
         with self._lock:
-            self._active += 1
-        try:
-            parts = text.strip().split(maxsplit=1)
-            command = None
-            if parts and parts[0] == "/session":
-                command = parts[1] if len(parts) > 1 else ""
-            with self._lock:
-                wid, sid, answer = QQ_SPACES.route(kind, target, command, display_name)
-                if parts and parts[0] == "/model":
-                    return self._model_command(wid, sid, parts[1] if len(parts) > 1 else "")
-                if command is None:
-                    model, thinking = QQ_SPACES.session_settings(wid, sid)
-                    reply_sid = sid
-                    self._reply_sessions.add(sid)
-                    if send_file:
-                        self._file_replies[reply_key, wid, sid] = send_file
-            meta = {"kind": kind, "target": target, "workspace_id": wid, "session_id": sid}
-            if command is not None:
-                self.log("session", answer, meta)
-                return answer
-            self.log("chat", text, dict(meta, direction="in", sender=sender))
-            if not model:
-                return "请发送 /model 或在 QQ 页为本会话选择模型"
-            self.refresh_tools()
-            answer = self._call_agent(wid, sid, text, model, thinking, reply_key)
-            self.log("chat", answer, dict(meta, direction="out"))
-            return answer
-        finally:
-            with self._lock:
-                self._reply_sessions.discard(reply_sid)
-                self._file_replies.pop((reply_key, wid, reply_sid), None)
-                self._active -= 1
+            if index:
+                self._msg_index[(kind, target, index)] = {
+                    "sender": sender, "display_name": display_name or "",
+                    "text": text or "",
+                }
+                if len(self._msg_index) > 2000:
+                    for key in list(self._msg_index)[:len(self._msg_index) - 2000]:
+                        del self._msg_index[key]
+            if ref_idx:
+                cached = self._msg_index.get((kind, target, ref_idx)) or {}
+        quote = None
+        if ref_idx or texts or quote_attachments:
+            quote = {
+                "sender": (_qq_author_id(author) or cached.get("sender") or ""),
+                "display_name": (_qq_author_name(author) or cached.get("display_name") or ""),
+                "text": "\n".join(texts).strip() or cached.get("text") or "",
+                "attachments": quote_attachments,
+                "ref": ref_idx,
+            }
+        return quote
 
-    def _call_agent(self, wid, sid, text, model, thinking, reply_key):
+    @staticmethod
+    def _actor(sender, display_name=""):
+        sender = str(sender or "").strip() or "未知"
+        display_name = str(display_name or "").strip()
+        return f"{sender}（{display_name}）" if display_name else sender
+
+    def _format_message(self, item):
+        lines = [f"[QQ用户ID: {self._actor(item.get('sender'), item.get('display_name'))}]"]
+        text = str(item.get("text") or "").strip()
+        if text:
+            lines.append(text)
+        quote = item.get("quote")
+        if isinstance(quote, dict) and (
+                quote.get("text") or quote.get("attachments") or quote.get("sender")):
+            lines.append(f"[引用 QQ用户ID: {self._actor(quote.get('sender'), quote.get('display_name'))}]")
+            if quote.get("text"):
+                lines.append(str(quote["text"]).strip())
+            elif quote.get("attachments"):
+                lines.append("（引用消息包含附件）")
+            else:
+                lines.append("（引用内容未缓存）")
+        if len(lines) == 1:
+            lines.append("（图片）")
+        return "\n".join(lines)
+
+    def _items_images(self, items):
+        out = []
+        for item in items:
+            attachments = list(item.get("attachments") or [])
+            quote = item.get("quote")
+            if isinstance(quote, dict):
+                attachments.extend(quote.get("attachments") or [])
+            for image in _qq_image_attachments(attachments):
+                if len(out) >= QQ_IMAGE_MAX:
+                    return out
+                out.append(image)
+        return out
+
+    def _pending_key(self, kind, target):
+        return (str(kind or ""), str(target or ""))
+
+    def stop_turn(self, kind, target, sender=""):
+        """QQ /stop：停止当前聊天的本轮 Agent 请求。"""
+        key = self._pending_key(kind, target)
+        with self._lock:
+            sid = self._active_requests.get(key)
+            if not sid:
+                return "当前没有正在生成的回答"
+            self._stopped_requests.add(sid)
+        try:
+            self._post_agent_stop(sid)
+        except Exception as exc:
+            with self._lock:
+                self._stopped_requests.discard(sid)
+            return f"停止本轮回答失败：{exc}"
+        self.log("session", "收到 /stop，正在停止本轮回答",
+                 {"kind": kind, "target": target, "session_id": sid, "sender": sender})
+        return "正在停止本轮回答…"
+
+    def _post_agent_stop(self, sid):
         port = int(STATE.get("port") or 0)
         token = str(STATE.get("token") or "")
         if not port or not token:
             raise RuntimeError("WebUI 内部地址未就绪")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/agent/stop?t={token}",
+            data=json.dumps({"session_id": sid}).encode("utf-8"),
+            headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = json.loads(resp.read().decode("utf-8", "replace"))
+        if not isinstance(body, dict) or not body.get("ok"):
+            raise RuntimeError((body or {}).get("error") or "停止接口没有返回成功")
+
+    def _is_stopped(self, sid):
+        with self._lock:
+            return sid in self._stopped_requests
+
+    def _append_qq_message(self, wid, sid, item):
+        stored = dict(item)
+        stored["ts"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        try:
+            QQ_SPACES.append_qq_message(wid, sid, stored)
+        except (OSError, ValueError):
+            pass
+
+    def _content_for_items(self, items, model):
+        images = self._items_images(items)
+        if images and not model:
+            return None, "请发送 /model 或在 QQ 页为本会话选择模型"
+        if images and not _qq_model_supports_images(model):
+            return None, "当前会话模型不支持图片输入，请发送 /model 选择支持图片的模型"
+        if not images and not any(
+                str(item.get("text") or "").strip()
+                or (isinstance(item.get("quote"), dict) and
+                    (item["quote"].get("text") or item["quote"].get("attachments")))
+                for item in items):
+            return None, "暂不支持这种 QQ 附件"
+        image_urls = []
+        if images:
+            try:
+                image_urls = [_qq_download_image(item) for item in images]
+            except (OSError, ValueError, urllib.error.URLError) as exc:
+                return None, f"读取 QQ 图片失败：{exc}"
+        return _qq_message_content(
+            "\n\n".join(self._format_message(item) for item in items), image_urls), None
+
+    def _restore_pending(self, kind, target, pending, current):
+        # 兼容旧调用：真实历史已落 QQ_SPACES，这里不再使用进程内 pending。
+        return
+
+    def _agent_reply(self, kind, target, sender, text, display_name=None, send_file=None,
+                     attachments=None, mentioned=True, raw=None, send_text=None):
+        reply_sid = None
+        reply_key = uuid.uuid4().hex
+        wid = ""
+        with self._lock:
+            self._active += 1
+        try:
+            quote = self._remember_message(kind, target, sender, text, display_name, raw)
+            current = {"sender": sender, "display_name": display_name or "",
+                       "text": text, "quote": quote, "attachments": attachments or []}
+            with self._lock:
+                wid, sid, _ = QQ_SPACES.route(kind, target, None, display_name)
+            meta = {"kind": kind, "target": target,
+                    "workspace_id": wid, "session_id": sid, "sender": sender}
+            stripped = text.strip()
+            if stripped.startswith("/"):
+                result = self._handle_command(
+                    kind, target, wid, sid, stripped, display_name, send_text)
+                self.log("session", result or stripped, meta)
+                return result
+            cfg = self._session_config(wid, sid)
+            mode = self._reply_mode(cfg)
+            is_group = kind == "group"
+            is_direct = not is_group
+            mentioned = bool(mentioned)
+            at_event = mentioned and kind in ("group", "channel")
+            if mode == "off":
+                self.log("chat", text or ("（引用消息）" if quote else "（图片）"),
+                         dict(meta, direction="in", ignored=True))
+                return ""
+            self._append_qq_message(wid, sid, current)
+            if mode == "read":
+                self.log("chat", text or ("（引用消息）" if quote else "（图片）"),
+                         dict(meta, direction="in", stored=True))
+                return ""
+            trigger = mode == "at" and (is_direct or at_event)
+            if mode == "all":
+                messages = QQ_SPACES.qq_messages(wid, sid)
+                threshold = max(1, int(cfg.get("reply_threshold") or 1))
+                trigger = at_event or len(messages) >= threshold
+            if not trigger:
+                self.log("chat", text or ("（引用消息）" if quote else "（图片）"),
+                         dict(meta, direction="in", stored=True))
+                return ""
+            items = QQ_SPACES.qq_messages(wid, sid) or [current]
+            model, thinking = QQ_SPACES.session_settings(wid, sid)
+            models = self._allowed_models(cfg)
+            if model not in {m["name"] for m in models}:
+                model = models[0]["name"] if models else ""
+                if model:
+                    self.edit_session(wid, sid, "model", {"model": model})
+                    model, thinking = QQ_SPACES.session_settings(wid, sid)
+            content, error = self._content_for_items(items, model)
+            if error:
+                self.log("warn", error, meta)
+                return error
+            if not model:
+                return "请发送 /model 或在 QQ 页为本会话选择模型"
+            show = _qq_show_config(cfg)
+            self.log("chat", "\n\n".join(self._format_message(item) for item in items),
+                     dict(meta, direction="in"))
+            QQ_SPACES.clear_qq_messages(wid, sid)
+            self.refresh_tools()
+            if send_file:
+                with self._lock:
+                    self._file_replies[reply_key, wid, sid] = send_file
+            if send_text:
+                with self._lock:
+                    self._text_replies[reply_key, wid, sid] = send_text
+            reply_sid = sid
+            self._reply_sessions.add(sid)
+            with self._lock:
+                self._active_requests[self._pending_key(kind, target)] = sid
+            try:
+                try:
+                    answer = self._call_agent(
+                        wid, sid, content, model, thinking, reply_key,
+                        send_text=send_text, show=show)
+                except Exception:
+                    if self._is_stopped(sid):
+                        return ""
+                    raise
+                if self._is_stopped(sid):
+                    return ""
+                if show["simple"] or show["reply"] == "all":
+                    return ""
+                self.log("chat", answer, dict(meta, direction="out"))
+                return answer
+            finally:
+                with self._lock:
+                    if self._active_requests.get(self._pending_key(kind, target)) == sid:
+                        self._active_requests.pop(self._pending_key(kind, target), None)
+                    self._stopped_requests.discard(sid)
+        finally:
+            with self._lock:
+                self._reply_sessions.discard(reply_sid)
+                self._file_replies.pop((reply_key, wid, reply_sid), None)
+                self._text_replies.pop((reply_key, wid, reply_sid), None)
+                self._active -= 1
+
+    def _send_aux(self, send_text, text):
+        if not send_text or not str(text or "").strip():
+            return
+        try:
+            send_text(str(text))
+        except Exception as exc:
+            self.log("warn", f"发送 QQ 过程消息失败：{exc}")
+
+    def _tool_message(self, name, args, text=None, is_error=False):
+        lines = [f"🔧 工具：{name or '未知'}"]
+        if args:
+            try:
+                rendered = json.dumps(args, ensure_ascii=False)
+            except (TypeError, ValueError):
+                rendered = str(args)
+            lines.append("参数：" + rendered[:1200])
+        if text is not None:
+            lines.append(("❌ 失败：" if is_error else "✅ 返回：") + str(text)[:2000])
+        return "\n".join(lines)
+
+    def _call_agent(self, wid, sid, content, model, thinking, reply_key,
+                    send_text=None, show=None):
+        port = int(STATE.get("port") or 0)
+        token = str(STATE.get("token") or "")
+        if not port or not token:
+            raise RuntimeError("WebUI 内部地址未就绪")
+        show = show or {"simple": False, "reply": "final", "tools": False,
+                        "tools_error": False, "think": False, "inject": False}
         with self._lock:
             servers = list(self._servers)
             tools = list(self._tools)
@@ -559,7 +1290,7 @@ class QQService:
             "workspace_id": wid,
             "session_id": sid,
             "qq_reply_key": reply_key,
-            "messages": [{"role": "user", "content": text}],
+            "messages": [{"role": "user", "content": content}],
             "mcp_enabled": bool(servers and tools),
             "servers": servers if tools else [],
             "tools": tools,
@@ -573,6 +1304,21 @@ class QQService:
             method="POST",
         )
         answer = ""
+        answer_part = ""
+        think_part = ""
+
+        def flush_think():
+            nonlocal think_part
+            if show.get("think") and think_part.strip():
+                self._send_aux(send_text, "🧠 思考\n" + think_part.strip()[:5000])
+            think_part = ""
+
+        def flush_answer():
+            nonlocal answer_part
+            if show.get("reply") == "all" and answer_part.strip():
+                self._send_aux(send_text, answer_part.strip())
+            answer_part = ""
+
         try:
             with urllib.request.urlopen(req, timeout=600) as resp:
                 event = ""
@@ -586,23 +1332,55 @@ class QQService:
                         except ValueError:
                             continue
                         if event == "token":
-                            answer += str(data.get("text") or "")
-                        elif event == "tool":
+                            chunk = str(data.get("text") or "")
+                            answer += chunk
+                            answer_part += chunk
+                        elif event == "reasoning":
+                            chunk = str(data.get("text") or "")
+                            if show.get("think"):
+                                think_part += chunk
+                        elif event in ("tool_pending", "tool"):
                             name = str(data.get("name") or "")
+                            args = data.get("arguments") or {}
+                            if event == "tool" and show.get("tools"):
+                                flush_think()
+                                flush_answer()
+                                self._send_aux(send_text, self._tool_message(name, args))
                             if name:
                                 self.log("tool", f"调用工具：{name}")
                         elif event == "tool_result":
                             name = str(data.get("name") or "")
+                            is_error = bool(data.get("is_error"))
+                            text_value = str(data.get("text") or "")
                             if name:
-                                if data.get("is_error"):
-                                    self.log("warn", f"工具失败：{name} · {str(data.get('text') or '')[:400]}")
+                                if is_error:
+                                    self.log("warn", f"工具失败：{name} · {text_value[:400]}")
                                 else:
                                     self.log("tool", f"工具完成：{name}")
+                            if show.get("tools") and (not is_error or show.get("tools_error")):
+                                self._send_aux(
+                                    send_text,
+                                    self._tool_message(name, {}, text_value, is_error))
+                        elif event == "inject" and show.get("inject"):
+                            items = data.get("items") or []
+                            chunks = []
+                            for item in items:
+                                if not isinstance(item, dict):
+                                    continue
+                                title = (item.get("label") or item.get("title")
+                                         or item.get("kind") or "上下文")
+                                body = (item.get("content") or item.get("text")
+                                        or item.get("body") or "")
+                                chunks.append(f"📎 {title}\n{str(body)[:3000]}")
+                            if chunks:
+                                self._send_aux(send_text, "\n\n".join(chunks))
                         elif event == "error":
                             raise RuntimeError(
                                 str(data.get("error") or "Agent 返回错误"))
                         elif event == "done":
                             answer = str(data.get("text") or answer)
+                            flush_think()
+                            flush_answer()
                             return answer.strip() or "（Agent 没有返回内容）"
         except urllib.error.HTTPError as e:
             raw = e.read().decode("utf-8", "replace")

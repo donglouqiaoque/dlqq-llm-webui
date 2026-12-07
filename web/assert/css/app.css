@@ -394,6 +394,20 @@
   #qq { overflow:hidden; }
   .qqhelp { margin:4px 0 8px; line-height:1.6; }
   #qqRoot { flex:1; min-width:0; overflow-wrap:anywhere; user-select:text; }
+  #btnQqDefaultModel { max-width:min(430px, 46vw); overflow-x:auto; overflow-y:hidden;
+                       text-overflow:clip; white-space:nowrap; scrollbar-width:thin;
+                       text-align:left; }
+  #btnQqDefaultModel::-webkit-scrollbar { height:4px; }
+  #btnQqDefaultModel::-webkit-scrollbar-thumb { background:#4a6280; border-radius:3px; }
+  .model-choices .model-list { display:flex; flex-direction:column; gap:1px; }
+  .model-choices .model-pager { justify-content:center; padding-top:6px; }
+  .model-choices .model-pager button { padding:3px 8px; font-size:11px; }
+  .model-choices .model-pager > span { min-width:4em; text-align:center; }
+  #btnQqAllowedModels { flex:none; }
+  #qqTree .session-section { display:flex; align-items:center; gap:4px; color:var(--muted);
+                             font-size:11px; padding:3px 6px 2px 22px; cursor:pointer; }
+  #qqTree .session-section:hover { color:var(--fg); }
+  #qqTree .session-section .caret { width:12px; }
   #qqTree .wsrow .t { text-align:left; }
   #qqTree .wsrow:focus-within .acts { display:flex; }
   #qqSessionBar { flex-wrap:nowrap; white-space:nowrap; overflow-x:auto; }

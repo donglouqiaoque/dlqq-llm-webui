@@ -301,11 +301,17 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | POST | `/api/agent/inbox` | 运行中 Agent 的插话收件箱：`session_id` + `content`（字符串或 OpenAI content 数组）+ 可选 `ts` / `request_id`；当前轮次仍接受插话时返回 `accepted=true, placement=steering, id=<稳定ID>`，否则 `accepted=false, placement=queue`，由前端转为排队；同一内容同时插话按 id 对账 |
 | POST | `/api/agent/stop` | 显式停止某个 Agent 轮次：请求体 `session_id`；设置该轮次取消标志，后台循环在步骤边界落盘并结束，返回 `stopped` 和尚未 claim 的 `pending_steering`。浏览器关闭 SSE 不等于停止 |
 | GET | `/api/qq/config` | 读取机器人配置、Agent 模型、QQ 根目录、聊天工作区树和运行状态 |
-| POST | `/api/qq/config` | 保存环境变量名和群聊 @ 设置 |
+| POST | `/api/qq/config` | 保存环境变量名和 QQ 服务配置 |
 | POST | `/api/qq/default-model` | 保存「新会话默认模型」及思考等级；之后新建的 QQ 会话和新建工作区的第一个会话使用这组设置，已有会话保持不变 |
 | POST | `/api/qq/session/model` | 按工作区和会话 ID 保存模型路由名。旧会话优先恢复最后实际请求的模型，其次使用旧配置。新建会话使用「新会话默认模型」，入站消息固定使用接收时的会话和模型 |
-| QQ 指令 | `/model [编号或名称]` | 在 Agent 调用前处理。编号对应本会话最近展示的列表，切换复用会话模型校验、保存和界面通知 |
+| POST | `/api/qq/session/allowed-models` | 保存会话可选模型列表；空列表表示不限制。当前模型不在新列表时自动切换到第一个允许模型 |
+| QQ 指令 | `/model [编号或名称]` | 在 Agent 调用前处理。编号对应本会话最近展示的分页列表；只列出会话可选模型，切换复用校验、保存和界面通知 |
 | QQ 指令 | `/model thinking [等级]` | 列出或设置当前会话模型支持的等级。与页面共用 `/api/qq/session/model` 的校验逻辑；模型与等级一起持久化、继承并传入 Agent 请求。旧记录缺少等级时读取为 default |
+| QQ 指令 | `/reply off\|read\|at\|all [条数]` | 设置本会话回复模式：off 忽略普通消息，read 只存历史，at 仅在 @/@all 时发送历史+当前，all 达到阈值或 @ 时立即发送 |
+| QQ 指令 | `/history <条数> <Byte>` | 设置每会话历史消息上限；先按条数截断，再按 UTF-8 内容字节减少条数，至少保留 1 条 |
+| QQ 指令 | `/show simple\|reply <all/final>\|tools <error/noerror>\|think\|all` | 控制发送到 QQ 的显示等级；simple 仅允许 `qq_send_reply` 工具主动发送 |
+| QQ 指令 | `/stop`（也接受 `/停止`） | 不需要 @；直接调用本机 `/api/agent/stop` 停止当前聊天的活动轮次，停止后不发送最终回答 |
+| QQ 指令 | `/help` | 列出所有 QQ 指令；回复附带可点击填入输入框的指令按钮 |
 | GET | `/api/qq/workspaces`、`/api/qq/history` | 读取 QQ 工作区树；按工作区与会话 ID 校验归属后读取历史 |
 | SSE | `qq-turn` | 按工作区、会话、轮次 ID 和序号推送思考、回答增量及工具状态。页面重连或序号跳跃时通过 `/api/qq/history` 补齐运行中的轮次 |
 | POST | `/api/qq/root`、`/api/qq/session` | 移动根目录；在选定聊天新建或切换会话 |
@@ -464,17 +470,21 @@ API Key 环境变量时，前端工具列表会显示这些工具，默认全选
 总开关影响，也不出现在 MCP 工具列表里。工具结果普通文本返回给模型。
 
 **QQ 机器人**：`qq_client.py` 用标准库实现 QQ 开放平台 access_token、WebSocket gateway
-（HELLO/Identify/心跳/重连）和 C2C/群聊 @ 消息回复；`web/qq_service.py` 管理
+（HELLO/Identify/心跳/重连）和 C2C/群聊消息回复；`web/qq_service.py` 管理
 `.cache/qq_bot.json`（只保存 AppID/Secret 环境变量名）、收集本机内置工具和 MCP 工具，
 并通过本机 `/api/agent/chat` 执行完整 Agent 循环后把最终回答发回 QQ。QQ 页可配置新的
-「新会话默认模型」及思考等级、根工作区、群聊 @ 策略，启停服务并按工作区查看会话。默认根目录为 `.runtime/qqbot`，每个目标 ID 对应固定的一级子目录。工作区与当前会话持久化在 `.cache/qq_workspaces.json`，Agent 会话历史沿用已有存储。旧目标的首个会话保留原 ID；`/session` 命令先于模型处理。日志通过 SSE `qq-log` 实时推送并支持
+「新会话默认模型」及思考等级、根工作区、回复/显示策略，启停服务并按工作区查看会话。默认根目录为 `.runtime/qqbot`，每个目标 ID 对应固定的一级子目录。工作区与当前会话持久化在 `.cache/qq_workspaces.json`，Agent 会话历史沿用已有存储。旧目标的首个会话保留原 ID；`/session` 命令先于模型处理。日志通过 SSE `qq-log` 实时推送并支持
 `/api/qq/logs` 回填。QQ 根路径只读，浏览按钮向 `/api/workspaces/pick` 传 `scope=qq`，选择新目录并确认后才迁移。QQ 会话复用 Agent 的消息和步骤回放组件，显式传入 QQ 容器。新回答按同一格式保存思考、工具和答案步骤。QQ 服务依赖 WebUI 内部端口和一次性 token，只在 WebUI 进程内运行。
 协议客户端参考官方 `@tencent-connect/qqbot-nodejs` 的公开源码，但运行时未使用、也未分发
 官方 Node.js SDK；其 MIT 许可证见 `licenses\QQBOT-NODEJS-MIT.txt` 和 `THIRD-PARTY-NOTICES.txt`。
 
 `QQTurn` 在每段文本首块、持续输出期间约每秒及步骤边界原子更新同一条 UI 消息。结束、停止和出错时立即保存。磁盘草稿标记为已中断，读取时由当前 Agent 运行时提供实时快照。CLI 仅转发公开的 `item.completed` 思考摘要。QQ 页的增量与模型上下文、发往 QQ 的最终回复分别处理。
 
-QQ 的 `tools` 请求字段使用 MCP 原始工具名。Agent 按服务器投影模型侧名称，再以原名执行。QQ 回合通过临时回复标识、工作区和会话共同绑定 `qq_send_file`。模型只提供文件路径，网关事件决定收件人和被回复的消息。普通文件使用类型 4 上传，再以类型 7 回复；同一入站消息的文件和文本回复共享递增序号。达到 5 MiB 时分片，普通文件上限 100 MiB。
+QQ 图片消息从事件的 `attachments` 下载，转成 `image_url` data URL 内容块交给 `/api/agent/chat`，并随用户消息写入 QQ 会话历史；最多 4 张、单张 12 MiB。当前会话模型必须声明图片输入（API 模型设置勾选图片、Ollama 视觉模型自动识别）；Codex CLI 图片写入临时文件并传给 `codex exec --image`。
+
+群聊全量消息都进入 QQ 服务，客户端不再按 @ 或作者 bot 标记在进软件前丢弃；是否触发模型由会话 `reply_mode` 决定。每个 QQ 会话在 `qq_workspaces.json` 保存 `messages` 历史，以及 `reply_mode` / `reply_threshold` / `history_count` / `history_bytes` / `allowed_models` / `show_*` 字段。默认回复模式为 `all`；`/reply read` 只存历史，`/reply at` 仅在 @（含 @全体成员）时发送历史+当前，`/reply all [条数]` 达到阈值或 @ 时发送。历史先按条数、再按 UTF-8 内容长度裁剪，至少保留一条。会话模型列表支持 `allowed_models` 限制，`/model` 和页面都只显示允许模型并分页；`/show` 支持 simple/reply/tools/think/all，`simple` 只允许 `qq_send_reply` 工具主动发送。消息索引 `_msg_index` 用于按 `message_scene.ext` 的 `msg_idx` / `ref_msg_idx` 补齐引用作者 ID。`/stop` 在 QQ 客户端直接就绪，调用本机 `/api/agent/stop` 停止当前会话轮次，停止后不发送最终回答。
+
+QQ 的 `tools` 请求字段使用 MCP 原始工具名。Agent 按服务器投影模型侧名称，再以原名执行。QQ 回合固定注册 `qq_send_reply`，并通过临时回复标识、工作区和会话共同绑定发送回调；`qq_send_file` 仅在存在文件回复通道时注册。模型只提供文件路径，网关事件决定收件人和被回复的消息。普通文件使用类型 4 上传，再以类型 7 回复；同一入站消息的文件和文本回复共享递增序号。达到 5 MiB 时分片，普通文件上限 100 MiB。
 
 **MCP / Agent**：`mcp_client.py` 只用标准库实现 STDIO（一行一个 JSON）和 Streamable HTTP
 （JSON-RPC POST + Mcp-Session-Id）。已配置的 MCP 客户端在 WebUI 启动时创建并常驻，STDIO 进程

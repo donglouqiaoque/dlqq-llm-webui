@@ -14,6 +14,39 @@ import uuid
 from webui_state import CACHE_DIR, ROOT
 
 CHAT_KINDS = {"group": "群聊", "c2c": "私聊", "channel": "频道"}
+QQ_HISTORY_DEFAULT_COUNT = 50
+QQ_HISTORY_DEFAULT_BYTES = 16 * 1024
+QQ_SESSION_FIELDS = (
+    "allowed_models", "reply_mode", "reply_threshold",
+    "history_count", "history_bytes", "show_mode", "show_reply",
+    "show_tools", "show_tools_error", "show_think", "show_inject",
+)
+
+
+def _qq_history_size(item):
+    if not isinstance(item, dict):
+        return 0
+    text = str(item.get("text") or "")
+    quote = item.get("quote") if isinstance(item.get("quote"), dict) else {}
+    text += str(quote.get("text") or "")
+    return len(text.encode("utf-8"))
+
+
+def _trim_qq_history(messages, count=QQ_HISTORY_DEFAULT_COUNT,
+                     size=QQ_HISTORY_DEFAULT_BYTES):
+    try:
+        count = max(1, int(count))
+    except (TypeError, ValueError):
+        count = QQ_HISTORY_DEFAULT_COUNT
+    try:
+        size = max(1, int(size))
+    except (TypeError, ValueError):
+        size = QQ_HISTORY_DEFAULT_BYTES
+    out = list(messages or [])[-count:]
+    while len(out) > 1 and sum(_qq_history_size(item) for item in out) > size:
+        out.pop(0)
+    return out
+
 
 
 class QQWorkspaces:
@@ -136,6 +169,9 @@ class QQWorkspaces:
                             "model": model,
                             "thinking": thinking,
                             "title": arg.strip()[:80] or f"会话 {number}"}
+                    for key in QQ_SESSION_FIELDS:
+                        if key in parent:
+                            item[key] = copy.deepcopy(parent[key])
                     sessions.append(item)
                     peer["next_number"] = number + 1
                     peer["current"] = item["id"]
@@ -156,7 +192,12 @@ class QQWorkspaces:
     def _view(self, root, peer):
         kind = CHAT_KINDS[peer["kind"]]
         title = peer.get("alias") or peer.get("display_name") or ("未命名" + kind)
-        return dict(peer, title=title, path=str(self._child(root, peer["target"])))
+        view = dict(peer, title=title, path=str(self._child(root, peer["target"])))
+        view["sessions"] = [
+            {key: value for key, value in session.items() if key != "messages"}
+            for session in peer.get("sessions") or []
+        ]
+        return view
 
     def observe_name(self, kind, target, name, create):
         """收包时更新资料，不改变当前会话；重复或空名称不覆盖已知值。"""
@@ -210,6 +251,16 @@ class QQWorkspaces:
             elif action == "model":
                 item["model"] = body["model"]
                 item["thinking"] = body["thinking"]
+            elif action == "allowed_models":
+                allowed = body.get("models")
+                if not isinstance(allowed, list):
+                    raise ValueError("模型列表格式错误")
+                allowed = list(dict.fromkeys(
+                    str(m).strip() for m in allowed if str(m).strip()))
+                item["allowed_models"] = allowed
+                if allowed and item.get("model") not in allowed:
+                    item["model"] = allowed[0]
+                    item["thinking"] = "default"
             elif action == "delete":
                 if sid == peer["current"]:
                     raise ValueError("不能删除机器人当前使用的会话")
@@ -238,6 +289,67 @@ class QQWorkspaces:
                 if session["id"] == sid:
                     return session.get("model") or "", session.get("thinking") or "default"
             raise ValueError("此工作区没有该会话")
+
+    def session_config(self, wid, sid):
+        with self.lock:
+            sessions = self._load()["workspaces"][wid]["sessions"]
+            for session in sessions:
+                if session["id"] == sid:
+                    return {key: copy.deepcopy(session.get(key))
+                            for key in ("model", "thinking", *QQ_SESSION_FIELDS)}
+            raise ValueError("此工作区没有该会话")
+
+    def update_session_config(self, wid, sid, values):
+        with self.lock:
+            data = copy.deepcopy(self._load())
+            session = next((s for s in data["workspaces"][wid]["sessions"]
+                            if s["id"] == sid), None)
+            if session is None:
+                raise ValueError("此工作区没有该会话")
+            for key in QQ_SESSION_FIELDS:
+                if key in values:
+                    session[key] = copy.deepcopy(values[key])
+            if "history_count" in values or "history_bytes" in values:
+                session["messages"] = _trim_qq_history(
+                    session.get("messages") or [],
+                    session.get("history_count", QQ_HISTORY_DEFAULT_COUNT),
+                    session.get("history_bytes", QQ_HISTORY_DEFAULT_BYTES))
+            self._save(data)
+
+    def qq_messages(self, wid, sid):
+        with self.lock:
+            session = next((s for s in self._load()["workspaces"][wid]["sessions"]
+                            if s["id"] == sid), None)
+            if session is None:
+                raise ValueError("此工作区没有该会话")
+            return copy.deepcopy(session.get("messages") or [])
+
+    def append_qq_message(self, wid, sid, item):
+        with self.lock:
+            data = copy.deepcopy(self._load())
+            session = next((s for s in data["workspaces"][wid]["sessions"]
+                            if s["id"] == sid), None)
+            if session is None:
+                raise ValueError("此工作区没有该会话")
+            messages = list(session.get("messages") or [])
+            messages.append(copy.deepcopy(item))
+            session["messages"] = _trim_qq_history(
+                messages,
+                session.get("history_count", QQ_HISTORY_DEFAULT_COUNT),
+                session.get("history_bytes", QQ_HISTORY_DEFAULT_BYTES))
+            self._save(data)
+            return copy.deepcopy(session["messages"])
+
+    def clear_qq_messages(self, wid, sid):
+        with self.lock:
+            data = copy.deepcopy(self._load())
+            session = next((s for s in data["workspaces"][wid]["sessions"]
+                            if s["id"] == sid), None)
+            if session is None:
+                raise ValueError("此工作区没有该会话")
+            session["messages"] = []
+            self._save(data)
+
 
     def finish_delete(self, sid):
         with self.lock:

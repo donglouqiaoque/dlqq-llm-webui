@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
 r"""本地 CLI 文本推理。WebUI 按固定适配器名调用，不接收浏览器传入的命令。"""
+import base64
 import codecs
 from concurrent.futures import ThreadPoolExecutor, wait
 import errno
 import json
+import mimetypes
 import os
 from pathlib import Path
-import shutil
 import re
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -33,6 +35,54 @@ def _codex_summary(line, on_summary):
         text = item.get("text")
         if isinstance(text, str) and text.strip():
             on_summary(text)
+
+
+def _split_cli_images(messages):
+    """把消息里的 data URL 图片拆出来，文本消息改写成纯文本提示。"""
+    clean = []
+    images = []
+    for message in messages or []:
+        if not isinstance(message, dict):
+            continue
+        item = dict(message)
+        content = item.get("content")
+        if isinstance(content, list):
+            parts = []
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "image_url":
+                    image = part.get("image_url")
+                    url = image.get("url") if isinstance(image, dict) else ""
+                    if isinstance(url, str) and url.startswith("data:image/"):
+                        images.append(url)
+                    parts.append({"type": "text", "text": "[图片]"})
+                elif part.get("type") == "text":
+                    parts.append({"type": "text",
+                                  "text": str(part.get("text") or "")})
+            item["content"] = parts
+        clean.append(item)
+    return clean, images
+
+
+def _write_cli_images(folder, images):
+    paths = []
+    for index, data_url in enumerate(images or []):
+        match = re.match(r"^data:(image/[^;]+);base64,(.+)$", data_url, re.S)
+        if not match:
+            continue
+        mime, payload = match.group(1).lower(), match.group(2)
+        try:
+            raw = base64.b64decode(payload, validate=False)
+        except (ValueError, TypeError):
+            continue
+        if not raw or len(raw) > 20 * 1024 * 1024:
+            continue
+        ext = mimetypes.guess_extension(mime) or ".png"
+        path = Path(folder) / f"image-{index}{ext}"
+        path.write_bytes(raw)
+        paths.append(path)
+    return paths
 
 
 def _read_output(pipe, log, capture, on_summary=None):
@@ -136,11 +186,13 @@ def _codex_path():
     return shutil.which("codex.exe")
 
 
-def _codex_reply(executable, model, messages, tools, poll, effort, log, on_summary=None):
+def _codex_reply(executable, model, messages, tools, poll, effort, log, on_summary=None,
+                 images=None):
     request = {"messages": messages}
     instructions = "Answer the latest user message using the supplied conversation history."
     with tempfile.TemporaryDirectory(prefix="dlqq-cli-") as folder:
         answer = Path(folder) / "answer.txt"
+        image_paths = _write_cli_images(folder, images)
         # 内置 openai 提供方不能覆盖传输设置。单独声明 HTTP/SSE 提供方，
         # 由 Codex 根据登录方式选择默认端点，避免每个临时进程先重试 WebSocket。
         args = [executable, "exec", "--ephemeral", "--skip-git-repo-check",
@@ -150,6 +202,8 @@ def _codex_reply(executable, model, messages, tools, poll, effort, log, on_summa
                       'requires_openai_auth=true, supports_websockets=false, '
                       'env_http_headers={OpenAI-Organization="OPENAI_ORGANIZATION", OpenAI-Project="OPENAI_PROJECT"}}',
                 "-c", 'web_search="disabled"', "-o", str(answer)]
+        for image_path in image_paths:
+            args.extend(["--image", str(image_path)])
         if model:
             args.extend(["--model", model])
             # 具名模型来自启动检测的内置目录，复用完整元数据以跳过远程目录刷新。
@@ -268,7 +322,9 @@ def status(refresh=False):
                         item["models"].append(dict(model, name=name + "/" + model["model"],
                             label=f"{label}/{model['title']}（CLI）", backend="cli",
                             output_default=True, context_default=not model.get("context"),
-                            input_modalities=["text"], tool_use="native", capabilities=["chat", "tools"]))
+                            input_modalities=(["text", "image"] if name == "cli:codex"
+                                              else ["text"]),
+                            tool_use="native", capabilities=["chat", "tools"]))
                 except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as exc:
                     item["error"] = str(exc)
             else:
@@ -304,6 +360,7 @@ def reply(name, messages, tools, poll, thinking=None, source="对话", on_summar
         executable = locate()
         if not executable:
             raise ValueError(f"未找到 {label}，请在 CLI 页重新检测")
+        messages, images = _split_cli_images(messages)
         for msg in messages:
             content = msg.get("content")
             if isinstance(content, list) and any(not isinstance(part, dict) or
@@ -312,7 +369,7 @@ def reply(name, messages, tools, poll, thinking=None, source="对话", on_summar
         try:
             effort = thinking if thinking in (info["thinking"].get("values") or []) else None
             return generate(executable, info["model"], messages, tools, poll, effort, log,
-                            on_summary=on_summary)
+                            on_summary=on_summary, images=images)
         except (BrokenPipeError, ConnectionResetError):
             raise
         except OSError as exc:

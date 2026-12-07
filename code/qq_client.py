@@ -139,16 +139,45 @@ class QQApi:
             raise QQError(f"获取 QQ gateway 失败：{data}")
         return url
 
-    def send_text(self, scope, target, msg_id, content, sequences=None):
-        """发送文本；长文本按 QQ 单条上限拆分。"""
+    def send_text(self, scope, target, msg_id, content, sequences=None, keyboard=None):
+        """发送文本；带 keyboard 时使用 QQ 的 Markdown 消息承载按钮。"""
         content = str(content or "").strip()
         if not content:
+            return
+        if keyboard is not None and scope in ("group", "c2c"):
+            self.send_markdown(scope, target, msg_id, content, keyboard, sequences)
             return
         chunks = [content[i:i + TEXT_LIMIT]
                   for i in range(0, len(content), TEXT_LIMIT)]
         for chunk in chunks:
             body = {"content": chunk, "msg_type": 0,
                     "msg_seq": next(sequences) if sequences is not None else random.randint(1, 65535)}
+            if scope == "group":
+                path = f"/v2/groups/{target}/messages"
+            elif scope == "channel":
+                path = f"/channels/{target}/messages"
+                body = {"content": chunk}
+            else:
+                path = f"/v2/users/{target}/messages"
+            if msg_id and scope != "channel":
+                body["msg_id"] = msg_id
+            self.request("POST", path, body)
+
+    def send_markdown(self, scope, target, msg_id, content, keyboard=None, sequences=None):
+        """发送 Markdown 消息并挂载指令按钮；按钮点击后填写 action.data。"""
+        content = str(content or "").strip()
+        if not content:
+            return
+        chunks = [content[i:i + TEXT_LIMIT]
+                  for i in range(0, len(content), TEXT_LIMIT)]
+        for index, chunk in enumerate(chunks):
+            body = {
+                "msg_type": 2,
+                "markdown": {"content": chunk},
+                "msg_seq": next(sequences) if sequences is not None else random.randint(1, 65535),
+            }
+            if keyboard is not None and index == len(chunks) - 1:
+                body["keyboard"] = keyboard
             if scope == "group":
                 path = f"/v2/groups/{target}/messages"
             elif scope == "channel":
@@ -364,14 +393,17 @@ class _WebSocket:
 class QQBotClient:
     """QQ gateway 连接、消息分发和重连。
 
-    agent_reply(kind, target_id, sender, text, display_name, send_file) 由 WebUI 注入，用于调用
-    本机 Agent 并返回回答文本。运行日志通过 log(level, text, data) 输出。
+    agent_reply(kind, target_id, sender, text, display_name, send_file, attachments=...,
+                mentioned=..., raw=..., send_text=...) 由 WebUI 注入，用于调用本机 Agent
+    并返回回答文本；send_text(text, keyboard=None) 可直接发送过程消息/带按钮的指令列表。
+    agent_stop(kind, target_id, sender) 用于处理 /stop。运行日志通过 log(level, text, data) 输出。
     """
 
     def __init__(self, app_id, app_secret, agent_reply, log,
-                 require_mention=True, observe_name=None):
+                 require_mention=True, observe_name=None, agent_stop=None):
         self.api = QQApi(app_id, app_secret)
         self.agent_reply = agent_reply
+        self.agent_stop = agent_stop
         self.log = log or (lambda *args: None)
         self.require_mention = bool(require_mention)
         self.observe_name = observe_name
@@ -587,6 +619,12 @@ class QQBotClient:
 
     def _handle_message(self, event, data):
         content = str(data.get("content") or "").strip()
+        raw_attachments = data.get("attachments")
+        if not isinstance(raw_attachments, list):
+            message = data.get("message")
+            raw_attachments = message.get("attachments") if isinstance(message, dict) else None
+        attachments = [dict(item) for item in (raw_attachments or [])
+                       if isinstance(item, dict) and str(item.get("url") or "").strip()]
         msg_id = str(data.get("id") or "")
         if msg_id:
             with self._seen_lock:
@@ -596,8 +634,8 @@ class QQBotClient:
                 if len(self._seen) > 1000:
                     self._seen = set(list(self._seen)[-500:])
         author = data.get("author") if isinstance(data.get("author"), dict) else {}
-        if author.get("bot"):
-            return
+        # QQ 事件里的消息类型交给上层判断；这里不再按作者 bot 标记丢弃消息，
+        # 否则群主/其他机器人账号发的普通消息会在进软件前就被过滤掉。
         if event == "C2C_MESSAGE_CREATE":
             kind, target = "c2c", str(author.get("user_openid") or "")
             sender = str(author.get("user_openid") or "")
@@ -610,10 +648,23 @@ class QQBotClient:
         else:
             kind, target = "channel", str(data.get("channel_id") or "")
             sender = str(author.get("id") or "")
-        reply_allowed = is_self_mentioned(
-            event, data, self.api.app_id, self.require_mention)
+        mentioned = is_self_mentioned(
+            event, data, self.api.app_id, True)
+        reply_allowed = mentioned
         content = re_strip_mention(content)
         if not target or self._stop.is_set():
+            return
+        command = content.strip().split(maxsplit=1)[0].lower() if content.strip() else ""
+        if command in ("/stop", "/停止"):
+            try:
+                result = self.agent_stop(kind, target, sender) if self.agent_stop else ""
+            except Exception as exc:
+                result = f"停止本轮回答失败：{exc}"
+            if result:
+                try:
+                    self.api.send_text(kind, target, msg_id, result)
+                except Exception as exc:
+                    self._log("warn", f"发送 /stop 结果失败：{exc}")
             return
         if kind == "c2c":
             display_name = author.get("nickname") or author.get("username") or author.get("user_name")
@@ -625,19 +676,25 @@ class QQBotClient:
         if self.observe_name:
             try:
                 with self._profile_lock:
-                    known = self.observe_name(kind, target, display_name, bool(content and reply_allowed))
+                    known = self.observe_name(kind, target, display_name,
+                                              bool((content or attachments) and
+                                                   (kind == "group" or reply_allowed)))
                     if display_name:
                         self._pending_profiles.pop((kind, target), None)
                 if known and not display_name:
                     self.refresh_profile(kind, target)
             except (OSError, ValueError) as exc:
                 self._log("warn", f"更新 QQ 名称失败：{exc}")
-        if not content or not reply_allowed:
+        if (not content and not attachments and
+                not (data.get("msg_elements") or data.get("message_type") == 103) or
+                (kind != "group" and not reply_allowed)):
             return
         try:
             self._queue.put_nowait({
                 "kind": kind, "target": target, "sender": sender,
                 "msg_id": msg_id, "content": content,
+                "attachments": attachments,
+                "mentioned": bool(mentioned),
                 "display_name": None if self.observe_name else display_name,
                 "raw": data,
             })
@@ -658,11 +715,24 @@ class QQBotClient:
             sequences = count(1)
             send_file = (partial(self.api.send_file, kind, target, msg_id, sequences)
                          if kind in ("c2c", "group") and msg_id else None)
+
+            def send_reply_text(text, keyboard=None):
+                if keyboard is not None:
+                    try:
+                        self.api.send_markdown(kind, target, msg_id, text,
+                                               keyboard, sequences)
+                        return
+                    except Exception as exc:
+                        self._log("warn", f"发送带按钮消息失败，改为纯文本：{exc}")
+                self.api.send_text(kind, target, msg_id, text, sequences)
             try:
                 answer = self.agent_reply(
-                    kind, target, item["sender"], item["content"], item.get("display_name"), send_file)
+                    kind, target, item["sender"], item["content"], item.get("display_name"),
+                    send_file, attachments=item.get("attachments"),
+                    mentioned=item.get("mentioned", True), raw=item.get("raw"),
+                    send_text=send_reply_text)
                 if answer:
-                    self.api.send_text(kind, target, msg_id, answer, sequences)
+                    send_reply_text(answer)
                     self._log("info", "已回复 QQ 消息", {
                         "kind": item["kind"], "target": item["target"],
                         "content": answer,
@@ -670,8 +740,7 @@ class QQBotClient:
             except Exception as e:
                 self._log("error", f"处理 QQ 消息失败：{e}")
                 try:
-                    self.api.send_text(
-                        kind, target, msg_id, "抱歉，Agent 处理失败，请稍后再试。", sequences)
+                    send_reply_text(f"本轮处理失败：{str(e)[:1000]}")
                 except Exception:
                     pass
 
@@ -689,11 +758,15 @@ def is_self_mentioned(event, data, app_id, require_mention):
     data = data if isinstance(data, dict) else {}
     mentions = data.get("mentions")
     if isinstance(mentions, list):
-        if any(isinstance(item, dict) and item.get("is_you") is True
+        if any(isinstance(item, dict) and (
+                item.get("is_you") is True or
+                str(item.get("scope") or "").lower() == "all")
                for item in mentions):
             return True
     app_id = str(app_id or "")
     content = str(data.get("content") or "")
+    if re.search(r"<@all>", content, re.I):
+        return True
     if app_id:
         return re.search(rf"<@!?{re.escape(app_id)}>", content) is not None
     return False
