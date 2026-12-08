@@ -320,6 +320,15 @@ Use the **Chat** tab:
   based on detected metadata; local models do not show a thinking level. The first thinking
   option, `Default`, sends no thinking parameter and lets the provider use its own default; only
   `Off` explicitly disables thinking.
+- A **Web tools** toggle sits to the right of the model button and is available for API / Ollama
+  models that support tools. When enabled, the WebUI gives the model the
+  `dlqq_deepseek_web_search` (search) and `dlqq_deepseek_web_fetch` (page fetch) tool definitions
+  from `dlqq-mcp`; the model initiates the calls, results return as `tool` messages and the turn
+  continues. Tool failures are returned as failed results and do not abort the turn. The system
+  prompt and time are injected only on the first request or when they change; tool
+  definitions/changes are injected only when the toggle or tool schema changes, and can be
+  expanded from the turn header. Chat sessions always pass `.runtime\default_workspace` as the MCP
+  workspace.
 
 ### Two modes
 
@@ -1124,7 +1133,7 @@ The **QQ** tab connects the local Agent to an official QQ bot:
 3. QQ private messages and group messages enter the local Agent, which uses the same built-in
    tools and enabled MCP tools as the Agent tab, and the final answer is sent back through the QQ
    API. Group messages are all received by default; use `/reply at` if a mention should trigger the model;
-4. The first group or private message creates a fixed workspace at `<root>/<group ID or user ID>`. The tree shows the group name or private contact nickname when available. Use the pencil to set a display name while keeping the ID directory. Group members share the group’s current session. Each private chat has its own sessions. Select a session for a read-only Agent view with message bubbles, Markdown answers and recorded tool steps, or click **设为当前会话** to use it for the next reply.
+4. The first group or private message creates a fixed workspace at `<root>/<group ID or user ID>`. The tree shows the group name or private contact nickname when available. Use the pencil to set a display name while keeping the ID directory. Group members share the group’s current session. Each private chat has its own sessions. Select a session for a read-only Agent view with message bubbles, Markdown answers and recorded tool steps, or click **设为当前会话** to use it for the next reply. The **Workspaces and sessions** sidebar on the QQ tab can be collapsed/expanded and resized by dragging, just like the Agent tab, and the collapsed state is remembered.
 
 The tree displays `<path>（QQ group name or private nickname）`. Starting the bot or opening the QQ tab while it runs queues profile lookups for saved group and user IDs. Incoming messages update names immediately or queue a lookup when the event omits the name. Changes are pushed to the page. A local alias changes only the heading. Failed lookups retain the last name and appear in the QQ log. Group profiles require platform allowlisting and user profiles require a friend relationship.
 

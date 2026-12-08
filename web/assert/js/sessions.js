@@ -59,6 +59,7 @@ async function openSession(kind, id) {
         state.usage = null;
       }
       state.thinking = data.thinking || 'default';
+      state.webSearch = !!data.web_search;
       state.root = el('div', 'chat-view');
       CURRENT_CHAT_SESSION = state.id;
       try { localStorage.setItem('dlqq-chat-session', state.id); } catch (e) {}
@@ -677,6 +678,9 @@ async function saveCurrentSession(kind) {
       ? !!((AGENT_STATES.get(CURRENT_AGENT_SESSION) || {}).mcpEnabled !== false) : false,
     thinking: kind === 'agent' ? ($('#agentThinking') || {}).value || 'default'
                                : ($('#chatThinking') || {}).value || 'default',
+    web_search: kind === 'chat'
+      ? !!((CHAT_STATES.get(CURRENT_CHAT_SESSION) || {}).webSearch)
+      : false,
   };
   try {
     const r = await api('sessions', {
@@ -723,6 +727,7 @@ function newChatSession() {
   state.files = [];
   state.config = $('#chatConfig').value;
   state.thinking = ($('#chatThinking') && $('#chatThinking').value) || 'default';
+  state.webSearch = false;
   state.root = el('div', 'chat-view');
   state.root.innerHTML = '<div class="empty">选择对话模型后开始对话</div>';
   CURRENT_CHAT_SESSION = state.id;

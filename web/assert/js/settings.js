@@ -24,6 +24,7 @@ function updateChatBackend() {
     }
   }
   updateModelButton('chat');
+  syncChatWebSearchButton(state);
   renderComposerPrimary('chat');
   updateChatContextMeter();
 }

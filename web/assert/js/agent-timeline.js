@@ -42,6 +42,9 @@ function agentInjectCard(item) {
       : item.kind === 'tools' ? ' agent-tool-change-step' : '';
   const details = el('details', 'agent-step agent-inject-step' +
     (compaction ? ' agent-compaction-step' : '') + kindClass);
+  if (item.status === 'ok' || item.ok === true) details.classList.add('ok');
+  if (item.status === 'error' || item.ok === false ||
+      item.is_error === true) details.classList.add('err');
   // DSH 的 compaction marker 默认折叠；摘要正文展开后按 Markdown 显示。
   details.open = false;
   if (item.id) details.dataset.compactionId = String(item.id);
@@ -72,6 +75,8 @@ function agentInjectCard(item) {
   } else if (item.kind === 'tools') {
     mark = '🧰';
     label = '上下文注入 · 工具变更';
+  } else if (item.kind === 'web_search') {
+    mark = item.status === 'error' ? '⚠️' : '🌐';
   } else if (item.kind === 'model_switch') {
     mark = '🔁';
     label = '上下文注入 · 模型切换';

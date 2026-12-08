@@ -504,6 +504,8 @@ function agentUpdateThinkPreview(think) {
 }
 
 const TOOL_LABELS = {
+  dlqq_deepseek_web_search: '联网搜索',
+  dlqq_deepseek_web_fetch: '网页抓取',
   ragflow_llm_search: 'RAGFlow 大模型检索',
   ragflow_search: '检索 RAGFlow', ragflow_list_datasets: 'RAGFlow 知识库',
   dlqq_read_file: '读取文件', dlqq_read_bin_file: '读取二进制',

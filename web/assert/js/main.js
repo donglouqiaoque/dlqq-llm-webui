@@ -101,6 +101,7 @@ function chatEnsureState(id) {
       root: null, abort: null, running: false, loaded: false,
       config: '', model: '', contextModel: '', usageModel: '',
       sessionUsageModel: '', thinking: 'default', title: '',
+      webSearch: false,
       historyStart: 0, historyTotal: 0, historyHasMore: false,
       historyOutline: [], historyLoading: false, needsRender: false,
       images: [], files: [], starting: false,
@@ -148,6 +149,30 @@ function chatRefreshControls(state) {
   $('#chatState').textContent = state.running ? '生成中…' : '';
   renderComposerPrimary('chat');
   updateModelButton('chat');
+  syncChatWebSearchButton(state);
+}
+
+function chatWebSearchSupported() {
+  const c = selectedChatConfig($('#chatConfig').value);
+  return !!(c && ['ollama', 'openai'].includes(c.backend) &&
+    c.tool_use !== 'none');
+}
+
+function syncChatWebSearchButton(state) {
+  const btn = $('#btnChatWebSearch');
+  if (!btn) return;
+  const current = state || CHAT_STATES.get(CURRENT_CHAT_SESSION);
+  const supported = chatWebSearchSupported();
+  if (!supported && current) current.webSearch = false;
+  const on = supported && !!(current && current.webSearch);
+  btn.classList.toggle('off', !on);
+  btn.textContent = on ? '联网工具 · 开' : '联网工具';
+  btn.disabled = !supported || !!(current && (current.running || current.starting));
+  btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  btn.title = supported
+    ? (on ? '联网搜索和网页抓取已开启；再次点击关闭'
+          : '开启联网搜索和网页抓取（dlqq MCP）')
+    : '联网工具只支持可调用工具的 API 或 Ollama 模型';
 }
 
 async function saveChatState(state) {
@@ -160,6 +185,7 @@ async function saveChatState(state) {
         history: state.history, history_start: state.historyStart,
         config: state.config || '',
         thinking: state.thinking || 'default',
+        web_search: !!state.webSearch,
       }),
     });
     if (r.sessions) mergeSessionList(r.sessions);
@@ -305,7 +331,10 @@ function renderHistoryPreservingLive(kind, state) {
   const live = historyLiveNodes(root);
   if (kind === 'chat') renderChatHistory(state);
   else renderAgentHistory(state);
-  if (live.length) {
+  // 轮次已经完成并写入 history 时，live 节点就是 history 里同一轮，
+  // 再追加会渲染出第二份回答；只有仍在运行的轮次才保留 live DOM。
+  const keepLive = !!state.running || !!state.turnOut;
+  if (live.length && keepLive) {
     const empty = root.querySelector('.empty');
     if (empty) empty.remove();
     live.forEach(node => root.appendChild(node));
@@ -581,6 +610,11 @@ async function send() {
   state.starting = true;
   renderComposerPrimary('chat');
   const remoteChat = ['ollama', 'openai', 'cli'].includes(selected.backend);
+  if (state.webSearch && !remoteChat) {
+    state.webSearch = false;
+    syncChatWebSearchButton(state);
+    return toast('联网工具只支持可调用工具的 API 或 Ollama 模型');
+  }
   if (!remoteChat && !(await ensurePy('chat'))) {
     state.starting = false;
     renderComposerPrimary('chat');
@@ -632,6 +666,7 @@ async function send() {
   let acc = '';
   let sawDone = false;
   let sawError = false;
+  const cards = [];
   try {
     // 本地字符级模型只接收当前一句；附件路径已经拼进 userContent，必须一起给它。
     const localText = typeof userContent === 'string' ? userContent : text;
@@ -641,7 +676,8 @@ async function send() {
     const payload = remoteChat
       ? { config: cfgName, messages: modelHistory,
           history_start: state.historyStart,
-          session_id: sid, thinking: state.thinking }
+          session_id: sid, thinking: state.thinking,
+          web_search: !!state.webSearch }
       : { config: cfgName, text: localText };
     const resp = await fetch(`/api/chat?t=${TOKEN}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -672,6 +708,10 @@ async function send() {
         const active = isActive();
         const stick = active ? chatAtBottom() : false;
         if (ev[1] === 'meta') { CHAT_INFO = data.info; }
+        else if (ev[1] === 'inject') {
+          agentRenderInjections(out, data.items || []);
+          chatScrollIf(stick);
+        }
         else if (ev[1] === 'context') {
           state.contextData = data;
           state.contextModel = state.model;
@@ -684,6 +724,36 @@ async function send() {
           const think = agentEnsureThink(out);
           agentThinkText(think).textContent += data.text || '';
           agentUpdateThinkPreview(think);
+          chatScrollIf(stick);
+        } else if (ev[1] === 'tool') {
+          flushAgentAnswers(out);
+          let card = agentFindToolCard(cards, data);
+          if (!card) {
+            card = agentToolCard(data.name, data.arguments || {}, out,
+                                 '执行中…', data.index);
+            cards.push(card);
+          } else {
+            card.name = data.name || card.name;
+            card.args = data.arguments || {};
+            card.details._args = card.args;
+            card.pre.textContent = JSON.stringify(card.args, null, 2);
+          }
+          agentToolStatus(card, '执行中…');
+          chatScrollIf(stick);
+        } else if (ev[1] === 'tool_result') {
+          const card = agentFindToolCard(cards, data);
+          if (card) {
+            card.done = true;
+            card.details.dataset.isError = data.is_error ? '1' : '0';
+            renderAgentToolResult(card, data.name || card.name,
+                                  data.text, data.is_error);
+            if (data.is_error) {
+              card.details.classList.add('err');
+              agentToolStatus(card, '失败');
+            } else {
+              agentToolStatus(card, '完成');
+            }
+          }
           chatScrollIf(stick);
         } else if (ev[1] === 'token') {
           acc += data.text;
@@ -808,6 +878,17 @@ async function send() {
 $('#btnSend').onclick = () => composerPrimaryAction('chat');
 $('#btnChatPlus').onclick = () => openPlusMenu('chat');
 $('#btnChatModel').onclick = () => openModelMenu('chat');
+$('#btnChatWebSearch').onclick = () => {
+  const state = CURRENT_CHAT_SESSION
+    ? CHAT_STATES.get(CURRENT_CHAT_SESSION) : null;
+  if (!state) return;
+  if (!chatWebSearchSupported()) {
+    return toast('联网工具只支持可调用工具的 API 或 Ollama 模型');
+  }
+  state.webSearch = !state.webSearch;
+  syncChatWebSearchButton(state);
+  if (state.history.length) saveChatState(state);
+};
 $('#btnChatSideNew').onclick = newChatSession;
 $('#btnChatRailNew').onclick = () => { setSideCollapsed('chat', false); newChatSession(); };
 $('#btnAgentRailNew').onclick = () => { setSideCollapsed('agent', false); agentNewChat(); };
@@ -1170,6 +1251,7 @@ try {
 } catch (e) {}
 initSidebar('chat');
 initSidebar('agent');
+initSidebar('qq');
 
 let SIDE_WAS_NARROW = window.innerWidth <= 1280;
 window.addEventListener('resize', () => {
@@ -1177,6 +1259,7 @@ window.addEventListener('resize', () => {
   if (narrow && !SIDE_WAS_NARROW) {
     setSideCollapsed('chat', true);
     setSideCollapsed('agent', true);
+    setSideCollapsed('qq', true);
   }
   SIDE_WAS_NARROW = narrow;
 });

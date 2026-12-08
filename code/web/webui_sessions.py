@@ -978,6 +978,13 @@ def save_session(body):
             name = str(name or "").strip()
             if name and name not in local_tools:
                 local_tools.append(name)
+    web_search = body.get("web_search")
+    if web_search is None:
+        web_search = (old or {}).get("web_search", False)
+    elif isinstance(web_search, str):
+        web_search = web_search.strip().lower() not in ("", "0", "false", "off", "no")
+    else:
+        web_search = bool(web_search)
     data = {
         "id": sid,
         "workspace_id": wid,
@@ -992,6 +999,7 @@ def save_session(body):
         "server": server_value,
         "tools": flat_tools,
         "local_tools": local_tools,
+        "web_search": web_search,
         "mcp_servers": mcp_servers,
         "mcp_tools": mcp_tools,
         "mcp_available_tools": mcp_available_tools,

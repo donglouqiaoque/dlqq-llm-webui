@@ -92,6 +92,8 @@
             <select id="chatConfig" hidden></select>
             <select id="chatThinking" hidden></select>
             <button id="btnChatModel" class="btn-model" type="button" title="模型与思考等级">选择模型 ▾</button>
+            <button id="btnChatWebSearch" class="btn-mcp off" type="button"
+                    aria-pressed="false" title="联网搜索与网页抓取（dlqq MCP）">联网工具</button>
             <span class="muted statehint" id="chatState"></span>
             <div class="spacer"></div>
             <button id="btnSend" class="primary sendbtn" type="button" title="发送" disabled>↑</button>
@@ -164,9 +166,16 @@
     </div>
     <div class="chatlayout" id="qqLayout">
       <aside class="chatside agent-side">
-        <div class="panehead">工作区与会话</div>
+        <div class="panehead">
+          <span>工作区与会话</span>
+          <button id="btnQqSideCollapse" class="sidecollapse" type="button" title="收起侧边栏">‹</button>
+        </div>
         <div class="workspace-list agent-tree" id="qqTree"></div>
+        <div class="sideresizer" id="qqSideResizer" title="拖动调整宽度"></div>
       </aside>
+      <div class="side-rail" id="qqSideRail">
+        <button id="btnQqSideExpand" type="button" title="展开侧边栏">›</button>
+      </div>
       <div class="chatmain">
         <div class="row" id="qqSessionBar">
           <span id="qqSessionTitle">选择会话</span>

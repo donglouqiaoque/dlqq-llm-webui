@@ -662,6 +662,14 @@
                           border-radius:8px; background:#0b0f15; cursor:zoom-in; }
   /* 上下文注入：只有本轮真正追加 AGENTS/runtime/time 时才出现，和思考/工具一样默认折叠 */
   .agent-inject-step > summary { color:#9fb8d8; }
+  .agent-inject-step.ok > summary,
+  .agent-inject-step.ok .agent-inject-tag { color:#7fcf9b; }
+  .agent-inject-step.ok .agent-inject-tag { border-color:#3f6a50; }
+  .agent-inject-step.ok .agent-inject-body { border-color:#2d4a3b; }
+  .agent-inject-step.err > summary,
+  .agent-inject-step.err .agent-inject-tag { color:#e38b93; }
+  .agent-inject-step.err .agent-inject-tag { border-color:#6a3a40; }
+  .agent-inject-step.err .agent-inject-body { border-color:#5b3036; }
   .agent-inject-tag { flex:0 0 auto; margin-left:2px; padding:0 6px; border-radius:999px;
                       border:1px solid #33465e; color:#8fa3bf; font-size:10px; line-height:1.5; }
   .agent-inject-size { flex:0 0 auto; margin-left:auto; color:#66748a; font-size:10px; }
