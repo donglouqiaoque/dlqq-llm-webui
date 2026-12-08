@@ -697,7 +697,21 @@ async function send() {
           sawDone = true;
           acc = data.text || acc;
           if (data.reasoning) {
-            const think = agentEnsureThink(out);
+            // 思考内容通常已经通过 reasoning 事件流式渲染。done 再带完整
+            // reasoning 时不能直接追加新思考卡片：此时最后节点是回答，追加
+            // 会让后面的 agentEnsureAnswer() 再建一个回答，出现重复回答。
+            let think = out.flow.lastElementChild;
+            if (think && think.classList.contains('agent-think')) {
+              think = think._think || null;
+            } else {
+              const existing = [...out.flow.querySelectorAll('.agent-think')].pop();
+              think = existing ? (existing._think || null) : null;
+            }
+            if (!think) {
+              think = agentEnsureThink(out);
+              const firstAnswer = out.flow.querySelector('.agent-answer');
+              if (firstAnswer) out.flow.insertBefore(think.box, firstAnswer);
+            }
             const text = agentThinkText(think);
             if (!text.textContent) text.textContent = data.reasoning;
             agentUpdateThinkPreview(think);
