@@ -315,7 +315,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | QQ 指令 | `/help` | 列出所有 QQ 指令；回复附带可点击填入输入框的指令按钮 |
 | GET | `/api/qq/workspaces`、`/api/qq/history` | 读取 QQ 工作区树；按工作区与会话 ID 校验归属后读取历史 |
 | SSE | `qq-turn` | 按工作区、会话、轮次 ID 和序号推送思考、回答增量及工具状态。页面重连或序号跳跃时通过 `/api/qq/history` 补齐运行中的轮次 |
-| POST | `/api/qq/root`、`/api/qq/session` | 移动根目录；在选定聊天新建或切换会话 |
+| POST | `/api/qq/root`、`/api/qq/session` | 移动根目录（`mode=none/overwrite/skip`；`force` 允许使用没有 `.dlqq-qqbot` 标记的目标目录并写入标记）；在选定聊天新建或切换会话 |
 | POST | `/api/qq/workspace/name` | 保存工作区显示名；留空恢复 QQ 事件提供的群名或私聊昵称。子目录始终以目标 ID 命名 |
 | SSE | `qq-workspace-name` | 网关收包或后台资料查询发现名称变化时更新树，不重载会话历史。启动和打开 QQ 页时按已登记的目标 ID 刷新，群/私聊查询按各自限频合并排队 |
 | POST | `/api/qq/session/rename`、`/api/qq/session/delete` | 按工作区与会话 ID 修改树中标题或删除非当前、空闲的会话。删除校验工作区与会话名称，保留其余会话编号；登记待清理项后清理历史 |
@@ -474,7 +474,7 @@ API Key 环境变量时，前端工具列表会显示这些工具，默认全选
 （HELLO/Identify/心跳/重连）和 C2C/群聊消息回复；`web/qq_service.py` 管理
 `.cache/qq_bot.json`（只保存 AppID/Secret 环境变量名）、收集本机内置工具和 MCP 工具，
 并通过本机 `/api/agent/chat` 执行完整 Agent 循环后把最终回答发回 QQ。QQ 页可配置新的
-「新会话默认模型」及思考等级、根工作区、回复/显示策略，启停服务并按工作区查看会话。默认根目录为 `.runtime/qqbot`，每个目标 ID 对应固定的一级子目录。工作区与当前会话持久化在 `.cache/qq_workspaces.json`，Agent 会话历史沿用已有存储。旧目标的首个会话保留原 ID；`/session` 命令先于模型处理。日志通过 SSE `qq-log` 实时推送并支持
+「新会话默认模型」及思考等级、根工作区、回复/显示策略，启停服务并按工作区查看会话。默认根目录为 `.runtime/qqbot`，每个目标 ID 对应固定的一级子目录。移动根工作区时可选 `none`（只切换路径）、`overwrite`（同名文件用旧目录覆盖，成功后清理旧目录）或 `skip`（保留目标同名文件，旧目录保留）；`force=true` 允许目标不是已有 QQ 根工作区，并在目标写入 `.dlqq-qqbot` 标记。工作区与当前会话持久化在 `.cache/qq_workspaces.json`，Agent 会话历史沿用已有存储。旧目标的首个会话保留原 ID；`/session` 命令先于模型处理。日志通过 SSE `qq-log` 实时推送并支持
 `/api/qq/logs` 回填。QQ 根路径只读，浏览按钮向 `/api/workspaces/pick` 传 `scope=qq`，选择新目录并确认后才迁移。QQ 会话复用 Agent 的消息和步骤回放组件，显式传入 QQ 容器。新回答按同一格式保存思考、工具和答案步骤。QQ 服务依赖 WebUI 内部端口和一次性 token，只在 WebUI 进程内运行。
 协议客户端参考官方 `@tencent-connect/qqbot-nodejs` 的公开源码，但运行时未使用、也未分发
 官方 Node.js SDK；其 MIT 许可证见 `licenses\QQBOT-NODEJS-MIT.txt` 和 `THIRD-PARTY-NOTICES.txt`。

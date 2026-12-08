@@ -49,6 +49,36 @@ def _trim_qq_history(messages, count=QQ_HISTORY_DEFAULT_COUNT,
 
 
 
+def _merge_qq_tree(src, dest, mode):
+    """把旧根目录合并到新根目录；skip 保留目标同名文件。"""
+    for entry in src.iterdir():
+        target = dest / entry.name
+        if entry.is_symlink():
+            if target.exists() or target.is_symlink():
+                if mode == "skip":
+                    continue
+                if target.is_dir() and not target.is_symlink():
+                    raise ValueError(f"目录与链接冲突：{entry.name}")
+                target.unlink()
+            target.symlink_to(os.readlink(entry),
+                               target_is_directory=entry.is_dir())
+        elif entry.is_dir():
+            if target.exists() and not target.is_dir():
+                if mode == "skip":
+                    continue
+                raise ValueError(f"目录与文件冲突：{entry.name}")
+            target.mkdir(exist_ok=True)
+            _merge_qq_tree(entry, target, mode)
+        elif entry.is_file():
+            if target.exists() and target.is_dir():
+                if mode == "skip":
+                    continue
+                raise ValueError(f"文件与目录冲突：{entry.name}")
+            if target.exists() and mode == "skip":
+                continue
+            shutil.copy2(entry, target)
+
+
 class QQWorkspaces:
     def __init__(self):
         self.lock = threading.RLock()
@@ -116,6 +146,18 @@ class QQWorkspaces:
         if not marker.is_file():
             if any(path.iterdir()):
                 raise ValueError("QQ 根工作区必须使用空目录或已有的 QQ 根目录")
+            marker.write_text("dlqq-qqbot\n", encoding="ascii")
+
+    @staticmethod
+    def _ensure_forced_root(path):
+        """强制迁移时把任意目录登记为 QQ 根工作区。"""
+        if path != path.resolve() or path == path.parent:
+            raise ValueError("QQ 根工作区路径无效")
+        path.mkdir(parents=True, exist_ok=True)
+        if not path.is_dir():
+            raise ValueError("目标路径不是目录")
+        marker = path / ".dlqq-qqbot"
+        if not marker.is_file():
             marker.write_text("dlqq-qqbot\n", encoding="ascii")
 
     def route(self, kind, target, command=None, display_name=None):
@@ -379,42 +421,78 @@ class QQWorkspaces:
             peer = self._load()["workspaces"].get(wid)
             return bool(peer and any(s["id"] == sid for s in peer["sessions"]))
 
-    def move_root(self, raw):
+    def move_root(self, raw, mode="overwrite", force=False):
         with self.lock:
             data = self._load()
             src = Path(data["root"])
             if not isinstance(raw, str) or not raw.strip():
                 raise ValueError("请输入 QQ 根工作区路径")
+            mode = str(mode or "overwrite").strip().lower()
+            force = bool(force)
+            if mode not in ("none", "overwrite", "skip"):
+                raise ValueError("未知的 QQ 工作区移动方式")
             dest = Path(ROOT, raw.strip()).resolve()
             if dest == src:
                 return
             if dest in src.parents or src in dest.parents or dest == dest.parent:
                 raise ValueError("新旧根目录不能互相包含")
-            if dest.exists() and (not dest.is_dir() or any(dest.iterdir())):
-                raise ValueError("目标目录已被占用，请选择空目录或新目录")
             if not src.exists() and data["workspaces"]:
                 raise ValueError("原根工作区缺失，无法迁移")
+
+            if mode == "none":
+                # 只切换登记路径，不复制、不删除任何文件。
+                if force:
+                    self._ensure_forced_root(dest)
+                else:
+                    self._ensure_root(dest)
+                self._save(dict(data, root=str(dest)))
+                return
+
             if src.exists():
                 self._ensure_root(src)
                 for peer in data["workspaces"].values():
                     self._child(src, peer["target"])
             dest.parent.mkdir(parents=True, exist_ok=True)
-            # 在目标卷暂存完整副本；登记成功前保留原目录，可跨盘迁移。
+            # 先把目标旧内容和源目录合并到临时目录，再整体替换目标。
+            # 这样合并/跳过模式都不会在失败时留下半迁移的新根目录。
             with tempfile.TemporaryDirectory(prefix=".qq-move-", dir=dest.parent) as tmp:
                 staged = Path(tmp, "root")
-                if src.exists():
-                    shutil.copytree(src, staged, symlinks=True)
+                if dest.exists():
+                    if not dest.is_dir():
+                        raise ValueError("目标路径不是目录")
+                    if force:
+                        shutil.copytree(dest, staged, symlinks=True)
+                        self._ensure_forced_root(staged)
+                    else:
+                        self._ensure_root(dest)
+                        shutil.copytree(dest, staged, symlinks=True)
                 else:
                     self._ensure_root(staged)
-                if dest.exists():
-                    dest.rmdir()
-                staged.rename(dest)
+                if src.exists():
+                    _merge_qq_tree(src, staged, mode)
+                had_dest = dest.exists()
+                backup = Path(tmp, "old-dest")
+                if had_dest:
+                    dest.rename(backup)
                 try:
-                    self._save(dict(data, root=str(dest)))
-                except OSError:
-                    dest.rename(staged)
+                    staged.rename(dest)
+                    try:
+                        self._save(dict(data, root=str(dest)))
+                    except OSError:
+                        try:
+                            shutil.rmtree(dest)
+                        except OSError:
+                            pass
+                        if had_dest:
+                            backup.rename(dest)
+                        raise
+                except Exception:
+                    if had_dest and not dest.exists():
+                        backup.rename(dest)
                     raise
-            if src.exists():
+            # 只有覆盖式合并已经把旧内容全部复制过去才清理旧根；
+            # 跳过冲突和不迁移文件都必须保留旧目录，避免丢失冲突文件。
+            if src.exists() and mode == "overwrite":
                 try:
                     shutil.rmtree(src)
                 except OSError as exc:

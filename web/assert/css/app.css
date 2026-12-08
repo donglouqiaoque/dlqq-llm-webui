@@ -837,6 +837,34 @@
   .modal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
   .modal-actions button { padding:6px 16px; }
   .modal-actions button.primary { border-color:var(--accent); }
+  .qq-move-card { width:min(640px,100%); }
+  .qq-move-card .modal-desc { margin-bottom:14px; }
+  .qq-move-paths { display:grid; gap:10px; padding:12px 13px; background:#0b1119;
+                   border:1px solid #2c425c; border-radius:10px; }
+  .qq-move-paths > div { display:grid; gap:4px; min-width:0; }
+  .qq-move-paths span { color:#8fa8c4; font-size:11px; }
+  .qq-move-paths b { color:#d9e7f8; font-size:12px; font-weight:500;
+                     line-height:1.55; overflow-wrap:anywhere; }
+  .qq-move-modes { display:grid; gap:8px; margin-top:12px; }
+  .qq-move-mode { display:flex; align-items:flex-start; gap:10px; padding:10px 12px;
+                  border:1px solid #334963; border-radius:9px; background:#0d1520;
+                  cursor:pointer; transition:border-color .15s, background .15s; }
+  .qq-move-mode:hover { border-color:#4d6c91; background:#111c2a; }
+  .qq-move-mode:has(input:checked) { border-color:var(--accent); background:rgba(78,138,255,.08); }
+  .qq-move-mode input { margin-top:2px; accent-color:var(--accent); flex:0 0 auto; }
+  .qq-move-mode span { display:grid; gap:3px; min-width:0; }
+  .qq-move-mode b { color:#dce9f8; font-size:12px; font-weight:600; }
+  .qq-move-mode small { color:#8fa8c4; font-size:11px; line-height:1.55; }
+  .qq-move-note { margin-top:10px; padding:9px 11px; border:1px solid #4b4030;
+                  border-radius:8px; background:rgba(120,85,20,.12);
+                  color:#d9c28c; font-size:11px; line-height:1.6; }
+  .qq-move-force { display:flex; align-items:flex-start; gap:10px; margin-top:10px;
+                   padding:10px 12px; border:1px solid #6e3c47; border-radius:9px;
+                   background:rgba(120,28,40,.14); cursor:pointer; }
+  .qq-move-force input { margin-top:2px; accent-color:#e36b75; flex:0 0 auto; }
+  .qq-move-force span { display:grid; gap:3px; min-width:0; }
+  .qq-move-force b { color:#ffb3b9; font-size:12px; font-weight:600; }
+  .qq-move-force small { color:#c9979c; font-size:11px; line-height:1.55; }
   .modal-card select { width:100%; box-sizing:border-box; background:#0a1018; color:var(--fg);
                 border:1px solid #526987; border-radius:8px; padding:9px 11px;
                 font:inherit; font-size:13px; outline:none; }

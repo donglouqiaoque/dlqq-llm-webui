@@ -629,6 +629,48 @@ async function qqSessionCommand(create, peer = qqSelectedPeer()) {
   await qqLoadHistory();
 }
 
+function qqConfirmMoveRoot(path) {
+  const mask = $('#qqMoveModal');
+  if (!mask || !mask.hidden) return Promise.resolve(null);
+  $('#qqMoveFrom').textContent = $('#qqRoot').value || '（当前根工作区）';
+  $('#qqMoveTo').textContent = path;
+  const ok = $('#qqMoveOk');
+  const cancel = $('#qqMoveCancel');
+  const modes = [...mask.querySelectorAll('input[name="qqMoveMode"]')];
+  const force = $('#qqMoveForce');
+  if (modes.length) modes[0].checked = true;
+  if (force) force.checked = false;
+  mask.hidden = false;
+  return new Promise(resolve => {
+    let done = false;
+    const finish = value => {
+      if (done) return;
+      done = true;
+      mask.hidden = true;
+      ok.onclick = null;
+      cancel.onclick = null;
+      mask.onclick = null;
+      mask.onkeydown = null;
+      resolve(value);
+    };
+    const selected = () => ({
+      mode: (mask.querySelector('input[name="qqMoveMode"]:checked') || {}).value || 'none',
+      force: !!(force && force.checked),
+    });
+    ok.onclick = () => finish(selected());
+    cancel.onclick = () => finish(null);
+    mask.onclick = e => { if (e.target === mask) finish(null); };
+    mask.onkeydown = e => {
+      if (e.key === 'Escape') { e.preventDefault(); finish(null); }
+      else if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault();
+        finish(document.activeElement === cancel ? null : selected());
+      }
+    };
+    setTimeout(() => ok.focus(), 0);
+  });
+}
+
 async function qqMoveRoot() {
   $('#btnQqMove').disabled = true;
   try {
@@ -636,10 +678,11 @@ async function qqMoveRoot() {
       body: JSON.stringify({scope:'qq'}) });
     if (!pick.ok) throw new Error(pick.error || '目录选择失败');
     const path = pick.path;
-    if (!path || path === $('#qqRoot').value ||
-        !window.confirm('将 QQ 根工作区及其全部内容移动到 ' + path + '？')) return;
+    if (!path || path === $('#qqRoot').value) return;
+    const choice = await qqConfirmMoveRoot(path);
+    if (!choice) return;
     const r = await api('qq/root', { method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({path}) });
+      body: JSON.stringify({path, mode: choice.mode, force: choice.force}) });
     if (!r.ok) throw new Error(r.error || '移动失败');
     $('#qqRoot').value = r.root;
     await qqRefreshTree();

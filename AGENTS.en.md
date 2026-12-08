@@ -358,7 +358,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | QQ command | `/help` | list all QQ commands; the reply carries click-to-fill command buttons |
 | GET | `/api/qq/workspaces`, `/api/qq/history` | read the workspace tree or verify workspace/session ownership and return history |
 | SSE | `qq-turn` | stream reasoning and answer deltas and tool status by workspace, session, turn ID and sequence number. On reconnect or sequence gaps, reload the active turn via `/api/qq/history` |
-| POST | `/api/qq/root`, `/api/qq/session` | relocate the root or create/switch a session in one chat |
+| POST | `/api/qq/root`, `/api/qq/session` | relocate the root (`mode=none/overwrite/skip`; `force` accepts a destination without a `.dlqq-qqbot` marker and writes the marker) or create/switch a session in one chat |
 | POST | `/api/qq/workspace/name` | save a display name; clear it to use the group name or private nickname supplied by QQ. Directories use target IDs |
 | SSE | `qq-workspace-name` | gateway events and profile lookups update the tree without reloading the transcript. Startup and tab entry enqueue saved target IDs with separate rate limits and duplicate suppression for groups and users |
 | POST | `/api/qq/session/rename`, `/api/qq/session/delete` | rename a tree entry or delete an idle, non-current session by workspace and session ID. Deletion verifies both names, preserves other session numbers, and records pending cleanup before removing history |
@@ -541,7 +541,7 @@ tools.
 (HELLO/Identify/heartbeat/reconnect) and C2C/group message replies using only the standard library.
 `web/qq_service.py` manages `.cache/qq_bot.json` (AppID/Secret environment variable names only),
 collects built-in and MCP tools, calls the local `/api/agent/chat` for the full Agent loop, and
-sends the final answer back to QQ. The QQ tab configures the **new-session default model and reasoning level**, root, group @ setting, start/stop and per-workspace sessions. The root defaults to `.runtime/qqbot`. Each target ID has a fixed direct child directory. The workspace tree and current sessions persist in `.cache/qq_workspaces.json`; history uses the existing Agent session store. The first session retains the legacy ID. The bot handles `/session` before model routing. The tab configures group @
+sends the final answer back to QQ. The QQ tab configures the **new-session default model and reasoning level**, root, group @ setting, start/stop and per-workspace sessions. The root defaults to `.runtime/qqbot`. Each target ID has a fixed direct child directory. Moving the root supports `none` (switch only), `overwrite` (old files win on conflicts, then the old root is removed), or `skip` (keep target files on conflicts and keep the old root). The workspace tree and current sessions persist in `.cache/qq_workspaces.json`; history uses the existing Agent session store. The first session retains the legacy ID. The bot handles `/session` before model routing. The tab configures group @
 behavior, starts/stops the service and shows chat/runtime logs; logs stream over the `qq-log` SSE
 event and can be backfilled from `/api/qq/logs`. The read-only root path uses the native picker with `scope=qq` and confirmation for relocation. QQ reuses the Agent message and step renderers with an explicit QQ container. New turns persist reasoning, tools and answers in the same playback format. QQ runs only inside the WebUI process and uses
 its internal port and one-time token. The protocol client was written with reference to Tencent's

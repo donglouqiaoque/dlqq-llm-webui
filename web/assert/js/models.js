@@ -397,7 +397,13 @@ function agentMsg(role, text, ts, historyIndex, container, avatar) {
   let flow = null;
   if (role === 'user') {
     bubble = el('div', 'bubble');
-    body = el('div', 'body', text || '');
+    body = el('div', 'body');
+    if (typeof renderMarkdown === 'function') {
+      renderMarkdown(body, text || '');
+    } else {
+      body.textContent = text || '';
+    }
+    body.dataset.raw = text || '';
     appendMessageImages(body, parts.images);
     bubble.appendChild(body);
     const umeta = el('div', 'meta');

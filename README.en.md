@@ -315,7 +315,8 @@ Use the **Chat** tab:
   config is rejected, so training is not slowed down and you never read a half-written file;
 - the conversation is truncated to the model's `block_size`;
 - assistant replies are rendered as Markdown, including `$...$` and `$$...$$` math via local KaTeX;
-  user messages stay plain text;
+  user messages and steering messages are also rendered as Markdown, including code blocks,
+  tables, lists and safe links;
 - API models (including Ollama) combine the model and thinking level into one composer button
   based on detected metadata; local models do not show a thinking level. The first thinking
   option, `Default`, sends no thinking parameter and lets the provider use its own default; only
@@ -1129,7 +1130,7 @@ The **QQ** tab connects the local Agent to an official QQ bot:
 1. create a bot on the QQ Open Platform and set its AppID/AppSecret environment variables before
    starting WebUI, for example `QQ_BOT_APP_ID` / `QQ_BOT_APP_SECRET`; the page stores only the
    variable names, never the secret;
-2. press **Start QQ** on the QQ tab. The read-only root path defaults to `.runtime/qqbot`. Click **浏览工作区目录** to open the directory picker. While the bot is idle, choose an empty destination and confirm to relocate the root and its files. Cancel to keep the current root;
+2. press **Start QQ** on the QQ tab. The read-only root path defaults to `.runtime/qqbot`. Click **浏览工作区目录** to open the directory picker. While the bot is idle, choose a destination and select **Do not migrate files / Overwrite conflicting files / Skip conflicting files** in the confirmation dialog. A successful overwrite migration removes the old root; the other two modes keep it. Select **Force migration** when the destination is not already a QQ root; the destination then receives the `.dlqq-qqbot` marker. Cancel to keep the current root;
 3. QQ private messages and group messages enter the local Agent, which uses the same built-in
    tools and enabled MCP tools as the Agent tab, and the final answer is sent back through the QQ
    API. Group messages are all received by default; use `/reply at` if a mention should trigger the model;

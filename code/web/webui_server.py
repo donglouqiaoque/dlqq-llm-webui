@@ -1153,7 +1153,9 @@ class Handler(BaseHTTPRequestHandler):
                             "status": qq_service.QQ.status()})
             elif path == "/api/qq/root":
                 try:
-                    qq_service.QQ.move_root(body.get("path"))
+                    qq_service.QQ.move_root(body.get("path"),
+                                            body.get("mode") or "overwrite",
+                                            body.get("force"))
                 except (OSError, ValueError) as e:
                     return self._err(400, str(e))
                 self._json({"ok": True, **QQ_SPACES.snapshot()})

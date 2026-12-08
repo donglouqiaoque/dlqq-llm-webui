@@ -182,7 +182,15 @@ function agentSteerStep(out, content, ts, pending, requestId) {
   wrap.appendChild(head);
   const body = el('div', 'agent-steer-body');
   const parts = contentParts(content);
-  if (parts.text) body.appendChild(el('span', '', parts.text));
+  if (parts.text) {
+    const text = el('div', '');
+    if (typeof renderMarkdown === 'function') {
+      renderMarkdown(text, parts.text);
+    } else {
+      text.textContent = parts.text;
+    }
+    body.appendChild(text);
+  }
   appendMessageImages(body, parts.images);
   wrap.appendChild(body);
   wrap.appendChild(el('div', 'agent-steer-time', stamp));

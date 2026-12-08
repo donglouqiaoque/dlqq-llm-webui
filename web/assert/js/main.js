@@ -62,7 +62,12 @@ function renderMsg(role, text, ts, historyIndex) {
     bubble.appendChild(boxEl);
     think = { box: boxEl, pre, preview };
   }
-  const body = el('div', 'body', text || '');
+  const body = el('div', 'body');
+  if (role === 'user' && typeof renderMarkdown === 'function') {
+    renderMarkdown(body, text || '');
+  } else {
+    body.textContent = text || '';
+  }
   body.dataset.raw = text || '';
   appendMessageImages(body, parts.images);
   const meta = el('div', 'meta');
@@ -926,7 +931,8 @@ function srvMsg(role, text, model, ms, reasoning) {
   }
   const body = el('div', 'body');
   if (role === 'user') {
-    body.textContent = text || '';
+    if (typeof renderMarkdown === 'function') renderMarkdown(body, text || '');
+    else body.textContent = text || '';
   } else {
     body.dataset.raw = text || '';
     if (typeof renderMarkdown === 'function') renderMarkdown(body, text || '');
