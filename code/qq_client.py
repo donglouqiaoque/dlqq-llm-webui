@@ -140,12 +140,9 @@ class QQApi:
         return url
 
     def send_text(self, scope, target, msg_id, content, sequences=None, keyboard=None):
-        """发送文本；带 keyboard 时使用 QQ 的 Markdown 消息承载按钮。"""
+        """发送纯文本；Markdown 发送失败时由上层回退到这里。"""
         content = str(content or "").strip()
         if not content:
-            return
-        if keyboard is not None and scope in ("group", "c2c"):
-            self.send_markdown(scope, target, msg_id, content, keyboard, sequences)
             return
         chunks = [content[i:i + TEXT_LIMIT]
                   for i in range(0, len(content), TEXT_LIMIT)]
@@ -164,7 +161,7 @@ class QQApi:
             self.request("POST", path, body)
 
     def send_markdown(self, scope, target, msg_id, content, keyboard=None, sequences=None):
-        """发送 Markdown 消息并挂载指令按钮；按钮点击后填写 action.data。"""
+        """发送 Markdown 消息；keyboard 只在最后一段挂载指令按钮。"""
         content = str(content or "").strip()
         if not content:
             return
@@ -395,7 +392,8 @@ class QQBotClient:
 
     agent_reply(kind, target_id, sender, text, display_name, send_file, attachments=...,
                 mentioned=..., raw=..., send_text=...) 由 WebUI 注入，用于调用本机 Agent
-    并返回回答文本；send_text(text, keyboard=None) 可直接发送过程消息/带按钮的指令列表。
+    并返回回答文本；send_text(text, keyboard=None) 可直接发送过程消息/带按钮的指令列表，
+    优先 Markdown，发送异常时回退纯文本。
     agent_stop(kind, target_id, sender) 用于处理 /stop。运行日志通过 log(level, text, data) 输出。
     """
 
@@ -662,7 +660,7 @@ class QQBotClient:
                 result = f"停止本轮回答失败：{exc}"
             if result:
                 try:
-                    self.api.send_text(kind, target, msg_id, result)
+                    self._send_text_preferred(kind, target, msg_id, result)
                 except Exception as exc:
                     self._log("warn", f"发送 /stop 结果失败：{exc}")
             return
@@ -701,6 +699,16 @@ class QQBotClient:
         except Exception:
             pass
 
+    def _send_text_preferred(self, kind, target, msg_id, text, sequences=None,
+                             keyboard=None):
+        """发送文本时优先使用 Markdown，接口异常时回退纯文本。"""
+        try:
+            self.api.send_markdown(kind, target, msg_id, text, keyboard, sequences)
+            return
+        except Exception as exc:
+            self._log("warn", f"发送 Markdown 消息失败，改为纯文本：{exc}")
+        self.api.send_text(kind, target, msg_id, text, sequences)
+
     def _work(self):
         while not self._stop.is_set():
             try:
@@ -717,14 +725,8 @@ class QQBotClient:
                          if kind in ("c2c", "group") and msg_id else None)
 
             def send_reply_text(text, keyboard=None):
-                if keyboard is not None:
-                    try:
-                        self.api.send_markdown(kind, target, msg_id, text,
-                                               keyboard, sequences)
-                        return
-                    except Exception as exc:
-                        self._log("warn", f"发送带按钮消息失败，改为纯文本：{exc}")
-                self.api.send_text(kind, target, msg_id, text, sequences)
+                self._send_text_preferred(kind, target, msg_id, text,
+                                          sequences, keyboard)
             try:
                 answer = self.agent_reply(
                     kind, target, item["sender"], item["content"], item.get("display_name"),

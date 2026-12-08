@@ -549,7 +549,7 @@ public `@tencent-connect/qqbot-nodejs` source; the official Node.js SDK is not u
 is not distributed. Its MIT license is in `licenses\QQBOT-NODEJS-MIT.txt` and
 `THIRD-PARTY-NOTICES.txt`.
 
-`QQTurn` atomically updates the same UI message on the first chunk of each text segment, about once per second during continuous output and at step boundaries. Completion, cancellation and errors trigger an immediate save. On disk, drafts are marked interrupted. The active Agent runtime supplies a live snapshot on read. CLI reasoning updates use public `item.completed` summaries. The QQ tab handles progress separately from model context and the final reply sent to QQ.
+`QQTurn` atomically updates the same UI message on the first chunk of each text segment, about once per second during continuous output and at step boundaries. Completion, cancellation and errors trigger an immediate save. On disk, drafts are marked interrupted. The active Agent runtime supplies a live snapshot on read. CLI reasoning updates use public `item.completed` summaries. The QQ tab handles progress separately from model context and the final reply sent to QQ. All text sent to QQ prefers Markdown; if sending raises an error, it falls back to plain text.
 
 QQ image messages are downloaded from the event's `attachments`, converted to `image_url` data-URL content blocks for `/api/agent/chat`, and saved with the user message in QQ session history; up to 4 images per message, 12 MiB each. The current session model must declare image input (enable it for API models, Ollama vision models are detected automatically); Codex CLI images are written to temporary files and passed through `codex exec --image`.
 
