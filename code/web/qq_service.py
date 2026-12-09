@@ -717,7 +717,8 @@ class QQService:
                 self.cleanup_deleted_sessions()
             self.log("workspace", "QQ 会话已更新", {"workspace_id": wid})
 
-    def move_root(self, path, mode="overwrite", force=False):
+    def move_root(self, path, mode="overwrite", force=False, keep_source=True,
+                  keep_failed=True):
         with self._lock:
             sessions = {s["id"] for w in QQ_SPACES.snapshot()["workspaces"]
                         for s in w["sessions"]}
@@ -725,7 +726,8 @@ class QQService:
                 busy = bool(sessions.intersection(AGENT_INBOX))
             if self._active or busy:
                 raise ValueError("请等待当前 QQ 回答结束，再移动根工作区")
-            QQ_SPACES.move_root(path, mode, force)
+            return QQ_SPACES.move_root(path, mode, force, keep_source,
+                                       keep_failed)
 
     def _session_config(self, wid, sid):
         cfg = QQ_SPACES.session_config(wid, sid)

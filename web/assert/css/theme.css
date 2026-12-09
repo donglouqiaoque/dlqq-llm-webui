@@ -129,6 +129,16 @@ html[data-theme="light"] .modal-card {
   background:#fbfcfe; border-color:#cbd5e1;
   box-shadow:0 24px 60px rgba(15,23,42,.18);
 }
+html[data-theme="light"] .qq-move-card {
+  scrollbar-color:#b6c4d6 #fbfcfe;
+}
+html[data-theme="light"] .qq-move-card::-webkit-scrollbar-track {
+  background:#eef2f7;
+}
+html[data-theme="light"] .qq-move-card::-webkit-scrollbar-thumb {
+  background:linear-gradient(180deg,#b6c4d6,#93a6bd);
+  border-color:#eef2f7;
+}
 html[data-theme="light"] .queue-edit-images { background:#f8fafc; }
 html[data-theme="light"] .embedcard {
   background:#f8fafc; border-color:#dbe3ee;
@@ -378,6 +388,7 @@ html[data-theme="light"] .qq-move-paths {
 }
 html[data-theme="light"] .qq-move-paths span { color:#647286; }
 html[data-theme="light"] .qq-move-paths b { color:#263246; }
+html[data-theme="light"] .qq-move-step-title { color:#647286; }
 html[data-theme="light"] .qq-move-mode {
   background:#fbfcfe; border-color:#cbd5e1;
 }

@@ -49,34 +49,70 @@ def _trim_qq_history(messages, count=QQ_HISTORY_DEFAULT_COUNT,
 
 
 
-def _merge_qq_tree(src, dest, mode):
-    """把旧根目录合并到新根目录；skip 保留目标同名文件。"""
-    for entry in src.iterdir():
+def _merge_qq_tree(src, dest, mode, failures=None):
+    """把旧根目录合并到新根目录；skip 保留目标同名文件。
+
+    返回未能移动的源路径列表。覆盖模式下的类型冲突或复制错误也不中断
+    整体迁移，而是记为失败，交由 keep_failed 决定是否留在旧目录。
+    """
+    if failures is None:
+        failures = []
+    for entry in list(src.iterdir()):
         target = dest / entry.name
-        if entry.is_symlink():
-            if target.exists() or target.is_symlink():
-                if mode == "skip":
+        try:
+            if entry.is_symlink():
+                if target.exists() or target.is_symlink():
+                    if mode == "skip":
+                        failures.append(entry)
+                        continue
+                    if target.is_dir() and not target.is_symlink():
+                        failures.append(entry)
+                        continue
+                    target.unlink()
+                target.symlink_to(os.readlink(entry),
+                                   target_is_directory=entry.is_dir())
+            elif entry.is_dir():
+                if target.exists() and not target.is_dir():
+                    failures.append(entry)
                     continue
-                if target.is_dir() and not target.is_symlink():
-                    raise ValueError(f"目录与链接冲突：{entry.name}")
-                target.unlink()
-            target.symlink_to(os.readlink(entry),
-                               target_is_directory=entry.is_dir())
-        elif entry.is_dir():
-            if target.exists() and not target.is_dir():
-                if mode == "skip":
+                target.mkdir(exist_ok=True)
+                _merge_qq_tree(entry, target, mode, failures)
+            elif entry.is_file():
+                if target.exists() and target.is_dir():
+                    failures.append(entry)
                     continue
-                raise ValueError(f"目录与文件冲突：{entry.name}")
-            target.mkdir(exist_ok=True)
-            _merge_qq_tree(entry, target, mode)
-        elif entry.is_file():
-            if target.exists() and target.is_dir():
-                if mode == "skip":
+                if target.exists() and mode == "skip":
+                    failures.append(entry)
                     continue
-                raise ValueError(f"文件与目录冲突：{entry.name}")
-            if target.exists() and mode == "skip":
-                continue
-            shutil.copy2(entry, target)
+                shutil.copy2(entry, target)
+        except OSError:
+            failures.append(entry)
+    return failures
+
+
+def _prune_source_best_effort(source, keep_paths):
+    """删除旧目录中已成功复制的部分，保留失败路径；不强制处理锁定文件。"""
+    keep = set(keep_paths)
+
+    def prune(path):
+        if path in keep:
+            return True
+        try:
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+                return False
+            if path.is_dir():
+                retained = False
+                for child in list(path.iterdir()):
+                    retained = prune(child) or retained
+                if not retained:
+                    path.rmdir()
+                return retained
+        except OSError:
+            return True
+        return False
+
+    prune(source)
 
 
 class QQWorkspaces:
@@ -421,7 +457,8 @@ class QQWorkspaces:
             peer = self._load()["workspaces"].get(wid)
             return bool(peer and any(s["id"] == sid for s in peer["sessions"]))
 
-    def move_root(self, raw, mode="overwrite", force=False):
+    def move_root(self, raw, mode="overwrite", force=False, keep_source=True,
+                  keep_failed=True):
         with self.lock:
             data = self._load()
             src = Path(data["root"])
@@ -429,11 +466,14 @@ class QQWorkspaces:
                 raise ValueError("请输入 QQ 根工作区路径")
             mode = str(mode or "overwrite").strip().lower()
             force = bool(force)
+            keep_source = bool(keep_source)
+            keep_failed = bool(keep_failed)
             if mode not in ("none", "overwrite", "skip"):
                 raise ValueError("未知的 QQ 工作区移动方式")
             dest = Path(ROOT, raw.strip()).resolve()
             if dest == src:
-                return
+                return {"failed_files": 0, "failed_kept": False,
+                        "source_left": src.exists()}
             if dest in src.parents or src in dest.parents or dest == dest.parent:
                 raise ValueError("新旧根目录不能互相包含")
             if not src.exists() and data["workspaces"]:
@@ -446,7 +486,8 @@ class QQWorkspaces:
                 else:
                     self._ensure_root(dest)
                 self._save(dict(data, root=str(dest)))
-                return
+                return {"failed_files": 0, "failed_kept": False,
+                        "source_left": src.exists()}
 
             if src.exists():
                 self._ensure_root(src)
@@ -469,7 +510,9 @@ class QQWorkspaces:
                 else:
                     self._ensure_root(staged)
                 if src.exists():
-                    _merge_qq_tree(src, staged, mode)
+                    failures = _merge_qq_tree(src, staged, mode)
+                else:
+                    failures = []
                 had_dest = dest.exists()
                 backup = Path(tmp, "old-dest")
                 if had_dest:
@@ -490,13 +533,16 @@ class QQWorkspaces:
                     if had_dest and not dest.exists():
                         backup.rename(dest)
                     raise
-            # 只有覆盖式合并已经把旧内容全部复制过去才清理旧根；
-            # 跳过冲突和不迁移文件都必须保留旧目录，避免丢失冲突文件。
-            if src.exists() and mode == "overwrite":
-                try:
-                    shutil.rmtree(src)
-                except OSError as exc:
-                    raise OSError(f"新根目录已启用，旧目录未完全清理：{src}") from exc
+            # 旧目录删除采用尽力而为：删除失败就保留，不强制、不报错。
+            # keep_failed 只决定未移动成功的文件是否留在旧目录。
+            if src.exists() and not keep_source:
+                _prune_source_best_effort(
+                    src, failures if keep_failed else [])
+            return {
+                "failed_files": len(failures),
+                "failed_kept": bool(failures and (keep_source or keep_failed)),
+                "source_left": src.exists(),
+            }
 
 
 QQ_SPACES = QQWorkspaces()

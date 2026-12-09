@@ -96,6 +96,7 @@ begin
   Result := True;
   KeepUserData := True;
 
+  // 最后一个参数是 ShieldButton；设为 0 表示不显示 UAC 盾牌。
   Answer := TaskDialogMsgBox(
     '是否保留程序在运行期间生成的用户数据？',
     '  .cache              训练缓存、会话和附件' + #13#10 +
@@ -105,7 +106,7 @@ begin
     '选择「保留」保留数据（下次安装可直接沿用）。' + #13#10 +
     '选择「删除」连同数据一起删除。' + #13#10 +
     '选择「取消」放弃卸载。',
-    mbConfirmation, MB_YESNOCANCEL, ['保留', '删除'], IDYES);
+    mbConfirmation, MB_YESNOCANCEL, ['保留', '删除'], 0);
 
   if Answer = IDCANCEL then
   begin

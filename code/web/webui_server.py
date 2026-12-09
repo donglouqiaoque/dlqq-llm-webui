@@ -1185,12 +1185,24 @@ class Handler(BaseHTTPRequestHandler):
                             "status": qq_service.QQ.status()})
             elif path == "/api/qq/root":
                 try:
-                    qq_service.QQ.move_root(body.get("path"),
-                                            body.get("mode") or "overwrite",
-                                            body.get("force"))
+                    keep_source = body.get("keep_source", True)
+                    if isinstance(keep_source, str):
+                        keep_source = keep_source.strip().lower() not in (
+                            "0", "false", "off", "no", "")
+                    keep_failed = body.get("keep_failed", True)
+                    if isinstance(keep_failed, str):
+                        keep_failed = keep_failed.strip().lower() not in (
+                            "0", "false", "off", "no", "")
+                    move_info = qq_service.QQ.move_root(
+                        body.get("path"),
+                        body.get("mode") or "overwrite",
+                        body.get("force"),
+                        bool(keep_source),
+                        bool(keep_failed))
                 except (OSError, ValueError) as e:
                     return self._err(400, str(e))
-                self._json({"ok": True, **QQ_SPACES.snapshot()})
+                self._json({"ok": True, "move": move_info,
+                            **QQ_SPACES.snapshot()})
             elif path == "/api/qq/workspace/name":
                 try:
                     QQ_SPACES.rename(body.get("workspace_id"), body.get("name"))

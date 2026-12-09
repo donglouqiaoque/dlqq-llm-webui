@@ -1067,22 +1067,62 @@ SOFTWARE.</pre>
       <div><span>当前根工作区</span><b id="qqMoveFrom"></b></div>
       <div><span>新的根工作区</span><b id="qqMoveTo"></b></div>
     </div>
-    <div class="qq-move-modes" role="radiogroup" aria-label="文件迁移方式">
-      <label class="qq-move-mode">
-        <input type="radio" name="qqMoveMode" value="none" checked>
-        <span><b>不迁移文件</b><small>只切换根目录，旧目录和文件保持不动。</small></span>
-      </label>
-      <label class="qq-move-mode">
-        <input type="radio" name="qqMoveMode" value="overwrite">
-        <span><b>覆盖冲突文件</b><small>复制旧目录文件；同名文件用旧目录覆盖新目录，成功后会清理旧目录。</small></span>
-      </label>
-      <label class="qq-move-mode">
-        <input type="radio" name="qqMoveMode" value="skip">
-        <span><b>跳过冲突文件</b><small>复制非冲突文件；同名文件保留新目录，旧目录不删除。</small></span>
-      </label>
+    <div class="qq-move-level">
+      <div class="qq-move-step-title">1. 是否迁移文件</div>
+      <div class="qq-move-modes" role="radiogroup" aria-label="是否迁移文件">
+        <label class="qq-move-mode">
+          <input type="radio" name="qqMoveMigrate" value="none" checked>
+          <span><b>不迁移文件</b><small>只切换根目录，旧目录和文件保持不动。</small></span>
+        </label>
+        <label class="qq-move-mode">
+          <input type="radio" name="qqMoveMigrate" value="migrate">
+          <span><b>迁移文件</b><small>把旧目录中的文件复制到新根目录。</small></span>
+        </label>
+      </div>
+    </div>
+    <div class="qq-move-level" id="qqMoveDetail" hidden>
+      <div class="qq-move-step-title">2. 冲突文件处理</div>
+      <div class="qq-move-modes" role="radiogroup" aria-label="冲突文件处理">
+        <label class="qq-move-mode">
+          <input type="radio" name="qqMoveMode" value="overwrite" checked>
+          <span><b>覆盖冲突文件</b><small>同名文件用旧目录覆盖新目录。</small></span>
+        </label>
+        <label class="qq-move-mode">
+          <input type="radio" name="qqMoveMode" value="skip">
+          <span><b>跳过冲突文件</b><small>同名文件保留新目录。</small></span>
+        </label>
+      </div>
+      <div class="qq-move-level">
+        <div class="qq-move-step-title">3. 旧工作区处理</div>
+        <div class="qq-move-modes" role="radiogroup" aria-label="旧工作区处理">
+          <label class="qq-move-mode">
+            <input type="radio" name="qqMoveKeep" value="keep" checked>
+            <span><b>保留旧工作区</b><small>复制完成后保留旧目录。</small></span>
+          </label>
+          <label class="qq-move-mode">
+            <input type="radio" name="qqMoveKeep" value="move">
+            <span><b>不保留旧工作区</b><small>复制成功后删除旧目录；删不掉的文件保持原样。</small></span>
+          </label>
+        </div>
+      </div>
+      <div class="qq-move-level" id="qqMoveFailedDetail" hidden>
+        <div class="qq-move-step-title">4. 移动失败的文件</div>
+        <div class="qq-move-modes" role="radiogroup" aria-label="移动失败的文件">
+          <label class="qq-move-mode">
+            <input type="radio" name="qqMoveFailed" value="keep" checked>
+            <span><b>保留失败的文件</b><small>覆盖失败或被跳过的文件继续留在旧目录。</small></span>
+          </label>
+          <label class="qq-move-mode">
+            <input type="radio" name="qqMoveFailed" value="delete">
+            <span><b>删除失败的文件</b><small>覆盖失败或被跳过的文件也随旧目录删除。</small></span>
+          </label>
+        </div>
+      </div>
     </div>
     <div class="qq-move-note">
-      覆盖冲突文件会覆盖目标中的同名文件；不确定时先用「跳过冲突文件」保留新旧两边。
+      「不迁移文件」只切换根目录，不复制也不删除文件。
+      迁移文件时，由冲突处理方式决定同名文件如何处理，由旧工作区处理决定复制还是移动。
+      默认保留旧工作区；选择不保留时，默认把覆盖失败或被跳过的文件留在旧目录。
       目标不是 QQ 根工作区时，需要勾选强制迁移。
     </div>
     <label class="qq-move-force">

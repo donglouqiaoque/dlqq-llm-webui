@@ -927,7 +927,19 @@
   .modal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
   .modal-actions button { padding:6px 16px; }
   .modal-actions button.primary { border-color:var(--accent); }
-  .qq-move-card { width:min(640px,100%); }
+  .qq-move-card { width:min(640px,100%); box-sizing:border-box;
+                  max-height:calc(100vh - 40px); max-height:calc(100dvh - 40px);
+                  overflow-x:hidden; overflow-y:auto; overscroll-behavior:contain;
+                  scrollbar-width:thin; scrollbar-color:#4a6280 #0e141d; }
+  .qq-move-card::-webkit-scrollbar { width:10px; }
+  .qq-move-card::-webkit-scrollbar-track {
+    background:#0b111b; border-radius:999px; margin:4px 0; }
+  .qq-move-card::-webkit-scrollbar-thumb {
+    background:linear-gradient(180deg,#40536e,#627a99);
+    border:2px solid #0b111b; border-radius:999px; }
+  .qq-move-card::-webkit-scrollbar-thumb:hover {
+    background:linear-gradient(180deg,#526987,#788fae); }
+  .qq-move-card::-webkit-scrollbar-button { display:none; width:0; height:0; }
   .qq-move-card .modal-desc { margin-bottom:14px; }
   .qq-move-paths { display:grid; gap:10px; padding:12px 13px; background:#0b1119;
                    border:1px solid #2c425c; border-radius:10px; }
@@ -935,7 +947,11 @@
   .qq-move-paths span { color:#8fa8c4; font-size:11px; }
   .qq-move-paths b { color:#d9e7f8; font-size:12px; font-weight:500;
                      line-height:1.55; overflow-wrap:anywhere; }
-  .qq-move-modes { display:grid; gap:8px; margin-top:12px; }
+  .qq-move-level { display:block; }
+  .qq-move-level[hidden] { display:none !important; }
+  .qq-move-step-title { margin-top:12px; color:#9fb8d8; font-size:11px;
+                        font-weight:600; letter-spacing:.03em; }
+  .qq-move-modes { display:grid; gap:8px; margin-top:6px; }
   .qq-move-mode { display:flex; align-items:flex-start; gap:10px; padding:10px 12px;
                   border:1px solid #334963; border-radius:9px; background:#0d1520;
                   cursor:pointer; transition:border-color .15s, background .15s; }

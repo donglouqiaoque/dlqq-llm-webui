@@ -1003,10 +1003,32 @@ function qqConfirmMoveRoot(path) {
   $('#qqMoveTo').textContent = path;
   const ok = $('#qqMoveOk');
   const cancel = $('#qqMoveCancel');
-  const modes = [...mask.querySelectorAll('input[name="qqMoveMode"]')];
+  const migrateModes = [...mask.querySelectorAll('input[name="qqMoveMigrate"]')];
+  const conflictModes = [...mask.querySelectorAll('input[name="qqMoveMode"]')];
+  const keepModes = [...mask.querySelectorAll('input[name="qqMoveKeep"]')];
+  const failedModes = [...mask.querySelectorAll('input[name="qqMoveFailed"]')];
+  const detail = $('#qqMoveDetail');
+  const failedDetail = $('#qqMoveFailedDetail');
   const force = $('#qqMoveForce');
-  if (modes.length) modes[0].checked = true;
+  if (migrateModes.length) migrateModes[0].checked = true;
+  if (conflictModes.length) conflictModes[0].checked = true;
+  if (keepModes.length) keepModes[0].checked = true;
+  if (failedModes.length) failedModes[0].checked = true;
   if (force) force.checked = false;
+  const syncMigrateMode = () => {
+    const migrating =
+      (mask.querySelector('input[name="qqMoveMigrate"]:checked') || {}).value === 'migrate';
+    const moving = migrating &&
+      (mask.querySelector('input[name="qqMoveKeep"]:checked') || {}).value === 'move';
+    if (detail) detail.hidden = !migrating;
+    if (failedDetail) failedDetail.hidden = !moving;
+    conflictModes.forEach(mode => { mode.disabled = !migrating; });
+    keepModes.forEach(mode => { mode.disabled = !migrating; });
+    failedModes.forEach(mode => { mode.disabled = !moving; });
+  };
+  migrateModes.forEach(mode => { mode.onchange = syncMigrateMode; });
+  keepModes.forEach(mode => { mode.onchange = syncMigrateMode; });
+  syncMigrateMode();
   mask.hidden = false;
   return new Promise(resolve => {
     let done = false;
@@ -1020,10 +1042,22 @@ function qqConfirmMoveRoot(path) {
       mask.onkeydown = null;
       resolve(value);
     };
-    const selected = () => ({
-      mode: (mask.querySelector('input[name="qqMoveMode"]:checked') || {}).value || 'none',
-      force: !!(force && force.checked),
-    });
+    const selected = () => {
+      const migrating =
+        (mask.querySelector('input[name="qqMoveMigrate"]:checked') || {}).value === 'migrate';
+      const keepValue =
+        (mask.querySelector('input[name="qqMoveKeep"]:checked') || {}).value || 'keep';
+      const failedValue =
+        (mask.querySelector('input[name="qqMoveFailed"]:checked') || {}).value || 'keep';
+      return {
+        mode: migrating
+          ? ((mask.querySelector('input[name="qqMoveMode"]:checked') || {}).value || 'overwrite')
+          : 'none',
+        force: !!(force && force.checked),
+        keep_source: !migrating || keepValue !== 'move',
+        keep_failed: !migrating || keepValue === 'keep' || failedValue === 'keep',
+      };
+    };
     ok.onclick = () => finish(selected());
     cancel.onclick = () => finish(null);
     mask.onclick = e => { if (e.target === mask) finish(null); };
@@ -1049,11 +1083,24 @@ async function qqMoveRoot() {
     const choice = await qqConfirmMoveRoot(path);
     if (!choice) return;
     const r = await api('qq/root', { method:'POST', headers:{'Content-Type':'application/json'},
-      body: JSON.stringify({path, mode: choice.mode, force: choice.force}) });
+      body: JSON.stringify({path, mode: choice.mode, force: choice.force,
+                            keep_source: choice.keep_source,
+                            keep_failed: choice.keep_failed}) });
     if (!r.ok) throw new Error(r.error || '移动失败');
     $('#qqRoot').value = r.root;
     await qqRefreshTree();
-    toast('QQ 根工作区已更新');
+    const info = r.move || {};
+    const failed = Number(info.failed_files) || 0;
+    if (choice.mode === 'none') toast('QQ 根工作区路径已切换');
+    else if (failed > 0) {
+      toast(info.failed_kept
+        ? `QQ 根工作区已切换，${failed} 个移动失败的文件保留在旧目录`
+        : `QQ 根工作区已切换，已尽量删除 ${failed} 个移动失败的文件`);
+    } else if (info.source_left && !choice.keep_source) {
+      toast('QQ 根工作区已切换，旧目录部分文件未能删除，已保留');
+    } else {
+      toast(choice.keep_source ? 'QQ 根工作区已复制并切换' : 'QQ 根工作区已移动');
+    }
   } catch (e) {
     toast(e.message);
   } finally {
