@@ -165,6 +165,7 @@ web/                    前端（被 webui.py 托管，不需要单独服务器�
     css/
       app.css           主样式
       markdown.css      聊天 Markdown 样式（自有）
+      theme.css         浅色主题覆盖样式（自有）
     js/
       markdown.js       Markdown/LaTeX 渲染封装（自有，依赖 libs 中的库）
       core.js           基础工具、全局状态、标签页和训练终端
@@ -177,6 +178,7 @@ web/                    前端（被 webui.py 托管，不需要单独服务器�
       rag.js            RAGFlow 配置、工作流、知识库/检索测试和流程日志
       migration.js      旧版应用数据迁移页
       qq.js             QQ 机器人配置、启停、会话和运行日志
+      theme.js          主题切换、系统主题监听和终端配色
       main.js           Chat 界面、训练控制、启动初始化和 SSE 同步
   libs/                 本地第三方前端库：xterm.js / marked / DOMPurify / KaTeX
 properties/             四个训练配置（要开源，注释写给外人看）
@@ -244,6 +246,9 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
   RAGFlow；RAG 页手动检测会更新环境页的 RAGFlow 状态。Ollama 作为 API 配置放在 API 页。
   训练页和环境页的 xterm 都使用固定视口、由 xterm 自己的 `.xterm-viewport` 滚动，
   外层 `.xterm-log` 不再套第二层滚动，避免滚动条只能单方向拖动。
+- **界面主题**：右上角「主题」下拉框支持跟随系统 / 深色 / 浅色，默认跟随系统；
+  首次绘制由 `index.html` 头部内联脚本设置，选择结果保存在 `localStorage` 的
+  `dlqq-theme`，xterm 配色随主题同步。
 - **生命周期**：`start.exe` 是托盘程序，不创建控制台窗口；右键托盘图标 →「退出」= 退出
   （先 `terminate()` 子进程，5 秒不退再 `taskkill /F /T`）；**关浏览器标签不算退出**，
   训练照常跑，重新访问控制台地址即可。启动输出写入 `.cache\launcher.log`。
@@ -318,7 +323,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | QQ 指令 | `/show simple\|reply <all/final>\|tools <error/noerror>\|think\|all` | 控制发送到 QQ 的显示等级；simple 仅允许 `qq_send_reply` 工具主动发送 |
 | QQ 指令 | `/stop`（也接受 `/停止`） | 不需要 @；直接调用本机 `/api/agent/stop` 停止当前聊天的活动轮次，停止后不发送最终回答 |
 | QQ 指令 | `/help` | 列出所有 QQ 指令；回复附带可点击填入输入框的指令按钮 |
-| GET | `/api/qq/workspaces`、`/api/qq/history` | 读取 QQ 工作区树；按工作区与会话 ID 校验归属后读取历史 |
+| GET | `/api/qq/workspaces`、`/api/qq/history` | 读取 QQ 工作区树；按工作区与会话 ID 校验归属后读取历史。`/api/qq/history` 支持 `history_page=1&history_turns=8&history_before=<索引>`，返回分页历史和用户轮次大纲 |
 | SSE | `qq-turn` | 按工作区、会话、轮次 ID 和序号推送思考、回答增量及工具状态。页面重连或序号跳跃时通过 `/api/qq/history` 补齐运行中的轮次 |
 | POST | `/api/qq/root`、`/api/qq/session` | 移动根目录（`mode=none/overwrite/skip`；`force` 允许使用没有 `.dlqq-qqbot` 标记的目标目录并写入标记）；在选定聊天新建或切换会话 |
 | POST | `/api/qq/workspace/name` | 保存工作区显示名；留空恢复 QQ 事件提供的群名或私聊昵称。子目录始终以目标 ID 命名 |
@@ -480,7 +485,7 @@ API Key 环境变量时，前端工具列表会显示这些工具，默认全选
 `.cache/qq_bot.json`（只保存 AppID/Secret 环境变量名）、收集本机内置工具和 MCP 工具，
 并通过本机 `/api/agent/chat` 执行完整 Agent 循环后把最终回答发回 QQ。QQ 页分为配置 / 会话 / 日志三个选项卡；可配置新的
 「新会话默认模型」及思考等级、根工作区、回复/显示策略，启停服务并按工作区查看会话。默认根目录为 `.runtime/qqbot`，每个目标 ID 对应固定的一级子目录。移动根工作区时可选 `none`（只切换路径）、`overwrite`（同名文件用旧目录覆盖，成功后清理旧目录）或 `skip`（保留目标同名文件，旧目录保留）；`force=true` 允许目标不是已有 QQ 根工作区，并在目标写入 `.dlqq-qqbot` 标记。工作区与当前会话持久化在 `.cache/qq_workspaces.json`，Agent 会话历史沿用已有存储。旧目标的首个会话保留原 ID；`/session` 命令先于模型处理。日志通过 SSE `qq-log` 实时推送并支持
-`/api/qq/logs` 回填。QQ 根路径只读，浏览按钮向 `/api/workspaces/pick` 传 `scope=qq`，选择新目录并确认后才迁移。QQ 会话复用 Agent 的消息和步骤回放组件，显式传入 QQ 容器。新回答按同一格式保存思考、工具和答案步骤。QQ 服务依赖 WebUI 内部端口和一次性 token，只在 WebUI 进程内运行。
+`/api/qq/logs` 回填。QQ 根路径只读，浏览按钮向 `/api/workspaces/pick` 传 `scope=qq`，选择新目录并确认后才迁移。QQ 会话复用 Agent 的消息和步骤回放组件，显式传入 QQ 容器。新回答按同一格式保存思考、工具和答案步骤。QQ 会话历史按用户轮次分页懒加载，滚动到顶部、点击「加载更早消息」或右侧轮次轨道时补旧页；右侧轨道复用 Agent 页的会话内快速跳转。QQ 服务依赖 WebUI 内部端口和一次性 token，只在 WebUI 进程内运行。
 协议客户端参考官方 `@tencent-connect/qqbot-nodejs` 的公开源码，但运行时未使用、也未分发
 官方 Node.js SDK；其 MIT 许可证见 `licenses\QQBOT-NODEJS-MIT.txt` 和 `THIRD-PARTY-NOTICES.txt`。
 

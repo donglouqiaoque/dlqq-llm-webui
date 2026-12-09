@@ -207,7 +207,9 @@ function initEnvTerm() {
       scrollback: 100000,
       fontSize: 12,
       fontFamily: 'Consolas, "Courier New", monospace',
-      theme: { background: '#0a0c10', foreground: '#d8dee9' },
+      theme: (typeof window.dlqqTerminalTheme === 'function'
+        ? window.dlqqTerminalTheme()
+        : { background: '#0a0c10', foreground: '#d8dee9' }),
     });
     ENV_TERM.open(el);
     fitEnvTerm();

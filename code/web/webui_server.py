@@ -896,7 +896,16 @@ class Handler(BaseHTTPRequestHandler):
             sid = (qs.get("session") or [""])[0]
             if not QQ_SPACES.owns(wid, sid):
                 return self._err(404, "此 QQ 工作区没有该会话")
-            self._json({"ok": True, "history": qq_service.qq_history(sid)})
+            history = qq_service.qq_history(sid)
+            if (qs.get("history_page") or [""])[0]:
+                page = session_history_page(
+                    {"history": history},
+                    (qs.get("history_before") or [None])[0],
+                    (qs.get("history_limit") or ["24"])[0],
+                    (qs.get("history_turns") or [None])[0])
+                self._json({"ok": True, **page})
+            else:
+                self._json({"ok": True, "history": history})
         elif path == "/api/qq/logs":
             since = (qs.get("since") or ["0"])[0]
             self._json({"ok": True, "status": qq_service.QQ.status(),

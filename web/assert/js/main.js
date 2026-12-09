@@ -353,7 +353,9 @@ function renderHistoryPreservingLive(kind, state) {
 }
 
 function conversationBox(kind) {
-  return kind === 'chat' ? $('#chatBox') : $('#agentBox');
+  if (kind === 'chat') return $('#chatBox');
+  if (kind === 'qq') return $('#qqChat');
+  return $('#agentBox');
 }
 
 function ensureConversationRail(kind) {
@@ -379,9 +381,10 @@ function positionConversationRail(kind) {
 }
 
 function conversationState(kind) {
-  return kind === 'chat'
-    ? CHAT_STATES.get(CURRENT_CHAT_SESSION)
-    : AGENT_STATES.get(CURRENT_AGENT_SESSION);
+  if (kind === 'chat') return CHAT_STATES.get(CURRENT_CHAT_SESSION);
+  if (kind === 'qq') return (typeof QQ_HISTORY_STATE !== 'undefined')
+    ? QQ_HISTORY_STATE : null;
+  return AGENT_STATES.get(CURRENT_AGENT_SESSION);
 }
 
 function updateRailActive(kind) {
@@ -452,6 +455,10 @@ function withProgrammaticScroll(kind, fn) {
 }
 
 async function loadOlderHistory(kind) {
+  if (kind === 'qq') {
+    return typeof qqLoadOlderHistory === 'function'
+      ? qqLoadOlderHistory() : false;
+  }
   const state = conversationState(kind);
   if (!state || HISTORY_RENDER_LOCK || SESSION_LOADING ||
       state.historyLoading || !state.historyHasMore) {
@@ -576,6 +583,8 @@ function initConversationRails() {
       positionConversationRail(kind);
       updateRailActive(kind);
     });
+    positionConversationRail('qq');
+    updateRailActive('qq');
   });
   if (typeof ResizeObserver !== 'undefined') {
     ['chat', 'agent'].forEach(kind => {

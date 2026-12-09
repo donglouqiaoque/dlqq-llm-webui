@@ -3,12 +3,26 @@
 <head>
 <meta charset="utf-8">
 <title>鸫楼桥鹊AI大模型WebUI</title>
+<meta name="color-scheme" content="dark light">
+<script>
+(function () {
+  var mode = 'system';
+  try { mode = localStorage.getItem('dlqq-theme') || 'system'; } catch (e) {}
+  if (mode !== 'system' && mode !== 'dark' && mode !== 'light') mode = 'system';
+  var light = mode === 'light' ||
+    (mode === 'system' && window.matchMedia &&
+     window.matchMedia('(prefers-color-scheme: light)').matches);
+  document.documentElement.dataset.theme = light ? 'light' : 'dark';
+  document.documentElement.dataset.themeMode = mode;
+})();
+</script>
 <link rel="icon" type="image/png" sizes="256x256" href="/logo.png">
 <link rel="alternate icon" type="image/x-icon" href="/logo.ico">
 <link rel="stylesheet" href="/libs/xterm/xterm.css">
 <link rel="stylesheet" href="/libs/katex/katex.min.css">
 <link rel="stylesheet" href="/assert/css/markdown.css">
 <link rel="stylesheet" href="/assert/css/app.css">
+<link rel="stylesheet" href="/assert/css/theme.css">
 </head>
 <body>
 <div class="boot-mask" id="bootMask">
@@ -21,6 +35,14 @@
   <img src="/logo.png" class="brand" alt="logo">
   <h1>鸫楼桥鹊AI大模型WebUI</h1>
   <span id="appVersion" class="appversion" hidden></span>
+  <label class="themecontrol" title="界面主题">
+    <span>主题</span>
+    <select id="themeSelect" aria-label="界面主题">
+      <option value="system">跟随系统</option>
+      <option value="dark">深色主题</option>
+      <option value="light">浅色主题</option>
+    </select>
+  </label>
 </header>
 
 <nav>
@@ -1197,6 +1219,7 @@ SOFTWARE.</pre>
 <script src="/assert/js/migration.js"></script>
 <script src="/assert/js/rag.js"></script>
 <script src="/assert/js/qq.js"></script>
+<script src="/assert/js/theme.js"></script>
 <script src="/assert/js/main.js"></script>
 </body>
 </html>

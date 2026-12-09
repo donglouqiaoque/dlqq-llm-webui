@@ -236,7 +236,9 @@ function initTrainTerm() {
       scrollback: 100000,
       fontFamily: 'Consolas, "Courier New", monospace',
       fontSize: 12,
-      theme: { background: '#0a0c10', foreground: '#d8dee9' },
+      theme: (typeof window.dlqqTerminalTheme === 'function'
+        ? window.dlqqTerminalTheme()
+        : { background: '#0a0c10', foreground: '#d8dee9' }),
     });
     TRAIN_TERM.open(el);
     TRAIN_PROGRESS = document.createElement('div');

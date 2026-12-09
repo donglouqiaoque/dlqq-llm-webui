@@ -324,6 +324,8 @@ Use the **Chat** tab:
   still expose the actions; the final AI answer also shows this turn's cache hit rate and
   input/output token counts;
 - the header shows the current version and whether it is a **stable** or **preview** build;
+- the header theme menu offers **Follow system / Dark / Light**; the choice is stored locally
+  and follows the OS theme when set to system;
 - a **Data migration** tab scans an old application directory and migrates sessions, configuration,
   attachments, the QQ root workspace and the default Agent workspace, with optional model weights
   and corpora. Current data that would be overwritten is backed up first; restart WebUI afterwards;
@@ -863,6 +865,7 @@ web\                    frontend served by webui.py
     css\
       app.css           main stylesheet
       markdown.css      chat Markdown styles (ours)
+      theme.css         light-theme overrides (ours)
     js\
       markdown.js       Markdown/LaTeX renderer wrapper (ours; uses libraries under libs)
       core.js           base utilities, global state, tabs, and training terminal
@@ -874,6 +877,7 @@ web\                    frontend served by webui.py
       settings.js       chat backend, environment/config/signature pages, training binding
       rag.js            RAGFlow config, workflow, retrieval tests and flow logs
       qq.js             QQ bot config, start/stop, chat and runtime logs
+      theme.js          theme switching, system-theme listener and terminal colors
       main.js           chat UI, training controls, startup initialization, SSE sync
   libs\                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
 properties\             four training configs
@@ -1152,7 +1156,7 @@ Ask the bot in a group or private chat to “send me `report.pdf` from this work
 
 Every QQ turn also registers the `qq_send_reply` tool for sending a text message to the current chat. Under `/show simple` the automatic final answer is suppressed and only messages emitted by this tool are sent.
 
-The QQ tab shows the active reply in real time, including incoming reasoning, tool calls and answer text. Its status dock shows context usage, turn/session cache hit rates and input/output token counts; context injections and compaction use the same step cards as the Agent tab. Codex CLI updates appear when it emits a public summary or returns a call result. Refreshing the page or returning to a session restores its current progress. Reasoning and tool calls are collapsed by default; expand the turn header to view them. The QQ chat receives the final reply and any attachments sent by the bot. All text sent to QQ prefers Markdown messages; if the API raises an error, it falls back to plain text.
+The QQ tab shows the active reply in real time, including incoming reasoning, tool calls and answer text. Its status dock shows context usage, turn/session cache hit rates and input/output token counts; context injections and compaction use the same step cards as the Agent tab. Codex CLI updates appear when it emits a public summary or returns a call result. Refreshing the page or returning to a session restores its current progress. History is lazy-loaded by user turn: scroll to the top or click **Load older messages**, and use the right-side turn rail for quick jumps. Reasoning and tool calls are collapsed by default; expand the turn header to view them. The QQ chat receives the final reply and any attachments sent by the bot. All text sent to QQ prefers Markdown messages; if the API raises an error, it falls back to plain text.
 
 All group messages are always received; there is no **require @ in groups** switch. By default every group message follows the current session reply mode. To trigger only on mentions, send `/reply at`; stored history is then sent together with the current @ (including @all) message. Every message carries its sender's QQ user ID, and quoted messages include the quoted text and quoted author's user ID. Send `/stop` (no mention needed) to stop the current reply; no final reply is sent for that stopped turn. Receiving all group messages still requires the all-messages permission for the bot on the QQ Open Platform.
 

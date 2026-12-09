@@ -196,6 +196,7 @@ web/                    frontend, served by webui.py (no separate web server)
     css/
       app.css           main stylesheet
       markdown.css      chat Markdown styles (ours)
+      theme.css         light-theme overrides (ours)
     js/
       markdown.js       Markdown/LaTeX renderer wrapper (ours; depends on libs)
       core.js           base utilities, global state, tabs, and training terminal
@@ -208,6 +209,7 @@ web/                    frontend, served by webui.py (no separate web server)
       rag.js            RAGFlow config, workflow, dataset list/retrieval tests and flow logs
       migration.js      legacy application data migration page
       qq.js             QQ bot config, start/stop, chat and runtime logs
+      theme.js          theme switching, system-theme listener and terminal colors
       main.js           chat UI, training controls, startup initialization, SSE sync
   libs/                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
 properties/             four training configs (open-sourced, comments written for outsiders)
@@ -285,6 +287,9 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   Detect environment buttons refresh them. **Detect environment** checks Python/accelerators only
   and does not probe RAGFlow; the RAG tab's manual check updates the RAGFlow status shown on the
   Environment page. Ollama is an API config on the API tab.
+- **UI theme**: the header theme menu supports system / dark / light (system by default).
+  The first paint is set by an inline script in `index.html`; the choice persists in
+  `localStorage` under `dlqq-theme`, and xterm colors follow the theme.
 - **Lifecycle**: `start.exe` is a tray application and creates no console window. Right-click the
   tray icon → Exit to stop everything — children are `terminate()`d, and `taskkill /F /T` is the
   fallback after 5 seconds. **Closing the browser tab is not an exit**; training keeps running and
@@ -361,7 +366,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | QQ command | `/show simple\|reply <all/final>\|tools <error/noerror>\|think\|all` | controls what is sent to QQ; simple only allows messages emitted by `qq_send_reply` |
 | QQ command | `/stop` (also `/停止`) | no mention required; calls local `/api/agent/stop` for the active turn in that chat and suppresses the final reply for the stopped turn |
 | QQ command | `/help` | list all QQ commands; the reply carries click-to-fill command buttons |
-| GET | `/api/qq/workspaces`, `/api/qq/history` | read the workspace tree or verify workspace/session ownership and return history |
+| GET | `/api/qq/workspaces`, `/api/qq/history` | read the workspace tree or verify workspace/session ownership and return history. `/api/qq/history` accepts `history_page=1&history_turns=8&history_before=<index>` and returns a history page plus the user-turn outline |
 | SSE | `qq-turn` | stream reasoning and answer deltas and tool status by workspace, session, turn ID and sequence number. On reconnect or sequence gaps, reload the active turn via `/api/qq/history` |
 | POST | `/api/qq/root`, `/api/qq/session` | relocate the root (`mode=none/overwrite/skip`; `force` accepts a destination without a `.dlqq-qqbot` marker and writes the marker) or create/switch a session in one chat |
 | POST | `/api/qq/workspace/name` | save a display name; clear it to use the group name or private nickname supplied by QQ. Directories use target IDs |
@@ -548,7 +553,7 @@ tools.
 collects built-in and MCP tools, calls the local `/api/agent/chat` for the full Agent loop, and
 sends the final answer back to QQ. The QQ tab uses Config / Chat / Logs panes; it configures the **new-session default model and reasoning level**, root, group @ setting, start/stop and per-workspace sessions. The root defaults to `.runtime/qqbot`. Each target ID has a fixed direct child directory. Moving the root supports `none` (switch only), `overwrite` (old files win on conflicts, then the old root is removed), or `skip` (keep target files on conflicts and keep the old root). The workspace tree and current sessions persist in `.cache/qq_workspaces.json`; history uses the existing Agent session store. The first session retains the legacy ID. The bot handles `/session` before model routing. The tab configures group @
 behavior, starts/stops the service and shows chat/runtime logs; logs stream over the `qq-log` SSE
-event and can be backfilled from `/api/qq/logs`. The read-only root path uses the native picker with `scope=qq` and confirmation for relocation. QQ reuses the Agent message and step renderers with an explicit QQ container. New turns persist reasoning, tools and answers in the same playback format. QQ runs only inside the WebUI process and uses
+event and can be backfilled from `/api/qq/logs`. The read-only root path uses the native picker with `scope=qq` and confirmation for relocation. QQ reuses the Agent message and step renderers with an explicit QQ container. New turns persist reasoning, tools and answers in the same playback format. QQ history is lazy-loaded by user turn when scrolling to the top, clicking **Load older messages**, or using the right-side turn rail; the rail reuses the Agent tab's in-conversation quick jump. QQ runs only inside the WebUI process and uses
 its internal port and one-time token. The protocol client was written with reference to Tencent's
 public `@tencent-connect/qqbot-nodejs` source; the official Node.js SDK is not used at runtime and
 is not distributed. Its MIT license is in `licenses\QQBOT-NODEJS-MIT.txt` and

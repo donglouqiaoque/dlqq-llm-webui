@@ -15,6 +15,16 @@ let qqNameVersion = 0;
 let QQ_CONTEXT_DATA = null;
 let QQ_USAGE = null;
 let QQ_SESSION_USAGE = null;
+const QQ_HISTORY_TURNS = 8;
+let QQ_HISTORY_STATE = {
+  id: '',
+  historyStart: 0,
+  historyTotal: 0,
+  historyHasMore: false,
+  historyOutline: [],
+  historyLoading: false,
+  programmaticScroll: false,
+};
 const qqNameUpdates = new Map();
 
 function qqMergePeerName(peer) {
@@ -166,7 +176,7 @@ function qqQuoteSegments(text) {
   return chunks.length ? chunks : [body];
 }
 
-function qqRenderUserPart(part, ts, box, images, splitQuote = true) {
+function qqRenderUserPart(part, ts, box, images, splitQuote = true, historyIndex = null) {
   const split = qqSplitQuotePart(part);
   const who = qqNicknameFromContent(part);
   if (splitQuote && split.quote) {
@@ -196,26 +206,162 @@ function qqRenderUserPart(part, ts, box, images, splitQuote = true) {
           type: 'image_url', image_url: { url },
         })))
       : mainText;
-    agentMsg('user', payload, ts, null, box, who);
+    agentMsg('user', payload, ts, historyIndex, box, who);
   }
 }
 
-function qqAppendUserHistory(content, ts, box) {
+function qqAppendUserHistory(content, ts, box, historyIndex = null) {
   const parts = contentParts(content);
   const segments = qqSplitUserContent(parts.text || '');
   if (!segments.length) {
     if (parts.images.length) {
       agentMsg('user', parts.images.map(url => ({
         type: 'image_url', image_url: { url },
-      })), ts, null, box, 'QQ用户');
+      })), ts, historyIndex, box, 'QQ用户');
     }
     return;
   }
   segments.forEach((part, index) => {
     const images = index === segments.length - 1 ? parts.images : [];
     // 历史消息只在显示层拆分引用，不回写原始会话内容。
-    qqRenderUserPart(part, ts, box, images, true);
+    qqRenderUserPart(part, ts, box, images, true, historyIndex);
   });
+}
+
+function qqHistoryPreview(content) {
+  const parts = typeof contentParts === 'function'
+    ? contentParts(content) : {text: String(content || '')};
+  return String(parts.text || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
+function qqBuildHistoryOutline(history, start) {
+  const outline = [];
+  (history || []).forEach((m, index) => {
+    if (!m || m.role !== 'user') return;
+    outline.push({
+      index: start + index,
+      ts: qqTime(m.ts),
+      prompt: qqHistoryPreview(m.content),
+    });
+  });
+  return outline;
+}
+
+function qqRenderHistoryMessages(container, history, startIndex, options) {
+  options = options || {};
+  history.forEach((m, i) => {
+    if (!m || !['user', 'assistant'].includes(m.role)) return;
+    const index = startIndex + i;
+    m.ts = qqTime(m.ts);
+    if (Array.isArray(m.steps)) {
+      m.steps.forEach(step => {
+        if (step && step.ts) step.ts = qqStepStamp(step.ts, m.ts);
+      });
+    }
+    if (m.role === 'user') {
+      qqAppendUserHistory(m.content, m.ts, container, index);
+      return;
+    }
+    if (options.collectMeta) {
+      if (m.context) QQ_CONTEXT_DATA = m.context;
+      if (m.usage) QQ_USAGE = m.usage;
+      if (m.session_usage) QQ_SESSION_USAGE = m.session_usage;
+    }
+    const out = agentRenderSavedTurn(m, index, container);
+    if (!m.qq_turn_id) return;
+    const previous = options.previous;
+    const expand = previous?.id === m.qq_turn_id
+      ? !previous.out.turn.classList.contains('collapsed') : false;
+    if (expand) {
+      out.turn.classList.remove('collapsed');
+      out.turn.querySelector('.agent-turn-head').setAttribute('aria-expanded', 'true');
+    }
+    if (options.collectLive && m.running) {
+      qqLive = {id:m.qq_turn_id, seq:m.seq, out};
+    }
+  });
+}
+
+function qqRefreshHistoryMore(box) {
+  if (!box) return;
+  let more = box.querySelector('.history-more');
+  if (!QQ_HISTORY_STATE.historyHasMore) {
+    if (more) more.remove();
+    return;
+  }
+  if (!more) {
+    more = el('button', 'history-more', '加载更早消息');
+    more.type = 'button';
+    more.onclick = () => qqLoadOlderHistory().catch(e => toast(e.message));
+  }
+  more.textContent = QQ_HISTORY_STATE.historyLoading ? '加载中…' : '加载更早消息';
+  more.disabled = !!QQ_HISTORY_STATE.historyLoading;
+  if (box.firstChild !== more) box.insertBefore(more, box.firstChild);
+}
+
+function qqBindHistoryLazy() {
+  const box = $('#qqChat');
+  if (!box || box._qqLazyBound) return;
+  box._qqLazyBound = true;
+  box.addEventListener('scroll', () => {
+    if (typeof updateRailActive === 'function') updateRailActive('qq');
+    if (QQ_HISTORY_STATE.programmaticScroll ||
+        QQ_HISTORY_STATE.historyLoading ||
+        !QQ_HISTORY_STATE.historyHasMore) return;
+    if (box.scrollTop < 80) {
+      qqLoadOlderHistory().catch(e => console.error('[QQ] 加载更早消息失败', e));
+    }
+  }, { passive: true });
+}
+
+async function qqLoadOlderHistory() {
+  const peer = qqSelectedPeer();
+  const sid = qqSelected;
+  const box = $('#qqChat');
+  const state = QQ_HISTORY_STATE;
+  if (!peer || !box || !state.historyHasMore ||
+      state.historyLoading) return false;
+  state.historyLoading = true;
+  qqRefreshHistoryMore(box);
+  const oldHeight = box.scrollHeight;
+  const oldTop = box.scrollTop;
+  try {
+    const r = await api('qq/history?' + new URLSearchParams({
+      workspace: peer.id,
+      session: sid,
+      history_page: '1',
+      history_turns: String(QQ_HISTORY_TURNS),
+      history_before: String(state.historyStart),
+    }));
+    if (sid !== qqSelected || state !== QQ_HISTORY_STATE || !r.ok) return false;
+    const history = Array.isArray(r.history) ? r.history : [];
+    const start = r.history_start ?? Math.max(0, state.historyStart - history.length);
+    const frag = document.createDocumentFragment();
+    qqRenderHistoryMessages(frag, history, start, {});
+    state.historyStart = start;
+    state.historyTotal = r.history_total ?? state.historyTotal;
+    state.historyHasMore = !!r.history_has_more;
+    state.historyOutline = Array.isArray(r.history_outline)
+      ? r.history_outline : state.historyOutline;
+    const empty = box.querySelector('.empty');
+    if (empty) empty.remove();
+    const more = box.querySelector('.history-more');
+    if (more) box.insertBefore(frag, more.nextSibling);
+    else box.insertBefore(frag, box.firstChild);
+    qqRefreshHistoryMore(box);
+    state.programmaticScroll = true;
+    box.scrollTop = oldTop + Math.max(0, box.scrollHeight - oldHeight);
+    requestAnimationFrame(() => {
+      state.programmaticScroll = false;
+    });
+    if (typeof positionConversationRail === 'function') positionConversationRail('qq');
+    if (typeof renderConversationRail === 'function') renderConversationRail('qq');
+    if (typeof updateRailActive === 'function') updateRailActive('qq');
+    return true;
+  } finally {
+    state.historyLoading = false;
+    qqRefreshHistoryMore(box);
+  }
 }
 
 function qqUpdateContextMeter() {
@@ -747,7 +893,12 @@ async function qqLoadHistory() {
   qqHistoryPending = pending;
   let r;
   try {
-    r = await api('qq/history?' + new URLSearchParams({ workspace: peer.id, session: sid }));
+    r = await api('qq/history?' + new URLSearchParams({
+      workspace: peer.id,
+      session: sid,
+      history_page: '1',
+      history_turns: String(QQ_HISTORY_TURNS),
+    }));
   } finally {
     if (request === qqHistoryRequest) qqHistoryPending = null;
   }
@@ -763,34 +914,30 @@ async function qqLoadHistory() {
   QQ_CONTEXT_DATA = null;
   QQ_USAGE = null;
   QQ_SESSION_USAGE = null;
-  for (const m of r.history) {
-    if (!['user', 'assistant'].includes(m.role)) continue;
-    m.ts = qqTime(m.ts);
-    if (Array.isArray(m.steps)) {
-      m.steps.forEach(step => {
-        if (step && step.ts) step.ts = qqStepStamp(step.ts, m.ts);
-      });
-    }
-    if (m.role === 'user') qqAppendUserHistory(m.content, m.ts, box);
-    else {
-      if (m.context) QQ_CONTEXT_DATA = m.context;
-      if (m.usage) QQ_USAGE = m.usage;
-      if (m.session_usage) QQ_SESSION_USAGE = m.session_usage;
-      const out = agentRenderSavedTurn(m, null, box);
-      if (!m.qq_turn_id) continue;
-      const expand = previous?.id === m.qq_turn_id
-        ? !previous.out.turn.classList.contains('collapsed') : false;
-      if (expand) {
-        out.turn.classList.remove('collapsed');
-        out.turn.querySelector('.agent-turn-head').setAttribute('aria-expanded', 'true');
-      }
-      if (m.running) qqLive = {id:m.qq_turn_id, seq:m.seq, out};
-    }
-  }
-  if (!box.childElementCount) box.append(el('div', 'empty', '暂无消息'));
+  const history = Array.isArray(r.history) ? r.history : [];
+  const start = r.history_start ?? 0;
+  QQ_HISTORY_STATE = {
+    id: sid,
+    historyStart: start,
+    historyTotal: r.history_total ?? history.length,
+    historyHasMore: !!r.history_has_more,
+    historyOutline: Array.isArray(r.history_outline)
+      ? r.history_outline : qqBuildHistoryOutline(history, start),
+    historyLoading: false,
+    programmaticScroll: false,
+  };
+  qqRenderHistoryMessages(box, history, start, {
+    previous, collectMeta: true, collectLive: true,
+  });
+  if (!box.querySelector('.msg')) box.append(el('div', 'empty', '暂无消息'));
+  qqRefreshHistoryMore(box);
+  qqBindHistoryLazy();
   qqUpdateContextMeter();
   box.scrollTop = stick ? box.scrollHeight : scroll;
-  const last = r.history.at(-1);
+  if (typeof positionConversationRail === 'function') positionConversationRail('qq');
+  if (typeof renderConversationRail === 'function') renderConversationRail('qq');
+  if (typeof updateRailActive === 'function') updateRailActive('qq');
+  const last = history.at(-1);
   for (const change of pending) {
     if (change.turn_id === last?.qq_turn_id && change.seq <= last.seq) continue;
     qqOnTurn(change);
@@ -1003,6 +1150,8 @@ async function qqClear() {
 async function qqActivate() {
   qqSetPane(QQ_PANE);
   await qqLoadConfig();
+  if (typeof positionConversationRail === 'function') positionConversationRail('qq');
+  if (typeof updateRailActive === 'function') updateRailActive('qq');
 }
 
 if ($('#btnQqStart')) {
