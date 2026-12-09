@@ -171,6 +171,7 @@ code/                   all Python
     webui_agent.py      model config, context estimation, usage, compaction, injection
     webui_dsh.py        DSH v4 session ZIP import
     qq_service.py       QQ service config, Agent calls and runtime logs
+    webui_migration.py  legacy application data scan, backup and migration
     webui_runtime.py    child processes, training logs, environment probing
   dsh_session_import.py DSH v4 ZIP parser: display history, folded surface model history, media map
   env_install.py        install training / chat deps into the project Python
@@ -189,7 +190,7 @@ code/                   all Python
   model.py              GPT-2 wrapper (transformers)
   model_signature.py    weight SHA-256 signatures (compute / verify, stdlib only)
 web/                    frontend, served by webui.py (no separate web server)
-  index.html            twelve tabs: train / chat / Agent / QQ / API / server / environment / config / signature / MCP / RAG / credits;
+  index.html            fourteen tabs: train / chat / Agent / QQ / API / CLI / service / environment / config / data migration / signature / MCP / RAG / credits;
                         HTML structure only; styles and scripts are external files
   assert/               our own frontend assets
     css/
@@ -205,6 +206,7 @@ web/                    frontend, served by webui.py (no separate web server)
       agent-chat.js     Agent new chat, compaction, send, thinking, and usage state
       settings.js       chat backend, environment/config/signature pages, training binding
       rag.js            RAGFlow config, workflow, dataset list/retrieval tests and flow logs
+      migration.js      legacy application data migration page
       qq.js             QQ bot config, start/stop, chat and runtime logs
       main.js           chat UI, training controls, startup initialization, SSE sync
   libs/                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
@@ -274,7 +276,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   while live, but historical backfill strips intermediate progress frames and ANSI so replaying in a
   narrow window does not leave fragments.
   `train-logs\train\` / `env\` / `server\` / `chat\` / `sign\`. The WebUI shows per-step startup
-  detection progress (Python, RAGFlow, MCP, API models, CLI environment and models); RAGFlow without an API key shows "not
+  detection progress (Python, RAGFlow, MCP, API models, CLI environment and models), then restores the last active tab and waits for its Chat/Agent/QQ history to load; RAGFlow without an API key shows "not
   configured" and makes no network request, while a successful check writes dataset names to the
   Environment page and populates the RAG tab's dataset list. The Train and Environment xterms use a fixed viewport and scroll through xterm's
   own `.xterm-viewport`; the outer `.xterm-log` no longer adds a second scroll layer, avoiding
@@ -306,6 +308,9 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | GET | `/api/env/ollama` | legacy: detect Ollama URL, version and model counts (main flow uses API configs) |
 | GET | `/api/configs` | config list with parsed key/values |
 | GET | `/api/models` | standard model directories under `model\` (with signed flag) |
+| GET | `/api/version` | current `project_name` / `version` / `formal` / `channel`; alpha/beta/rc/preview/dev suffixes are preview builds |
+| POST | `/api/migrate/scan` | scan a legacy application root and return file counts/sizes for sessions, attachments, config, QQ/default workspaces, models and corpora |
+| POST | `/api/migrate/run` | migrate selected legacy categories; back up current overwritten data to `.runtime\migration-backups\<timestamp>\`; models/corpora are not backed up; restart WebUI afterwards |
 | GET | `/api/chat/configs` | chat dropdown: local configs + chat models from OpenAI-compatible APIs and CLI (with backend tag) |
 | GET | `/api/service/configs` | service-page dropdown: local configs + chat / embedding models from OpenAI-compatible APIs and CLI |
 | GET | `/api/mcp/configs` | MCP server definitions (STDIO / HTTP) + last detection result |
@@ -541,7 +546,7 @@ tools.
 (HELLO/Identify/heartbeat/reconnect) and C2C/group message replies using only the standard library.
 `web/qq_service.py` manages `.cache/qq_bot.json` (AppID/Secret environment variable names only),
 collects built-in and MCP tools, calls the local `/api/agent/chat` for the full Agent loop, and
-sends the final answer back to QQ. The QQ tab configures the **new-session default model and reasoning level**, root, group @ setting, start/stop and per-workspace sessions. The root defaults to `.runtime/qqbot`. Each target ID has a fixed direct child directory. Moving the root supports `none` (switch only), `overwrite` (old files win on conflicts, then the old root is removed), or `skip` (keep target files on conflicts and keep the old root). The workspace tree and current sessions persist in `.cache/qq_workspaces.json`; history uses the existing Agent session store. The first session retains the legacy ID. The bot handles `/session` before model routing. The tab configures group @
+sends the final answer back to QQ. The QQ tab uses Config / Chat / Logs panes; it configures the **new-session default model and reasoning level**, root, group @ setting, start/stop and per-workspace sessions. The root defaults to `.runtime/qqbot`. Each target ID has a fixed direct child directory. Moving the root supports `none` (switch only), `overwrite` (old files win on conflicts, then the old root is removed), or `skip` (keep target files on conflicts and keep the old root). The workspace tree and current sessions persist in `.cache/qq_workspaces.json`; history uses the existing Agent session store. The first session retains the legacy ID. The bot handles `/session` before model routing. The tab configures group @
 behavior, starts/stops the service and shows chat/runtime logs; logs stream over the `qq-log` SSE
 event and can be backfilled from `/api/qq/logs`. The read-only root path uses the native picker with `scope=qq` and confirmation for relocation. QQ reuses the Agent message and step renderers with an explicit QQ container. New turns persist reasoning, tools and answers in the same playback format. QQ runs only inside the WebUI process and uses
 its internal port and one-time token. The protocol client was written with reference to Tencent's
@@ -549,7 +554,7 @@ public `@tencent-connect/qqbot-nodejs` source; the official Node.js SDK is not u
 is not distributed. Its MIT license is in `licenses\QQBOT-NODEJS-MIT.txt` and
 `THIRD-PARTY-NOTICES.txt`.
 
-`QQTurn` atomically updates the same UI message on the first chunk of each text segment, about once per second during continuous output and at step boundaries. Completion, cancellation and errors trigger an immediate save. On disk, drafts are marked interrupted. The active Agent runtime supplies a live snapshot on read. CLI reasoning updates use public `item.completed` summaries. The QQ tab handles progress separately from model context and the final reply sent to QQ. All text sent to QQ prefers Markdown; if sending raises an error, it falls back to plain text. The QQ tab's **Workspaces and sessions** sidebar reuses the Agent tab's collapse/expand, drag-to-resize and remembered-collapse layout.
+`QQTurn` atomically updates the same UI message on the first chunk of each text segment, about once per second during continuous output and at step boundaries. Completion, cancellation and errors trigger an immediate save. On disk, drafts are marked interrupted. The active Agent runtime supplies a live snapshot on read. CLI reasoning updates use public `item.completed` summaries. The QQ tab handles progress separately from model context and the final reply sent to QQ. The QQ tab also shows context usage, cache hit rates, input/output token counts and AI answer action bars; context injections and compaction reuse Agent step cards. All text sent to QQ prefers Markdown; if sending raises an error, it falls back to plain text. The QQ tab's **Workspaces and sessions** sidebar reuses the Agent tab's collapse/expand, drag-to-resize and remembered-collapse layout.
 
 QQ image messages are downloaded from the event's `attachments`, converted to `image_url` data-URL content blocks for `/api/agent/chat`, and saved with the user message in QQ session history; up to 4 images per message, 12 MiB each. The current session model must declare image input (enable it for API models, Ollama vision models are detected automatically); Codex CLI images are written to temporary files and passed through `codex exec --image`.
 

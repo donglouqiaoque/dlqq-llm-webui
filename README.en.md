@@ -60,7 +60,7 @@ For a source checkout, first run `script\compile_start\compile_start_exe.bat` (a
 automation) to build `.runtime\start.exe`; the release package already includes it.
 Double-click `.runtime\start.exe`; the browser opens the local console at an address like
 `http://127.0.0.1:49134/?t=...`. If the port is busy it does not switch silently: it asks for a
-new port, and an empty Enter exits. Twelve tabs:
+new port, and an empty Enter exits. Fourteen tabs:
 
 | Tab | What it does |
 |---|---|
@@ -73,6 +73,7 @@ new port, and an empty Enter exits. Twelve tabs:
 | Server | run a local OpenAI-compatible bridge; every request shows up on the page in real time |
 | Environment | inspect the project Python and accelerators, install / update torch / numpy / transformers; show the last RAGFlow status from startup or the RAG tab |
 | Config | edit `properties\*.properties` in a form; comments and key order are preserved |
+| Data migration | scan an old application root and migrate sessions, config, attachments, QQ/default workspaces, with optional model weights and corpora; back up current overwritten data first and restart WebUI afterwards |
 | Signature | compute or verify SHA-256 for the standard weight file in every `model\<name>\` |
 | MCP | configure STDIO / HTTP MCP servers and inspect their tool lists |
 | RAG | configure a RAGFlow address, port and API key environment variable; test the connection and load datasets; use the Workflow tab to control retrieval and the Logs tab to inspect each retrieval flow |
@@ -317,6 +318,15 @@ Use the **Chat** tab:
 - assistant replies are rendered as Markdown, including `$...$` and `$$...$$` math via local KaTeX;
   user messages and steering messages are also rendered as Markdown, including code blocks,
   tables, lists and safe links;
+  every user message and AI answer offers **Show raw / Show Markdown / Copy raw**;
+  the buttons are folded by default and expand when the message is clicked; on both non-final
+  and final AI answers only the buttons fold, while the answer text stays visible; empty answers
+  still expose the actions; the final AI answer also shows this turn's cache hit rate and
+  input/output token counts;
+- the header shows the current version and whether it is a **stable** or **preview** build;
+- a **Data migration** tab scans an old application directory and migrates sessions, configuration,
+  attachments, the QQ root workspace and the default Agent workspace, with optional model weights
+  and corpora. Current data that would be overwritten is backed up first; restart WebUI afterwards;
 - API models (including Ollama) combine the model and thinking level into one composer button
   based on detected metadata; local models do not show a thinking level. The first thinking
   option, `Default`, sends no thinking parameter and lets the provider use its own default; only
@@ -847,7 +857,7 @@ code\                   all Python
   model.py              GPT-2 wrapper (transformers)
   model_signature.py    weight SHA-256 signatures (stdlib only)
 web\                    frontend served by webui.py
-  index.html            twelve tabs: train / chat / Agent / QQ / API / server / environment / config / signature / MCP / RAG / credits;
+  index.html            fourteen tabs: train / chat / Agent / QQ / API / CLI / service / environment / config / data migration / signature / MCP / RAG / credits;
                         HTML structure only; styles and scripts are external files
   assert\
     css\
@@ -1113,7 +1123,7 @@ Connection and retrieval steps:
   stored.
 
 The RAGFlow server address, API key permissions and datasets must be prepared on the RAGFlow side.
-At WebUI startup the boot overlay shows per-step progress (Python, RAGFlow, MCP, API models, CLI environment and models);
+At WebUI startup the boot overlay shows per-step progress (Python, RAGFlow, MCP, API models, CLI environment and models, and restoring the last tab and page history);
 the **Skip detection** button enters the UI immediately without waiting for the remaining checks.
 after RAGFlow is checked, the Environment page shows the dataset names and the RAG tab's dataset
 list is populated as well. Press **Test connection / load knowledge bases** on the RAG tab to
@@ -1125,7 +1135,7 @@ to that model, not this WebUI connection.
 
 ### Connect a QQ bot (optional)
 
-The **QQ** tab connects the local Agent to an official QQ bot:
+The **QQ** tab connects the local Agent to an official QQ bot. It uses three panes — **Config / Chat / Logs**: Config holds start/stop, default model, root and credential variables; Chat holds the workspace tree, current session and messages; Logs shows runtime logs.
 
 1. create a bot on the QQ Open Platform and set its AppID/AppSecret environment variables before
    starting WebUI, for example `QQ_BOT_APP_ID` / `QQ_BOT_APP_SECRET`; the page stores only the
@@ -1142,7 +1152,7 @@ Ask the bot in a group or private chat to “send me `report.pdf` from this work
 
 Every QQ turn also registers the `qq_send_reply` tool for sending a text message to the current chat. Under `/show simple` the automatic final answer is suppressed and only messages emitted by this tool are sent.
 
-The QQ tab shows the active reply in real time, including incoming reasoning, tool calls and answer text. Codex CLI updates appear when it emits a public summary or returns a call result. Refreshing the page or returning to a session restores its current progress. Reasoning and tool calls are collapsed by default; expand the turn header to view them. The QQ chat receives the final reply and any attachments sent by the bot. All text sent to QQ prefers Markdown messages; if the API raises an error, it falls back to plain text.
+The QQ tab shows the active reply in real time, including incoming reasoning, tool calls and answer text. Its status dock shows context usage, turn/session cache hit rates and input/output token counts; context injections and compaction use the same step cards as the Agent tab. Codex CLI updates appear when it emits a public summary or returns a call result. Refreshing the page or returning to a session restores its current progress. Reasoning and tool calls are collapsed by default; expand the turn header to view them. The QQ chat receives the final reply and any attachments sent by the bot. All text sent to QQ prefers Markdown messages; if the API raises an error, it falls back to plain text.
 
 All group messages are always received; there is no **require @ in groups** switch. By default every group message follows the current session reply mode. To trigger only on mentions, send `/reply at`; stored history is then sent together with the current @ (including @all) message. Every message carries its sender's QQ user ID, and quoted messages include the quoted text and quoted author's user ID. Send `/stop` (no mention needed) to stop the current reply; no final reply is sent for that stopped turn. Receiving all group messages still requires the all-messages permission for the bot on the QQ Open Platform.
 

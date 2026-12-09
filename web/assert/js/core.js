@@ -287,7 +287,7 @@ function trainReset() {
 }
 
 const TAB_IDS = new Set(['train', 'chat', 'agent', 'qq', 'api', 'cli', 'server', 'env',
-                         'config', 'tool', 'mcp', 'rag', 'credits']);
+                         'config', 'migration', 'tool', 'mcp', 'rag', 'credits']);
 
 function persistActiveTab(tab) {
   if (!TAB_IDS.has(tab)) return;
@@ -299,12 +299,13 @@ function persistActiveTab(tab) {
 
 function activateTab(tab, options) {
   options = options || {};
+  let pending = null;
   if (!TAB_IDS.has(tab)) tab = 'train';
   if (COMPOSER_FULLSCREEN && COMPOSER_FULLSCREEN.kind !== tab) {
     exitComposerFullscreen();
   }
   const b = document.querySelector(`nav button[data-tab="${tab}"]`);
-  if (!b) return;
+  if (!b) return null;
   document.querySelectorAll('nav button').forEach(x => x.classList.remove('on'));
   document.querySelectorAll('section').forEach(x => x.classList.remove('on'));
   b.classList.add('on'); $('#' + b.dataset.tab).classList.add('on');
@@ -318,7 +319,7 @@ function activateTab(tab, options) {
     ragActivate();
   }
   if (b.dataset.tab === 'qq') {
-    qqActivate();
+    pending = qqActivate().catch(e => console.error('[QQ] 页面初始化失败', e));
   }
   if (!options.skipPersist) persistActiveTab(tab);
   if (b.dataset.tab === 'chat' || b.dataset.tab === 'agent') {
@@ -355,6 +356,7 @@ function activateTab(tab, options) {
       }
     });
   }
+  return pending;
 }
 
 document.querySelectorAll('nav button').forEach(b => b.onclick = () => {
@@ -430,7 +432,7 @@ function contentParts(content) {
 }
 
 function appendMessageImages(node, images) {
-  if (!images || !images.length) return;
+  if (!images || !images.length) return null;
   const box = el('div', 'msgimages');
   images.forEach(url => {
     const img = el('img');
@@ -441,6 +443,7 @@ function appendMessageImages(node, images) {
     box.appendChild(img);
   });
   node.appendChild(box);
+  return box;
 }
 // 把下拉切到某个配置（配置决定模型、语料与采样参数，不需要别的下拉）
 function applyConfigSelection(name) {

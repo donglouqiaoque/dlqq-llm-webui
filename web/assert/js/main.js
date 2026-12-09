@@ -45,7 +45,7 @@ function renderMsg(role, text, ts, historyIndex) {
   if (historyIndex !== undefined && historyIndex !== null) {
     wrap.dataset.historyIndex = String(historyIndex);
   }
-  const av = el('div', 'avatar', role === 'user' ? '你' : 'AI');
+  const av = el('div', 'avatar', role === 'user' ? '用户' : 'AI');
   const bubble = el('div', 'bubble');
   let think = null;
   if (role !== 'user') {
@@ -81,6 +81,8 @@ function renderMsg(role, text, ts, historyIndex) {
   bubble.appendChild(meta);
   wrap.appendChild(av);
   wrap.appendChild(bubble);
+  if (role === 'user') addUserMessageActions(bubble, body);
+  else attachAnswerActions(body);
   box.appendChild(wrap);
   $('#chatBox').scrollTop = $('#chatBox').scrollHeight;
   return { body, bubble, think };
@@ -272,11 +274,13 @@ function renderChatHistory(state) {
         a.body.dataset.raw = a.raw;
         if (typeof renderMarkdown === 'function') renderMarkdown(a.body, a.raw);
         else a.body.textContent = a.raw;
+        attachAnswerActions(a.body);
+        if (m.usage) attachAnswerStats(a, m.usage);
         out.turn.classList.remove('running');
         out.title.textContent = m.duration ? `已完成 · 用时 ${m.duration}` : '已完成';
       }
     } else {
-      agentMsg('user', m.content || '', m.ts, index, root, '你');
+      agentMsg('user', m.content || '', m.ts, index, root, '用户');
     }
   });
   HISTORY_RENDER_LOCK = false;
@@ -311,6 +315,8 @@ function renderAgentHistory(state) {
         a.body.dataset.raw = a.raw;
         if (typeof renderMarkdown === 'function') renderMarkdown(a.body, a.raw);
         else a.body.textContent = a.raw;
+        attachAnswerActions(a.body);
+        if (m.usage) attachAnswerStats(a, m.usage);
         out.turn.classList.remove('running');
         out.title.textContent = m.duration ? `已完成 · 用时 ${m.duration}` : '已完成';
       }
@@ -654,7 +660,7 @@ async function send() {
   }]);
   const root = chatStateRoot(state);
   if (root.parentNode !== $('#chatBox')) $('#chatBox').replaceChildren(root);
-  agentMsg('user', userContent, userTs, userIndex, root, '你');
+  agentMsg('user', userContent, userTs, userIndex, root, '用户');
   clearImages('chat');
   clearFiles('chat');
   updateChatContextMeter();
@@ -761,6 +767,10 @@ async function send() {
           }
           chatScrollIf(stick);
         } else if (ev[1] === 'token') {
+          if (!data.text) {
+            chatScrollIf(stick);
+            continue;
+          }
           acc += data.text;
           const a = agentEnsureAnswer(out);
           a.raw += data.text;
@@ -791,16 +801,22 @@ async function send() {
             if (!text.textContent) text.textContent = data.reasoning;
             agentUpdateThinkPreview(think);
           }
-          const a = agentEnsureAnswer(out);
-          if (data.text) a.raw = data.text;
-          flushAgentAnswers(out);
+          const a = out.answers[out.answers.length - 1];
+          if (data.text) {
+            const answer = a || agentEnsureAnswer(out);
+            answer.raw = data.text;
+          }
+          flushAgentAnswers(out, true);
+          attachTurnUsage(out, data.usage);
           if (data.usage) {
+            out.usage = data.usage;
             state.usage = data.usage;
             state.usageModel = state.model;
             if (data.session_usage) {
               state.sessionUsage = data.session_usage;
               state.sessionUsageModel = state.model;
             }
+            attachTurnUsage(out, data.usage);
             if (active) {
               chatSyncState(state);
               updateChatContextMeter();
@@ -825,11 +841,6 @@ async function send() {
       const notice = '连接中断：未收到完成事件';
       a.raw = a.raw ? a.raw + '\n\n' + notice : notice;
       flushStreamMarkdown(a.body, a.raw);
-    } else if (sawDone && !sawError && !acc && !out.failed) {
-      acc = '模型未返回内容';
-      const a = agentEnsureAnswer(out);
-      a.raw = acc;
-      flushStreamMarkdown(a.body, a.raw);
     }
     if (isActive()) updateChatContextMeter();
   } catch (e) {
@@ -852,6 +863,7 @@ async function send() {
     else if (out.failed) out.title.textContent = `失败 · 用时 ${elapsed}`;
     else if (acc) out.title.textContent = `已完成 · 用时 ${elapsed}`;
     else out.title.textContent = `未完成 · 用时 ${elapsed}`;
+    flushAgentAnswers(out, true);
     const persistedSteps = (() => {
       try { return agentCollectSteps(out); }
       catch (e) { return []; }
@@ -861,6 +873,7 @@ async function send() {
         role: 'assistant', content: acc, ts: nowStamp(),
         steps: persistedSteps, duration: elapsed,
         failed: out.failed || false,
+        usage: out.usage || null,
       });
       state.historyTotal = Math.max(state.historyTotal,
         state.historyStart + state.history.length);
@@ -916,7 +929,7 @@ function srvMsg(role, text, model, ms, reasoning) {
   const empty = box.querySelector('.empty');
   if (empty) empty.remove();
   const wrap = el('div', 'msg ' + (role === 'user' ? 'user' : 'bot'));
-  wrap.appendChild(el('div', 'avatar', role === 'user' ? '你' : 'AI'));
+  wrap.appendChild(el('div', 'avatar', role === 'user' ? '用户' : 'AI'));
   const bubble = el('div', 'bubble');
   let think = null;
   if (role !== 'user' && reasoning) {
@@ -933,6 +946,7 @@ function srvMsg(role, text, model, ms, reasoning) {
   if (role === 'user') {
     if (typeof renderMarkdown === 'function') renderMarkdown(body, text || '');
     else body.textContent = text || '';
+    body.dataset.raw = text || '';
   } else {
     body.dataset.raw = text || '';
     if (typeof renderMarkdown === 'function') renderMarkdown(body, text || '');
@@ -944,6 +958,8 @@ function srvMsg(role, text, model, ms, reasoning) {
   if (model) meta.appendChild(el('span', '', model + (ms ? ' · ' + ms + 'ms' : '')));
   bubble.appendChild(meta);
   wrap.appendChild(bubble);
+  if (role === 'user') addUserMessageActions(bubble, body);
+  else attachAnswerActions(body);
   box.appendChild(wrap);
   box.scrollTop = box.scrollHeight;
   return { body, bubble, meta, think };
@@ -1278,11 +1294,13 @@ function dismissBootMask() {
   setTimeout(() => mask.remove(), 260);
 }
 
-async function startupDetect() {
+async function startupDetect(options) {
+  options = options || {};
+  const deferDismiss = !!options.deferDismiss;
   const statusEl = $('#bootStatus');
   const progressEl = $('#bootProgress');
   const skipBtn = $('#btnBootSkip');
-  const total = 5;
+  const total = 5 + (typeof options.restore === 'function' ? 1 : 0);
   let done = 0;
   let skipped = false;
   let resolveSkip = null;
@@ -1330,39 +1348,94 @@ async function startupDetect() {
       if (skipped) break;
       await Promise.race([runStep(label, fn), skipPromise]);
     }
+    if (typeof options.restore === 'function') {
+      if (skipped) {
+        try { await options.restore(); } catch (e) { /* 跳过检测也要完成页面初始化 */ }
+      } else {
+        await Promise.race([
+          runStep('上次打开的页面', options.restore), skipPromise,
+        ]);
+      }
+    }
     if (!skipped && statusEl) {
       statusEl.textContent = '检测完成';
       await new Promise(resolve => setTimeout(resolve, 150));
     }
   } finally {
-    dismissBootMask();
+    if (!deferDismiss) dismissBootMask();
   }
+  return { skipped };
+}
+
+async function loadAppVersion() {
+  const badge = $('#appVersion');
+  if (!badge) return;
+  try {
+    const r = await api('version');
+    if (!r.ok || !r.version) return;
+    badge.textContent = `${r.version} · ${r.channel || (r.formal ? '正式版' : '预览版')}`;
+    badge.classList.toggle('formal', !!r.formal);
+    badge.classList.toggle('preview', !r.formal);
+    badge.title = r.formal
+      ? '正式版（稳定版本）'
+      : '预览版：接口和行为可能调整，不建议直接用于生产环境';
+    badge.hidden = false;
+  } catch (e) {
+    badge.hidden = true;
+  }
+}
+
+async function waitForBootPage(tab, activationPromise) {
+  if (activationPromise) {
+    try { await activationPromise; } catch (e) { /* 页面初始化失败不阻塞启动 */ }
+  }
+  if (tab === 'chat' || tab === 'agent') {
+    const sid = tab === 'chat' ? CURRENT_CHAT_SESSION : CURRENT_AGENT_SESSION;
+    const state = sid && (tab === 'chat' ? CHAT_STATES : AGENT_STATES).get(sid);
+    if (sid && (!state || !state.loaded)) {
+      try { await openSession(tab, sid); } catch (e) { /* 保留启动流程 */ }
+    }
+  }
+  // 等历史节点完成一次布局，避免启动遮罩刚消失时页面还在跳动。
+  await new Promise(resolve => requestAnimationFrame(
+    () => requestAnimationFrame(resolve)));
 }
 
 (async () => {
   updateTorchCategory('', false);   // 默认 CPU：不显示驱动版本输入
   initTrainTerm();            // xterm 必须在回填日志前初始化
   initEnvTerm();              // 环境页也用 xterm 渲染 pip 原生进度条
-  await startupDetect();      // 启动时只检测一次，之后靠用户主动检测
-  await loadConfigs();
-  await loadApiConfigs();
-  await loadMcpConfigs();
-  await loadRagConfig();
-  await loadModels();
-  await loadSessions();
-  // 恢复上次的页签/会话：链接跳转返回、浏览器刷新或重新打开页面后，
-  // 不应该重新落回训练页并丢掉 Agent 视图。
-  let savedTab = (location.hash || '').replace(/^#/, '');
-  if (!TAB_IDS.has(savedTab)) {
-    try { savedTab = localStorage.getItem('dlqq-active-tab') || 'train'; } catch (e) { savedTab = 'train'; }
+  let savedTab = 'train';
+  try {
+    await startupDetect({
+      deferDismiss: true,
+      restore: async () => {
+        await loadAppVersion();
+        await loadConfigs();
+        await loadApiConfigs();
+        await loadMcpConfigs();
+        await loadRagConfig();
+        await loadModels();
+        await loadSessions();
+        // 恢复上次的页签/会话：链接跳转返回、浏览器刷新或重新打开页面后，
+        // 不应该重新落回训练页并丢掉 Agent 视图。
+        savedTab = (location.hash || '').replace(/^#/, '');
+        if (!TAB_IDS.has(savedTab)) {
+          try { savedTab = localStorage.getItem('dlqq-active-tab') || 'train'; } catch (e) { savedTab = 'train'; }
+        }
+        const activation = activateTab(savedTab, { skipPersist: true });
+        persistActiveTab(savedTab);
+        await waitForBootPage(savedTab, activation);
+      },
+    });
+    renderSignList();           // 签名页：列出所有标准模型目录及其签名状态
+    await syncState();          // 先进来同步一次：训练/服务还在跑就把按钮和状态点亮
+    await backfillTrainLog();   // 再把之前的训练日志补回来
+    await backfillEnvLog();     // 环境页安装日志也补回来（刷新/重启浏览器不丢）
+    bindEvents();               // 然后才连 SSE，接后续增量
+  } finally {
+    dismissBootMask();
   }
-  activateTab(savedTab, { skipPersist: true });
-  persistActiveTab(savedTab);
-  renderSignList();           // 签名页：列出所有标准模型目录及其签名状态
-  await syncState();          // 先进来同步一次：训练/服务还在跑就把按钮和状态点亮
-  await backfillTrainLog();   // 再把之前的训练日志补回来
-  await backfillEnvLog();     // 环境页安装日志也补回来（刷新/重启浏览器不丢）
-  bindEvents();               // 然后才连 SSE，接后续增量
   // 浏览器 bfcache / 会话恢复时重新拉一次日志并确保 SSE 仍在
   window.addEventListener('pageshow', async () => {
     if (!es || es.readyState === 2) bindEvents();

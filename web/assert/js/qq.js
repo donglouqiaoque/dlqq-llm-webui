@@ -12,6 +12,9 @@ let qqLive = null;
 let qqHistoryPending = null;
 let qqTreeRequest = 0;
 let qqNameVersion = 0;
+let QQ_CONTEXT_DATA = null;
+let QQ_USAGE = null;
+let QQ_SESSION_USAGE = null;
 const qqNameUpdates = new Map();
 
 function qqMergePeerName(peer) {
@@ -44,13 +47,184 @@ const qqSessionCollapsed = new Set();
 
 function qqTime(ts) {
   if (!ts) return '';
-  if (typeof ts === 'string' && !Number.isFinite(Number(ts))) return ts;
+  if (typeof ts === 'string' && !Number.isFinite(Number(ts))) {
+    // 兼容旧会话里没有毫秒的时间戳。
+    return /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(ts) ? ts + '.000' : ts;
+  }
   const n = Number(ts);
   try {
-    return new Date(n * 1000).toLocaleTimeString('zh-CN', { hour12: false });
+    const d = new Date(n * 1000);
+    const p = (v, w = 2) => String(v).padStart(w, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ` +
+           `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.` +
+           `${p(d.getMilliseconds(), 3)}`;
   } catch (e) {
     return '';
   }
+}
+
+function qqStepStamp(ts, messageStamp) {
+  const raw = String(ts || '');
+  if (/^\d{4}-\d{2}-\d{2} /.test(raw)) return qqTime(raw);
+  const short = /^(\d{2}:\d{2}:\d{2})(\.\d{3})?$/.exec(raw);
+  if (short) {
+    const date = String(messageStamp || '').slice(0, 10) || nowStamp().slice(0, 10);
+    return `${date} ${short[1]}${short[2] || '.000'}`;
+  }
+  return raw;
+}
+
+function qqSenderName(data) {
+  const info = data || {};
+  if (info.sender_name) return String(info.sender_name);
+  if (info.kind === 'c2c' && info.display_name) return String(info.display_name);
+  return 'QQ用户';
+}
+
+function qqNicknameFromContent(text) {
+  const raw = String(text || '');
+  const named = /^\[QQ用户[:：]\s*([^\]]*)\]/.exec(raw);
+  if (named) return named[1].trim() || 'QQ用户';
+  const old = /^\[QQ用户ID[:：]\s*([^\]]*)\]/.exec(raw);
+  if (old) {
+    const nick = /（([^）]*)）/.exec(old[1]);
+    return (nick && nick[1].trim()) || 'QQ用户';
+  }
+  return 'QQ用户';
+}
+
+function qqSplitUserContent(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const parts = [];
+  let block = [];
+  const flush = () => {
+    if (block.length && block.join('\n').trim()) parts.push(block.join('\n').trim());
+    block = [];
+  };
+  lines.forEach(line => {
+    if (/^\[QQ用户(?:ID)?[:：]/.test(line)) {
+      flush();
+      block = [line];
+    } else {
+      block.push(line);
+    }
+  });
+  flush();
+  return parts.length ? parts : [String(text || '').trim()].filter(Boolean);
+}
+
+function qqSplitQuotePart(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  const at = lines.findIndex(line =>
+    /^\[引用(?:消息|\s+QQ用户(?:ID)?[:：])/.test(line));
+  if (at < 0) return { main: String(text || '').trim(), quote: '' };
+  return {
+    main: lines.slice(0, at).join('\n').trim(),
+    quote: lines.slice(at).join('\n').trim(),
+  };
+}
+
+function qqAppendQuoteBubble(text, images, box) {
+  const lines = String(text || '').split(/\r?\n/);
+  if (lines.length && /^\[引用/.test(lines[0])) lines.shift();
+  const bodyText = lines.join('\n').trim();
+  if (!bodyText && !(images && images.length)) return;
+  const wrap = el('div', 'qq-quote-bubble');
+  wrap.appendChild(el('div', 'qq-quote-head', '引用消息'));
+  const body = el('div', 'qq-quote-body');
+  if (bodyText) {
+    if (typeof renderMarkdown === 'function') renderMarkdown(body, bodyText);
+    else body.textContent = bodyText;
+  }
+  wrap.appendChild(body);
+  if (images && images.length) {
+    const imageBox = appendMessageImages(el('div'), images);
+    if (imageBox) wrap.appendChild(imageBox);
+  }
+  box.appendChild(wrap);
+}
+
+function qqQuoteSegments(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  if (lines.length && /^\[引用/.test(lines[0])) lines.shift();
+  const body = lines.join('\n').trim();
+  if (!body) return [];
+  const chunks = [];
+  let block = [];
+  const flush = () => {
+    const value = block.join('\n').trim();
+    if (value) chunks.push(value);
+    block = [];
+  };
+  lines.forEach(line => {
+    if (/^(?:===\s*消息\s*\d+\s*===|---\s*第\d+条\s*---)$/.test(line.trim())) {
+      flush();
+    }
+    block.push(line);
+  });
+  flush();
+  return chunks.length ? chunks : [body];
+}
+
+function qqRenderUserPart(part, ts, box, images, splitQuote = true) {
+  const split = qqSplitQuotePart(part);
+  const who = qqNicknameFromContent(part);
+  if (splitQuote && split.quote) {
+    const qImages = images || [];
+    const quoteParts = qqQuoteSegments(split.quote);
+    if (!quoteParts.length && qImages.length) {
+      agentMsg('user', qImages.map(url => ({
+        type: 'image_url', image_url: { url },
+      })), ts, null, box, '引用');
+    }
+    quoteParts.forEach((qbody, index) => {
+      const last = index === quoteParts.length - 1;
+      const attach = last ? qImages : [];
+      const qPayload = attach.length
+        ? [{ type: 'text', text: qbody }].concat(attach.map(url => ({
+            type: 'image_url', image_url: { url },
+          })))
+        : qbody;
+      agentMsg('user', qPayload, ts, null, box, '引用');
+    });
+  }
+  const mainImages = splitQuote && split.quote ? [] : (images || []);
+  const mainText = splitQuote ? split.main : part;
+  if (mainText || mainImages.length) {
+    const payload = mainImages.length
+      ? [{ type: 'text', text: mainText }].concat(mainImages.map(url => ({
+          type: 'image_url', image_url: { url },
+        })))
+      : mainText;
+    agentMsg('user', payload, ts, null, box, who);
+  }
+}
+
+function qqAppendUserHistory(content, ts, box) {
+  const parts = contentParts(content);
+  const segments = qqSplitUserContent(parts.text || '');
+  if (!segments.length) {
+    if (parts.images.length) {
+      agentMsg('user', parts.images.map(url => ({
+        type: 'image_url', image_url: { url },
+      })), ts, null, box, 'QQ用户');
+    }
+    return;
+  }
+  segments.forEach((part, index) => {
+    const images = index === segments.length - 1 ? parts.images : [];
+    // 历史消息只在显示层拆分引用，不回写原始会话内容。
+    qqRenderUserPart(part, ts, box, images, true);
+  });
+}
+
+function qqUpdateContextMeter() {
+  if (typeof statusContextValues !== 'function' ||
+      typeof renderContextMeter !== 'function') return;
+  const v = statusContextValues('qq');
+  renderContextMeter('qqContextMeter', v.used, v.total, v.output,
+                     v.contextDefault, v.outputDefault,
+                     QQ_USAGE, QQ_SESSION_USAGE);
 }
 
 function qqSetState(text, ok) {
@@ -61,11 +235,19 @@ function qqSetState(text, ok) {
 }
 
 function qqSetPane(name) {
-  QQ_PANE = name === 'log' ? 'log' : 'chat';
+  const valid = ['config', 'chat', 'log'];
+  QQ_PANE = valid.includes(name) ? name : 'config';
   document.querySelectorAll('.subtabs button[data-qq-pane]').forEach(btn => {
     btn.classList.toggle('on', btn.dataset.qqPane === QQ_PANE);
   });
+  if ($('#qqConfigPane')) {
+    $('#qqConfigPane').style.display = QQ_PANE === 'config' ? '' : 'none';
+  }
   $('#qqLayout').style.display = QQ_PANE === 'chat' ? '' : 'none';
+  if ($('#qqContextMeter')) {
+    $('#qqContextMeter').style.display = QQ_PANE === 'chat' ? '' : 'none';
+  }
+  if (QQ_PANE === 'chat') qqUpdateContextMeter();
   $('#btnQqClear').hidden = QQ_PANE !== 'log';
   if ($('#qqLog')) $('#qqLog').style.display = QQ_PANE === 'log' ? '' : 'none';
 }
@@ -89,8 +271,15 @@ function qqOnLog(entry) {
     const sid = entry.data && entry.data.session_id;
     if (entry.level === 'chat' && sid === qqSelected) {
       if (entry.data.direction === 'in') {
-        const sender = entry.data.sender ? '[QQ用户ID: ' + entry.data.sender + ']\n' : '';
-        agentMsg('user', sender + (entry.text || '（图片）'), qqTime(entry.ts), null, $('#qqChat'));
+        const text = String(entry.text || '（图片）');
+        // 真正触发 Agent 时，日志里的 text 是发送给模型的合并内容；
+        // 页面上按 [QQ用户: ...] 分段恢复成独立消息显示。
+        const parts = /^\[QQ用户[:：]/.test(text)
+          ? qqSplitUserContent(text)
+          : [`[QQ用户: ${qqSenderName(entry.data)}]\n` + text];
+        parts.forEach(part => {
+          qqRenderUserPart(part, qqTime(entry.ts), $('#qqChat'), []);
+        });
       }
     } else {
       const peer = qqSelectedPeer();
@@ -498,11 +687,19 @@ function qqOnTurn(change) {
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
   const out = live.out;
   live.seq = change.seq;
+  if (change.context) {
+    QQ_CONTEXT_DATA = change.context;
+    qqUpdateContextMeter();
+  }
+  if (change.usage) QQ_USAGE = change.usage;
+  if (change.session_usage) QQ_SESSION_USAGE = change.session_usage;
   if (change.ended) {
-    flushAgentAnswers(out);
+    flushAgentAnswers(out, true);
+    attachTurnUsage(out, QQ_USAGE);
     out.turn.classList.remove('running');
     out.title.textContent = change.label;
     qqLive = null;
+    qqUpdateContextMeter();
   } else if (change.kind === 'think') {
     const think = agentEnsureThink(out);
     const node = agentThinkText(think);
@@ -511,11 +708,21 @@ function qqOnTurn(change) {
     agentUpdateThinkPreview(think);
     if (follow) think.flow.scrollTop = think.flow.scrollHeight;
   } else if (change.kind === 'answer') {
+    if (!change.delta) return;
     const answer = agentEnsureAnswer(out);
     answer.raw += change.delta;
     scheduleStreamMarkdown(answer.body, answer.raw);
   } else if (change.items) {
-    agentRenderSavedSteps(out, change.items.map(item => ({type:'inject', item})));
+    agentRenderInjections(out, change.items);
+  } else if (change.compaction) {
+    const item = change.compaction;
+    if (item.status === 'none') {
+      out.flow.querySelectorAll('.agent-inject-step').forEach(node => {
+        if (node.dataset.compactionId === String(item.id || '')) node.remove();
+      });
+    } else {
+      agentUpsertInjectCard(out, Object.assign({kind: 'compaction'}, item));
+    }
   } else if (change.tool) {
     const old = out.flow.children[change.pos];
     agentRenderSavedSteps(out, [change.tool]);
@@ -553,10 +760,22 @@ async function qqLoadHistory() {
   qqLive = null;
   box.dataset.session = sid;
   box.replaceChildren();
+  QQ_CONTEXT_DATA = null;
+  QQ_USAGE = null;
+  QQ_SESSION_USAGE = null;
   for (const m of r.history) {
     if (!['user', 'assistant'].includes(m.role)) continue;
-    if (m.role === 'user') agentMsg('user', m.content, qqTime(m.ts), null, box);
+    m.ts = qqTime(m.ts);
+    if (Array.isArray(m.steps)) {
+      m.steps.forEach(step => {
+        if (step && step.ts) step.ts = qqStepStamp(step.ts, m.ts);
+      });
+    }
+    if (m.role === 'user') qqAppendUserHistory(m.content, m.ts, box);
     else {
+      if (m.context) QQ_CONTEXT_DATA = m.context;
+      if (m.usage) QQ_USAGE = m.usage;
+      if (m.session_usage) QQ_SESSION_USAGE = m.session_usage;
       const out = agentRenderSavedTurn(m, null, box);
       if (!m.qq_turn_id) continue;
       const expand = previous?.id === m.qq_turn_id
@@ -569,6 +788,7 @@ async function qqLoadHistory() {
     }
   }
   if (!box.childElementCount) box.append(el('div', 'empty', '暂无消息'));
+  qqUpdateContextMeter();
   box.scrollTop = stick ? box.scrollHeight : scroll;
   const last = r.history.at(-1);
   for (const change of pending) {

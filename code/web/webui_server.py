@@ -39,11 +39,32 @@ from webui_mcp import *  # noqa: F401,F403
 from webui_agent import *  # noqa: F401,F403
 from webui_runtime import *  # noqa: F401,F403
 from webui_dsh import *  # noqa: F401,F403
+import webui_migration
 
 CHAT_WEB_SEARCH_TOOL = "dlqq_deepseek_web_search"
 CHAT_WEB_FETCH_TOOL = "dlqq_deepseek_web_fetch"
 CHAT_WEB_TOOLS = (CHAT_WEB_SEARCH_TOOL, CHAT_WEB_FETCH_TOOL)
 CHAT_WEB_SEARCH_MAX_CHARS = 12000
+
+
+def _app_version_info():
+    """读取应用版本，并按版本后缀判断正式版/预览版。"""
+    path = os.path.join(ROOT, "code", "config", "version.json")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        data = {}
+    version = str(data.get("version") or "").strip()
+    formal = bool(version) and not re.search(
+        r"(?:^|[.-])(alpha|beta|rc|preview|dev|snapshot)(?:[.-]|$)",
+        version, re.I)
+    return {
+        "project_name": str(data.get("project_name") or "dlw"),
+        "version": version,
+        "formal": formal,
+        "channel": "正式版" if formal else "预览版",
+    }
 
 
 def _chat_bool(value):
@@ -724,6 +745,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True, "workspace": load_workspace()})
         elif path == "/api/models":
             self._json({"ok": True, "models": list_models()})
+        elif path == "/api/version":
+            self._json({"ok": True, **_app_version_info()})
         elif path == "/api/chat/configs":
             self._json({"ok": True, "configs": list_chat_configs()})
         elif path == "/api/service/configs":
@@ -1194,6 +1217,24 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/qq/logs/clear":
                 qq_service.QQ.clear_logs()
                 self._json({"ok": True})
+            elif path == "/api/migrate/scan":
+                try:
+                    data = webui_migration.scan_migration(body.get("path"))
+                except (ValueError, OSError) as e:
+                    return self._err(400, str(e))
+                self._json({"ok": True, **data})
+            elif path == "/api/migrate/run":
+                overwrite = body.get("overwrite", True)
+                if isinstance(overwrite, str):
+                    overwrite = overwrite.strip().lower() not in (
+                        "", "0", "false", "no", "off")
+                try:
+                    data = webui_migration.run_migration(
+                        body.get("path"), body.get("categories"),
+                        overwrite=bool(overwrite))
+                except (ValueError, OSError) as e:
+                    return self._err(400, str(e))
+                self._json({"ok": True, **data})
             elif path == "/api/sign":
                 self._sign(body)
             else:

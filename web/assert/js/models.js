@@ -387,7 +387,7 @@ function agentMsg(role, text, ts, historyIndex, container, avatar) {
     wrap.dataset.historyIndex = String(historyIndex);
   }
   wrap.appendChild(el('div', 'avatar', avatar ||
-    (role === 'user' ? (container ? 'QQ' : '你') : 'AI')));
+    (role === 'user' ? (container ? 'QQ' : '用户') : 'AI')));
   let body = null;
   let bubble = null;
   let turn = null;
@@ -410,6 +410,7 @@ function agentMsg(role, text, ts, historyIndex, container, avatar) {
     umeta.appendChild(el('span', '', ts || (container ? '' : nowStamp())));
     bubble.appendChild(umeta);
     wrap.appendChild(bubble);
+    addUserMessageActions(bubble, body);
   } else {
     turn = el('div', 'agent-turn collapsed');
     const head = el('button', 'agent-turn-head');
@@ -435,7 +436,8 @@ function agentMsg(role, text, ts, historyIndex, container, avatar) {
   }
   box.appendChild(wrap);
   host.scrollTop = host.scrollHeight;
-  return { body, bubble, turn, title, status, meta, flow, answers: [], startedAt: Date.now() };
+  return { body, bubble, turn, title, status, meta, flow, answers: [],
+           startedAt: Date.now(), qq: !!container };
 }
 
 function agentEnsureThink(out) {
@@ -461,6 +463,11 @@ function agentEnsureThink(out) {
 
 function agentEnsureAnswer(out) {
   let last = out.flow.lastElementChild;
+  while (last && (last.classList.contains('msg-actions') ||
+                  last.classList.contains('answer-stats') ||
+                  last.classList.contains('answer-time'))) {
+    last = last.previousElementSibling;
+  }
   if (!last || !last.classList.contains('agent-answer')) {
     last = el('div', 'agent-step agent-answer body');
     last.dataset.raw = '';

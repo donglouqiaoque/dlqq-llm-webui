@@ -649,7 +649,11 @@ class QQBotClient:
         mentioned = is_self_mentioned(
             event, data, self.api.app_id, True)
         reply_allowed = mentioned
-        content = re_strip_mention(content)
+        raw_content = str(content or "")
+        content = re_strip_mention(raw_content)
+        if not content.strip() and raw_content.strip():
+            # 只有 @机器人、没有正文时，把 @ 本身作为用户消息内容，避免空会话。
+            content = re.sub(r"<@!?[0-9A-Za-z]+>", "@机器人", raw_content).strip() or "@机器人"
         if not target or self._stop.is_set():
             return
         command = content.strip().split(maxsplit=1)[0].lower() if content.strip() else ""
@@ -671,6 +675,8 @@ class QQBotClient:
             display_name = data.get("group_name") or (group.get("name") if isinstance(group, dict) else "")
         else:
             display_name = data.get("channel_name")
+        sender_name = (author.get("member_nickname") or author.get("nickname")
+                       or author.get("username") or author.get("user_name") or "")
         if self.observe_name:
             try:
                 with self._profile_lock:
@@ -694,6 +700,7 @@ class QQBotClient:
                 "attachments": attachments,
                 "mentioned": bool(mentioned),
                 "display_name": None if self.observe_name else display_name,
+                "sender_name": sender_name,
                 "raw": data,
             })
         except Exception:
@@ -732,7 +739,7 @@ class QQBotClient:
                     kind, target, item["sender"], item["content"], item.get("display_name"),
                     send_file, attachments=item.get("attachments"),
                     mentioned=item.get("mentioned", True), raw=item.get("raw"),
-                    send_text=send_reply_text)
+                    sender_name=item.get("sender_name"), send_text=send_reply_text)
                 if answer:
                     send_reply_text(answer)
                     self._log("info", "已回复 QQ 消息", {

@@ -140,6 +140,7 @@ code/                   所有 Python
     webui_agent.py      模型配置、上下文估算、usage、压缩与注入辅助
     webui_dsh.py        DSH v4 会话 ZIP 导入
     qq_service.py       QQ 服务配置、Agent 调用和运行日志
+    webui_migration.py  旧版应用数据扫描、备份和迁移
     webui_runtime.py    子进程、训练日志和环境探测
   dsh_session_import.py DSH v4 会话 ZIP 解析（展示历史 / surface 模型历史 / 媒体映射）
   env_install.py        用项目 Python 安装训练 / 对话依赖
@@ -158,7 +159,7 @@ code/                   所有 Python
   model.py              GPT-2 封装（transformers）
   model_signature.py    权重 SHA-256 签名（compute / verify，纯标准库）
 web/                    前端（被 webui.py 托管，不需要单独服务器）
-  index.html            十二个页签：训练 / 对话 / Agent / QQ / API / 服务 / 环境 / 配置 / 签名 / MCP / RAG / 版权鸣谢；
+  index.html            十四个页签：训练 / 对话 / Agent / QQ / API / CLI / 服务 / 环境 / 配置 / 数据迁移 / 签名 / MCP / RAG / 版权鸣谢；
                         只保留 HTML 结构，样式和脚本全部外置
   assert/               自有前端资源
     css/
@@ -174,6 +175,7 @@ web/                    前端（被 webui.py 托管，不需要单独服务器�
       agent-chat.js     Agent 新建、压缩、发送、思考与 usage 状态
       settings.js       对话后端、环境/配置/签名页和训练启动绑定
       rag.js            RAGFlow 配置、工作流、知识库/检索测试和流程日志
+      migration.js      旧版应用数据迁移页
       qq.js             QQ 机器人配置、启停、会话和运行日志
       main.js           Chat 界面、训练控制、启动初始化和 SSE 同步
   libs/                 本地第三方前端库：xterm.js / marked / DOMPurify / KaTeX
@@ -235,7 +237,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
   历史日志回填时会去掉进度条刷新的中间帧和 ANSI，只保留最终可读内容，避免窄窗口重放出现残影。
   不额外生成进度条或心跳日志。日志目录按页面隔离：
   `train-logs\train\` / `env\` / `server\` / `chat\` / `sign\`。
-  WebUI 启动时显示逐项检测进度（Python、RAGFlow、MCP、API 模型、CLI 环境和模型）；RAGFlow 未配置 API Key 时
+  WebUI 启动时显示逐项检测进度（Python、RAGFlow、MCP、API 模型、CLI 环境和模型），最后恢复上次打开的页签并等待 Chat/Agent/QQ 页面历史加载完成；RAGFlow 未配置 API Key 时
   只显示未配置，不发网络请求，检测成功后把知识库名称写入环境页并同步 RAG 页知识库列表；
   之后训练、对话、服务启动前不重复自动检测，只有手动【检测模型】、环境页【检测环境】或 RAG 页
   【测试连接 / 拉取知识库】才重新检测。环境页的【检测环境】只检测 Python/加速器，不重复探测
@@ -263,6 +265,9 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | GET | `/api/env/ollama` | 兼容旧接口：检测 Ollama 地址、版本和模型数量（主流程已改用 API 配置） |
 | GET | `/api/configs` | 配置列表 + 解析后的键值 |
 | GET | `/api/models` | `model\` 下的标准模型目录清单（含是否已签名） |
+| GET | `/api/version` | 当前 `project_name` / `version` / `formal` / `channel`；版本后缀含 alpha/beta/rc/preview/dev 时标为预览版 |
+| POST | `/api/migrate/scan` | 扫描旧版应用根目录，返回会话、附件、配置、QQ/默认工作区、模型、语料分类的文件数和体积 |
+| POST | `/api/migrate/run` | 迁移所选旧版分类；备份当前将被覆盖的数据到 `.runtime\migration-backups\<时间戳>\`，模型/语料不备份，完成后需要重启 WebUI |
 | GET | `/api/chat/configs` | 对话下拉用：本地配置 + OpenAI 兼容 API + CLI 的对话模型（带 backend 标记） |
 | GET | `/api/service/configs` | 服务页下拉用：本地配置 + OpenAI 兼容 API + CLI 的对话 / 嵌入模型 |
 | GET | `/api/mcp/configs` | MCP 服务器配置列表（STDIO / HTTP）+ 上次检测结果 |
@@ -473,13 +478,13 @@ API Key 环境变量时，前端工具列表会显示这些工具，默认全选
 **QQ 机器人**：`qq_client.py` 用标准库实现 QQ 开放平台 access_token、WebSocket gateway
 （HELLO/Identify/心跳/重连）和 C2C/群聊消息回复；`web/qq_service.py` 管理
 `.cache/qq_bot.json`（只保存 AppID/Secret 环境变量名）、收集本机内置工具和 MCP 工具，
-并通过本机 `/api/agent/chat` 执行完整 Agent 循环后把最终回答发回 QQ。QQ 页可配置新的
+并通过本机 `/api/agent/chat` 执行完整 Agent 循环后把最终回答发回 QQ。QQ 页分为配置 / 会话 / 日志三个选项卡；可配置新的
 「新会话默认模型」及思考等级、根工作区、回复/显示策略，启停服务并按工作区查看会话。默认根目录为 `.runtime/qqbot`，每个目标 ID 对应固定的一级子目录。移动根工作区时可选 `none`（只切换路径）、`overwrite`（同名文件用旧目录覆盖，成功后清理旧目录）或 `skip`（保留目标同名文件，旧目录保留）；`force=true` 允许目标不是已有 QQ 根工作区，并在目标写入 `.dlqq-qqbot` 标记。工作区与当前会话持久化在 `.cache/qq_workspaces.json`，Agent 会话历史沿用已有存储。旧目标的首个会话保留原 ID；`/session` 命令先于模型处理。日志通过 SSE `qq-log` 实时推送并支持
 `/api/qq/logs` 回填。QQ 根路径只读，浏览按钮向 `/api/workspaces/pick` 传 `scope=qq`，选择新目录并确认后才迁移。QQ 会话复用 Agent 的消息和步骤回放组件，显式传入 QQ 容器。新回答按同一格式保存思考、工具和答案步骤。QQ 服务依赖 WebUI 内部端口和一次性 token，只在 WebUI 进程内运行。
 协议客户端参考官方 `@tencent-connect/qqbot-nodejs` 的公开源码，但运行时未使用、也未分发
 官方 Node.js SDK；其 MIT 许可证见 `licenses\QQBOT-NODEJS-MIT.txt` 和 `THIRD-PARTY-NOTICES.txt`。
 
-`QQTurn` 在每段文本首块、持续输出期间约每秒及步骤边界原子更新同一条 UI 消息。结束、停止和出错时立即保存。磁盘草稿标记为已中断，读取时由当前 Agent 运行时提供实时快照。CLI 仅转发公开的 `item.completed` 思考摘要。QQ 页的增量与模型上下文、发往 QQ 的最终回复分别处理；所有发送到 QQ 的文本优先走 Markdown，发送异常时回退为纯文本。QQ 页左侧「工作区与会话」栏复用 Agent 页的收起/展开、拖动宽度和记住收起状态的布局。
+`QQTurn` 在每段文本首块、持续输出期间约每秒及步骤边界原子更新同一条 UI 消息。结束、停止和出错时立即保存。磁盘草稿标记为已中断，读取时由当前 Agent 运行时提供实时快照。CLI 仅转发公开的 `item.completed` 思考摘要。QQ 页的增量与模型上下文、发往 QQ 的最终回复分别处理；QQ 页也显示上下文占用、缓存命中率、输入/输出 Token 和 AI 回答操作栏，上下文注入/压缩复用 Agent 步骤。所有发送到 QQ 的文本优先走 Markdown，发送异常时回退为纯文本。QQ 页左侧「工作区与会话」栏复用 Agent 页的收起/展开、拖动宽度和记住收起状态的布局。
 
 QQ 图片消息从事件的 `attachments` 下载，转成 `image_url` data URL 内容块交给 `/api/agent/chat`，并随用户消息写入 QQ 会话历史；最多 4 张、单张 12 MiB。当前会话模型必须声明图片输入（API 模型设置勾选图片、Ollama 视觉模型自动识别）；Codex CLI 图片写入临时文件并传给 `codex exec --image`。
 

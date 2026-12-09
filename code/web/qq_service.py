@@ -235,19 +235,29 @@ def _qq_message_elements(raw):
     return texts, author, attachments
 
 
+def _qq_stamp():
+    """QQ 页面时间戳：与 Agent 的 nowStamp 一致，带毫秒。"""
+    now = time.time()
+    return (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(now))
+            + f".{int(now * 1000) % 1000:03d}")
+
+
 class QQTurn:
     """将 Agent 的事件流同步到 QQ 页，按同一轮次 ID 更新会话末尾的消息。"""
     def __init__(self, wid, sid):
         self.wid = wid
         self.sid = sid
         self.id = uuid.uuid4().hex
-        self.ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        self.ts = _qq_stamp()
         self.lock = threading.RLock()
         self.seq = 0
         self.ended = False
         self.last_save = 0
         self.steps = []
         self.tools = {}
+        self.context = None
+        self.usage = None
+        self.session_usage = None
 
     def publish(self, **change):
         HUB.push("qq-turn", {"workspace_id": self.wid, "session_id": self.sid,
@@ -263,7 +273,7 @@ class QQTurn:
             if event in ("done", "error"):
                 self.finish(event, data)
                 return
-            stamp = time.strftime("%H:%M:%S")
+            stamp = _qq_stamp()
             force = True
             if event in ("token", "reasoning"):
                 kind = "answer" if event == "token" else "think"
@@ -279,8 +289,48 @@ class QQTurn:
                 items = data.get("items") or []
                 if not items:
                     return
-                self.steps.extend({"type": "inject", "item": item} for item in items)
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    item_id = str(item.get("id") or "")
+                    if item.get("kind") == "compaction" and item_id:
+                        existing = next(
+                            (step for step in self.steps
+                             if step.get("type") == "inject"
+                             and isinstance(step.get("item"), dict)
+                             and step["item"].get("kind") == "compaction"
+                             and str(step["item"].get("id") or "") == item_id),
+                            None)
+                        if existing:
+                            existing["item"] = dict(item)
+                            continue
+                    self.steps.append({"type": "inject", "item": item})
                 change = {"items": items}
+            elif event == "compaction":
+                item_id = str(data.get("id") or "")
+                if not item_id:
+                    return
+                status = str(data.get("status") or "running")
+                item = {"kind": "compaction", "id": item_id,
+                        "status": status, "mode": data.get("mode") or "summary"}
+                existing = next(
+                    (step for step in self.steps
+                     if step.get("type") == "inject"
+                     and isinstance(step.get("item"), dict)
+                     and step["item"].get("kind") == "compaction"
+                     and str(step["item"].get("id") or "") == item_id),
+                    None)
+                if status == "none":
+                    if existing:
+                        self.steps.remove(existing)
+                elif existing:
+                    existing["item"].update(item)
+                else:
+                    self.steps.append({"type": "inject", "item": item})
+                change = {"compaction": item}
+            elif event == "context":
+                self.context = dict(data or {})
+                change = {"context": self.context}
             elif event in ("tool_pending", "tool", "tool_result"):
                 index = data.get("index")
                 pos = self.tools.get(index)
@@ -321,6 +371,12 @@ class QQTurn:
         message = {"role": "assistant", "ts": self.ts, "qq_turn_id": self.id,
                    "content": text or "".join(s["raw"] for s in steps if s["type"] == "answer"),
                    "steps": steps, "seq": self.seq}
+        if self.context is not None:
+            message["context"] = self.context
+        if self.usage is not None:
+            message["usage"] = self.usage
+        if self.session_usage is not None:
+            message["session_usage"] = self.session_usage
         if running:
             message["running"] = True
         elif not completed:
@@ -343,11 +399,18 @@ class QQTurn:
             self.ended = True
             self.seq += 1
             stopped = bool(data.get("stopped"))
+            if isinstance(data.get("usage"), dict):
+                self.usage = data["usage"]
+            if isinstance(data.get("session_usage"), dict):
+                self.session_usage = data["session_usage"]
             message = self.message(completed=event == "done" and not stopped,
                                    stopped=stopped, text=data.get("text"))
             self.save(message)
             self.publish(ended=True, label=message.get("label") or "已完成",
-                         pending_tools=bool(self.tools))
+                         pending_tools=bool(self.tools),
+                         context=self.context,
+                         usage=self.usage,
+                         session_usage=self.session_usage)
 
 
 def qq_history(sid):
@@ -1010,7 +1073,7 @@ class QQService:
         except (OSError, ValueError, RuntimeError, qq_client.QQError) as exc:
             return f"发送文件失败：{exc}", True
 
-    def _remember_message(self, kind, target, sender, text, display_name, raw):
+    def _remember_message(self, kind, target, sender, text, display_name, raw, sender_name=""):
         scene = _qq_scene_values(raw)
         index = str(scene.get("msg_idx") or (raw.get("id") if isinstance(raw, dict) else "") or "")
         ref_idx = str(scene.get("ref_msg_idx") or "")
@@ -1024,6 +1087,7 @@ class QQService:
             if index:
                 self._msg_index[(kind, target, index)] = {
                     "sender": sender, "display_name": display_name or "",
+                    "sender_name": sender_name or "",
                     "text": text or "",
                 }
                 if len(self._msg_index) > 2000:
@@ -1036,6 +1100,7 @@ class QQService:
             quote = {
                 "sender": (_qq_author_id(author) or cached.get("sender") or ""),
                 "display_name": (_qq_author_name(author) or cached.get("display_name") or ""),
+                "sender_name": (_qq_author_name(author) or cached.get("sender_name") or ""),
                 "text": "\n".join(texts).strip() or cached.get("text") or "",
                 "attachments": quote_attachments,
                 "ref": ref_idx,
@@ -1049,14 +1114,17 @@ class QQService:
         return f"{sender}（{display_name}）" if display_name else sender
 
     def _format_message(self, item):
-        lines = [f"[QQ用户ID: {self._actor(item.get('sender'), item.get('display_name'))}]"]
+        sender_name = str(item.get("sender_name") or "").strip()
+        display_name = str(item.get("display_name") or "").strip()
+        who = sender_name or (display_name if item.get("kind") == "c2c" else "") or "QQ用户"
+        lines = [f"[QQ用户: {who}]"]
         text = str(item.get("text") or "").strip()
         if text:
             lines.append(text)
         quote = item.get("quote")
         if isinstance(quote, dict) and (
                 quote.get("text") or quote.get("attachments") or quote.get("sender")):
-            lines.append(f"[引用 QQ用户ID: {self._actor(quote.get('sender'), quote.get('display_name'))}]")
+            lines.append("[引用消息]")
             if quote.get("text"):
                 lines.append(str(quote["text"]).strip())
             elif quote.get("attachments"):
@@ -1121,7 +1189,7 @@ class QQService:
 
     def _append_qq_message(self, wid, sid, item):
         stored = dict(item)
-        stored["ts"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        stored["ts"] = _qq_stamp()
         try:
             QQ_SPACES.append_qq_message(wid, sid, stored)
         except (OSError, ValueError):
@@ -1153,19 +1221,23 @@ class QQService:
         return
 
     def _agent_reply(self, kind, target, sender, text, display_name=None, send_file=None,
-                     attachments=None, mentioned=True, raw=None, send_text=None):
+                     attachments=None, mentioned=True, raw=None, send_text=None,
+                     sender_name=None):
         reply_sid = None
         reply_key = uuid.uuid4().hex
         wid = ""
         with self._lock:
             self._active += 1
         try:
-            quote = self._remember_message(kind, target, sender, text, display_name, raw)
-            current = {"sender": sender, "display_name": display_name or "",
+            quote = self._remember_message(kind, target, sender, text, display_name, raw,
+                                           sender_name or "")
+            current = {"kind": kind, "sender": sender, "display_name": display_name or "",
+                       "sender_name": sender_name or "",
                        "text": text, "quote": quote, "attachments": attachments or []}
             with self._lock:
                 wid, sid, _ = QQ_SPACES.route(kind, target, None, display_name)
-            meta = {"kind": kind, "target": target,
+            meta = {"kind": kind, "target": target, "display_name": display_name or "",
+                    "sender_name": sender_name or "",
                     "workspace_id": wid, "session_id": sid, "sender": sender}
             stripped = text.strip()
             if stripped.startswith("/"):

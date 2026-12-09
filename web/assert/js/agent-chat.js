@@ -594,6 +594,10 @@ async function agentSend(options) {
             : `${data.name} 已完成，继续生成…`);
           agentScrollIf(stick);
         } else if (ev[1] === 'token') {
+          if (!data.text) {
+            agentScrollIf(stick);
+            continue;
+          }
           if (turnPhase !== 'answer') setTurnPhase('answer', '');
           acc += data.text || '';
           const a = agentEnsureAnswer(out);
@@ -607,16 +611,22 @@ async function agentSend(options) {
           setTurnPhase('ended', '');
           if (data.stopped) out.failed = 'stopped';
           acc = data.text || acc;
-          const a = agentEnsureAnswer(out);
-          if (data.text) a.raw = data.text;
-          flushAgentAnswers(out);
+          const a = out.answers[out.answers.length - 1];
+          if (data.text) {
+            const answer = a || agentEnsureAnswer(out);
+            answer.raw = data.text;
+          }
+          flushAgentAnswers(out, true);
+          attachTurnUsage(out, data.usage);
           if (data.usage) {
+            out.usage = data.usage;
             state.usage = data.usage;
             state.usageModel = state.model;
             if (data.session_usage) {
               state.sessionUsage = data.session_usage;
               state.sessionUsageModel = state.model;
             }
+            attachTurnUsage(out, data.usage);
             if (active) {
               agentSyncState(state);
               updateAgentContextMeter();
@@ -640,12 +650,6 @@ async function agentSend(options) {
       const a = agentEnsureAnswer(out);
       const notice = '连接中断：未收到完成事件';
       a.raw = a.raw ? a.raw + '\n\n' + notice : notice;
-      flushStreamMarkdown(a.body, a.raw);
-    } else if (sawDone && !sawError && !acc && !out.failed && !cards.length) {
-      // 正常 done 但没有任何文本或工具结果：按空响应处理，不显示“未完成”。
-      out.failed = true;
-      const a = agentEnsureAnswer(out);
-      a.raw = '模型未返回内容';
       flushStreamMarkdown(a.body, a.raw);
     }
     if (isActive()) updateAgentContextMeter();
@@ -679,6 +683,7 @@ async function agentSend(options) {
     else if (out.failed) out.title.textContent = `失败 · 用时 ${elapsed}`;
     else if (acc) out.title.textContent = `已完成 · 用时 ${elapsed}`;
     else out.title.textContent = `未完成 · 用时 ${elapsed}`;
+    flushAgentAnswers(out, true);
     const persistedSteps = (() => {
       try { return agentCollectSteps(out); }
       catch (e) { return []; }
@@ -690,6 +695,7 @@ async function agentSend(options) {
         role: 'assistant', content: acc, ts: nowStamp(),
         steps: persistedSteps, duration: elapsed,
         failed: out.failed || false,
+        usage: out.usage || null,
       });
       state.historyTotal = Math.max(state.historyTotal,
         state.historyStart + state.history.length);
@@ -826,15 +832,22 @@ function cacheHitPercent(usage) {
 }
 
 function statusContextValues(kind) {
-  const c = kind === 'chat'
+  const isChat = kind === 'chat';
+  const isQq = kind === 'qq';
+  const c = isChat
     ? (selectedChatConfig($('#chatConfig').value) || {})
-    : (AGENT_MODELS.find(x => x.name === $('#agentModel').value) || {});
-  const data = kind === 'chat' ? CHAT_CONTEXT_DATA : AGENT_CONTEXT_DATA;
+    : (isQq
+      ? ((typeof qqModels !== 'undefined'
+          ? qqModels.find(x => x.name === $('#qqModel').value) : null) || {})
+      : (AGENT_MODELS.find(x => x.name === $('#agentModel').value) || {}));
+  const data = isChat ? CHAT_CONTEXT_DATA
+    : (isQq ? (typeof QQ_CONTEXT_DATA !== 'undefined' ? QQ_CONTEXT_DATA : null)
+      : AGENT_CONTEXT_DATA);
   const total = Number(data ? data.total : (c.context || 1000000)) || 1000000;
   const output = Number(data ? data.output : (c.output || 256000)) || 0;
   let used = data ? Math.max(0, Number(data.used) || 0) : 0;
   if (!data) {
-    used = estimateMessagesTokens(kind === 'chat' ? HISTORY : AGENT_HISTORY);
+    used = isChat ? estimateMessagesTokens(HISTORY) : 0;
     if (kind === 'agent') {
       let chars = 0;
       agentSelectedToolObjects().forEach(tool => {
@@ -868,8 +881,10 @@ function usageDetailHTML(label, usage) {
 }
 
 function openStatusDetail(kind, anchor, which) {
-  const usage = kind === 'chat' ? CHAT_USAGE : AGENT_USAGE;
-  const sessionUsage = kind === 'chat' ? CHAT_SESSION_USAGE : AGENT_SESSION_USAGE;
+  const usage = kind === 'chat' ? CHAT_USAGE
+    : (kind === 'qq' ? QQ_USAGE : AGENT_USAGE);
+  const sessionUsage = kind === 'chat' ? CHAT_SESSION_USAGE
+    : (kind === 'qq' ? QQ_SESSION_USAGE : AGENT_SESSION_USAGE);
   const pop = el('div', 'popmenu');
   const detail = el('div', 'popdetail');
   if (which === 'context') {
@@ -901,9 +916,11 @@ function openStatusDetail(kind, anchor, which) {
 
 function renderContextMeter(id, used, total, output, contextDefault, outputDefault,
                             cacheUsage, sessionUsage) {
+  if (id && id[0] !== '#') id = '#' + id;
   const box = $(id);
   if (!box) return;
-  const kind = id.indexOf('chat') >= 0 ? 'chat' : 'agent';
+  const kind = id.indexOf('chat') >= 0 ? 'chat'
+    : (id.indexOf('qq') >= 0 ? 'qq' : 'agent');
   total = Number(total) || 1000000;
   used = Math.max(0, Number(used) || 0);
   const pct = Math.max(0, Math.min(100, used / total * 100));
@@ -922,7 +939,10 @@ function renderContextMeter(id, used, total, output, contextDefault, outputDefau
   const cachePctSession = cacheHitPercent(sessionUsage);
   const selected = kind === 'agent'
     ? (AGENT_MODELS.find(x => x.name === $('#agentModel').value) || {})
-    : (selectedChatConfig($('#chatConfig').value) || {});
+    : (kind === 'qq'
+      ? ((typeof qqModels !== 'undefined'
+          ? qqModels.find(x => x.name === $('#qqModel').value) : null) || {})
+      : (selectedChatConfig($('#chatConfig').value) || {}));
   const ollamaBackend = selected.backend === 'ollama';
   box.appendChild(el('span', 'docksep'));
   const cache = el('button', 'dockitem dockcache');
