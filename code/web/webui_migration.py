@@ -2,21 +2,25 @@
 r"""旧版应用数据迁移。
 
 把旧版 dlqq-llm 应用根目录里的用户数据复制到当前 WebUI 根目录。
-只允许迁移下面固定白名单里的路径，任何来自请求的字符串都不会直接当路径使用：
+只允许迁移 CATEGORY_DEFS 白名单里的路径，任何来自请求的字符串都不会直接当路径使用：
     · 旧版路径只作为“根目录”校验，必须含 code\train.py 或 code\config\version.json；
-    · 分类、条目全部写死在 CATEGORY_DEFS 里，复制目标由当前工程根拼接得到；
+    · 常规分类的条目写死在 CATEGORY_DEFS 里；会话、工作区、QQ 和默认工作区文件
+      通过受限的语义迁移逻辑处理；
     · 目录里的符号链接如果指向旧版根目录之外，直接跳过，不跟随。
 
-备份：会话、配置（含 properties\ 训练参数）、QQ 根工作区、默认 Agent 工作区
-在覆盖前先复制到 .runtime\migration-backups\<时间戳>\；模型和语料体积大，
-不备份，直接合并复制。训练缓存（train-logs\、data-*.bin、meta-*.json）始终跳过。
+备份：properties、附件、配置、会话、QQ 和默认 Agent 工作区在覆盖前先复制到
+.runtime\migration-backups\<时间戳>\；模型、语料和训练缓存默认体积大，不备份。
+训练缓存只有勾选“缓存文件”分类时才复制，其他分类仍然跳过。
 """
 import fnmatch
 import glob
+import hashlib
+import json
 import os
 import shutil
 import threading
 import time
+from pathlib import Path
 
 from webui_state import *  # noqa: F401,F403
 
@@ -26,7 +30,7 @@ OLD_ROOT_MARKERS = (
     os.path.join("code", "config", "version.json"),
 )
 MIGRATION_BACKUP_ROOT = os.path.join(ROOT, ".runtime", "migration-backups")
-# 训练缓存不迁移：切词日志、numpy 缓存和对应 meta 文件。
+# 训练缓存分类启用时必须允许这些文件，其他分类仍然跳过它们。
 TRAIN_CACHE_DIRS = frozenset({"train-logs"})
 TRAIN_CACHE_FILES = ("data-*.bin", "meta-*.json")
 # 同一时间只允许一个迁移任务，避免两个请求互相覆盖目标目录。
@@ -39,7 +43,6 @@ _CACHE_CONFIG_FILES = (
     ".cache/mcp_servers.json",
     ".cache/mcp_status.json",
     ".cache/qq_bot.json",
-    ".cache/qq_workspaces.json",
     ".cache/ragflow.json",
     ".cache/ragflow-trace.jsonl",
     ".cache/api_test.json",
@@ -49,57 +52,8 @@ _CACHE_CONFIG_FILES = (
 # 白名单分类。entries 里每项是 (类型, 相对旧版根目录的路径)：
 #   file = 单个文件，dir = 整个目录，glob = 只匹配一级文件（不递归）。
 # backup=True 的分类在复制前先备份当前工程里的同名数据。
+# 会话、工作区、QQ 和默认工作区文件由 custom 类型单独处理。
 CATEGORY_DEFS = (
-    {
-        "key": "sessions",
-        "label": "会话与工作区",
-        "path": ".cache/session-*.json、.cache/workspaces.json、"
-                ".cache/workspace.json、.cache/session_backups",
-        "entries": (
-            ("glob", ".cache/session-*.json"),
-            ("file", ".cache/workspaces.json"),
-            ("file", ".cache/workspace.json"),
-            ("dir", ".cache/session_backups"),
-        ),
-        "default": True,
-        "backup": True,
-    },
-    {
-        "key": "attachments",
-        "label": "附件与导入媒体",
-        "path": ".cache/attachments、.cache/dsh_imports",
-        "entries": (
-            ("dir", ".cache/attachments"),
-            ("dir", ".cache/dsh_imports"),
-        ),
-        "default": True,
-        "backup": True,
-    },
-    {
-        "key": "config",
-        "label": "配置与训练参数",
-        "path": ".cache 下的 API/MCP/QQ/RAG 配置、properties/",
-        "entries": tuple(("file", rel) for rel in _CACHE_CONFIG_FILES)
-                   + (("dir", "properties"),),
-        "default": True,
-        "backup": True,
-    },
-    {
-        "key": "qq_workspace",
-        "label": "QQ 根工作区",
-        "path": ".runtime/qqbot",
-        "entries": (("dir", ".runtime/qqbot"),),
-        "default": True,
-        "backup": True,
-    },
-    {
-        "key": "default_workspace",
-        "label": "默认 Agent 工作区",
-        "path": ".runtime/default_workspace",
-        "entries": (("dir", ".runtime/default_workspace"),),
-        "default": True,
-        "backup": True,
-    },
     {
         "key": "model",
         "label": "模型权重",
@@ -117,6 +71,92 @@ CATEGORY_DEFS = (
         "default": False,
         "backup": False,
         "large": True,
+    },
+    {
+        "key": "properties",
+        "label": "模型配置文件（properties）",
+        "path": "properties/",
+        "entries": (("dir", "properties"),),
+        "default": True,
+        "backup": True,
+    },
+    {
+        "key": "chat",
+        "label": "对话会话",
+        "path": ".cache/session-*.json 中的对话页会话",
+        "entries": (),
+        "default": True,
+        "backup": True,
+        "custom": "chat",
+    },
+    {
+        "key": "attachments",
+        "label": "附件与导入媒体",
+        "path": ".cache/attachments、.cache/dsh_imports",
+        "entries": (
+            ("dir", ".cache/attachments"),
+            ("dir", ".cache/dsh_imports"),
+        ),
+        "default": True,
+        "backup": True,
+    },
+    {
+        "key": "agent_nondefault",
+        "label": "Agent 非默认工作区（会话 + 工作区，不迁移文件）",
+        "path": ".cache/session-*.json、.cache/workspaces.json 中的非默认工作区",
+        "entries": (),
+        "default": True,
+        "backup": True,
+        "custom": "agent_nondefault",
+    },
+    {
+        "key": "agent_default",
+        "label": "Agent 默认工作区会话",
+        "path": ".cache/session-*.json、.cache/workspaces.json 中的默认工作区",
+        "entries": (),
+        "default": True,
+        "backup": True,
+        "custom": "agent_default",
+    },
+    {
+        "key": "agent_default_files",
+        "label": "Agent 默认工作区文件",
+        "path": ".runtime/default_workspace",
+        "entries": (),
+        "default": False,
+        "backup": True,
+        "custom": "default_files",
+    },
+    {
+        "key": "qq",
+        "label": "QQ 机器人（根工作区 + 会话 + 工作区）",
+        "path": "旧工程 .cache/qq_workspaces.json 记录的 QQ 根工作区",
+        "entries": (),
+        "default": True,
+        "backup": True,
+        "custom": "qq",
+    },
+    {
+        "key": "cache",
+        "label": "缓存文件",
+        "path": ".cache/data-*.bin、.cache/meta-*.json、.cache/train-logs/",
+        "entries": (
+            ("glob", ".cache/data-*.bin"),
+            ("glob", ".cache/meta-*.json"),
+            ("dir", ".cache/train-logs"),
+        ),
+        "default": False,
+        "backup": False,
+        "large": True,
+        "allow_blocked": True,
+    },
+    {
+        "key": "config",
+        "label": "配置文件（API / MCP / QQ / RAG）",
+        "path": ".cache 下的配置文件（不含 qq_workspaces.json）",
+        "entries": tuple(("file", rel) for rel in _CACHE_CONFIG_FILES),
+        "default": True,
+        "backup": True,
     },
 )
 
@@ -146,7 +186,7 @@ def _within(path, base):
 
 
 def _blocked_name(name):
-    """训练缓存文件名/目录名，扫描和复制都跳过。"""
+    """训练缓存文件名/目录名；非缓存分类扫描和复制时跳过。"""
     low = str(name or "").casefold()
     if low in TRAIN_CACHE_DIRS:
         return True
@@ -170,7 +210,7 @@ def _file_size(path):
         return 0
 
 
-def _walk_files(src_dir, base_root):
+def _walk_files(src_dir, base_root, allow_blocked=False):
     """递归列出目录里的真实文件；跳过训练缓存和越界符号链接。"""
     out = []
     pending = [src_dir]
@@ -181,7 +221,7 @@ def _walk_files(src_dir, base_root):
         except OSError:
             continue
         for name in names:
-            if _blocked_name(name):
+            if not allow_blocked and _blocked_name(name):
                 continue
             full = os.path.join(current, name)
             if _is_link_escape(base_root, full):
@@ -211,15 +251,403 @@ def _resolve_old_root(raw_path):
     return old_root
 
 
+# ---------------------------------------------------------------- 语义迁移辅助
+def _read_json_file(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _write_json_file(path, data):
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = path + f".tmp.{os.getpid()}.{threading.get_ident()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def _workspace_id_for(path):
+    from webui_sessions import workspace_id
+    return workspace_id(path)
+
+
+def _legacy_workspace_id_for(path):
+    return hashlib.sha256(os.path.abspath(path).encode("utf-8")).hexdigest()[:16]
+
+
+def _old_absolute(old_root, path):
+    raw = str(path or "").strip()
+    if not raw:
+        return ""
+    return raw if os.path.isabs(raw) else os.path.abspath(
+        os.path.join(old_root, os.path.expanduser(raw)))
+
+
+def _old_workspace_records(old_root):
+    """读取旧工程工作区注册表，兼容单工作区 workspace.json。"""
+    for rel in (".cache/workspaces.json", ".cache/workspace.json"):
+        data = _read_json_file(_join_rel(old_root, rel))
+        if not data:
+            continue
+        if isinstance(data.get("workspaces"), list):
+            records = []
+            for item in data["workspaces"]:
+                if (isinstance(item, dict) and item.get("id")
+                        and item.get("path")):
+                    records.append({
+                        "id": str(item.get("id")),
+                        "path": _old_absolute(old_root, item.get("path")),
+                        "title": str(item.get("title") or "").strip(),
+                        "created_at": item.get("created_at"),
+                        "updated_at": item.get("updated_at"),
+                    })
+            if records:
+                return records
+        elif data.get("id") and data.get("path"):
+            return [{
+                "id": str(data.get("id")),
+                "path": _old_absolute(old_root, data.get("path")),
+                "title": str(data.get("title") or "").strip(),
+                "created_at": data.get("created_at"),
+                "updated_at": data.get("updated_at"),
+            }]
+    return []
+
+
+def _old_workspace_context(old_root):
+    """确定旧默认工作区、非默认工作区和旧/新 workspace_id 映射。"""
+    records = _old_workspace_records(old_root)
+    old_root_key = os.path.normcase(_real(old_root))
+    default_dir_key = os.path.normcase(_real(
+        os.path.join(old_root, ".runtime", "default_workspace")))
+    default = None
+    for item in records:
+        try:
+            key = os.path.normcase(_real(item["path"]))
+        except OSError:
+            continue
+        if key == default_dir_key:
+            default = item
+            break
+    if default is None:
+        for item in records:
+            try:
+                if os.path.normcase(_real(item["path"])) == old_root_key:
+                    default = item
+                    break
+            except OSError:
+                continue
+    if default is None:
+        for item in records:
+            if item.get("title") == "默认工作区":
+                default = item
+                break
+    if default is None and records:
+        default = records[0]
+
+    default_ids = set()
+    default_source = ""
+    default_paths = set()
+    if default is not None:
+        default_ids.add(default["id"])
+        default_source = default["path"]
+        default_paths.add(os.path.normcase(_real(default["path"])))
+        if os.path.normcase(_real(default["path"])) == old_root_key:
+            default_ids.add(_legacy_workspace_id_for(old_root))
+    else:
+        default_source = _old_absolute(
+            old_root, os.path.join(old_root, ".runtime", "default_workspace"))
+    default_paths.add(default_dir_key)
+    default_paths.add(old_root_key)
+    if default_source:
+        default_ids.add(_workspace_id_for(default_source))
+    default_ids.add(_legacy_workspace_id_for(old_root))
+
+    nondefault = []
+    for item in records:
+        if item is default:
+            continue
+        try:
+            key = os.path.normcase(_real(item["path"]))
+        except OSError:
+            key = os.path.normcase(os.path.abspath(item["path"]))
+        if key in default_paths:
+            continue
+        nondefault.append(item)
+
+    current_default_id = _workspace_id_for(DEFAULT_WORKSPACE_DIR)
+    return {
+        "records": records,
+        "default": default,
+        "default_ids": default_ids,
+        "default_source": default_source,
+        "default_paths": default_paths,
+        "nondefault": nondefault,
+        "current_default_id": current_default_id,
+    }
+
+
+def _old_session_files(old_root):
+    out = []
+    for path in sorted(glob.glob(_join_rel(old_root, ".cache/session-*.json"))):
+        data = _read_json_file(path)
+        if data and data.get("id"):
+            out.append((path, data))
+    return out
+
+
+def _session_kind(data):
+    return "agent" if data.get("kind") == "agent" else "chat"
+
+
+def _session_workspace(data):
+    return str(data.get("workspace_id") or "")
+
+
+def _is_qq_session(data):
+    return _session_workspace(data).startswith("qq-")
+
+
+def _session_category(data, context):
+    """返回 chat / agent_default / agent_nondefault / qq / None。"""
+    wid = _session_workspace(data)
+    if wid.startswith("qq-"):
+        return "qq"
+    if _session_kind(data) != "agent":
+        return "chat"
+    if not wid or wid in context["default_ids"]:
+        return "agent_default"
+    if any(item["id"] == wid for item in context["nondefault"]):
+        return "agent_nondefault"
+    return None
+
+
+def _session_id_from_path(path):
+    name = os.path.basename(path)
+    if name.startswith("session-") and name.endswith(".json"):
+        value = name[len("session-"):-len(".json")]
+        if len(value) == 32 and all(c in "0123456789abcdef" for c in value.lower()):
+            return value
+    return ""
+
+
+def _copy_session_file(src, dest, data, overwrite):
+    """按同名冲突策略复制会话；data 是可能改写 workspace_id 后的内容。"""
+    if os.path.exists(dest) and not overwrite:
+        return {"files": 0, "bytes": 0, "skipped": 1, "written": False}
+    old = _read_json_file(dest)
+    if old is None or overwrite:
+        _write_json_file(dest, data)
+    return {
+        "files": 1,
+        "bytes": _file_size(src),
+        "skipped": 0,
+        "written": True,
+    }
+
+
+def _merge_workspaces_for_migration(old_root, context, selected, overwrite):
+    """把旧非默认工作区合并到当前注册表，并把旧默认工作区归到当前默认路径。"""
+    from webui_sessions import (load_workspace_registry,
+                                save_workspace_registry, workspace_id)
+    reg = load_workspace_registry()
+    workspaces = reg.get("workspaces")
+    if not isinstance(workspaces, list):
+        workspaces = []
+
+    default_key = os.path.normcase(_real(DEFAULT_WORKSPACE_DIR))
+    current_default = None
+    kept = []
+    original_count = len(workspaces)
+    for item in workspaces:
+        if not isinstance(item, dict) or not item.get("id") or not item.get("path"):
+            continue
+        try:
+            key = os.path.normcase(_real(item["path"]))
+        except OSError:
+            key = os.path.normcase(os.path.abspath(item["path"]))
+        if key in context["default_paths"] and key != default_key:
+            continue
+        if key == default_key:
+            current_default = item
+            continue
+        kept.append(item)
+    changed = len(kept) != original_count
+
+    if current_default is None:
+        current_default = {
+            "id": context["current_default_id"],
+            "path": os.path.abspath(DEFAULT_WORKSPACE_DIR),
+            "title": "默认工作区",
+        }
+        changed = True
+    else:
+        changed = bool(changed or current_default.get("id") != context["current_default_id"]
+                       or os.path.normcase(_real(current_default.get("path")))
+                       != default_key)
+        current_default["id"] = context["current_default_id"]
+        current_default["path"] = os.path.abspath(DEFAULT_WORKSPACE_DIR)
+        if not current_default.get("title"):
+            current_default["title"] = "默认工作区"
+
+    existing = {}
+    for item in kept:
+        existing[os.path.normcase(_real(item["path"]))] = item
+    id_map = {}
+    if "agent_nondefault" in selected:
+        for item in context["nondefault"]:
+            path = item["path"]
+            new_id = workspace_id(path)
+            try:
+                key = os.path.normcase(_real(path))
+            except OSError:
+                key = os.path.normcase(os.path.abspath(path))
+            target = existing.get(key)
+            if target is None:
+                target = dict(item)
+                target["id"] = new_id
+                target["path"] = os.path.abspath(path)
+                target["title"] = item.get("title") or os.path.basename(path)
+                kept.append(target)
+                existing[key] = target
+                changed = True
+            else:
+                if overwrite and item.get("title"):
+                    target["title"] = item["title"]
+                    changed = True
+            id_map[item["id"]] = target["id"]
+
+    for old_id in context["default_ids"]:
+        id_map[old_id] = context["current_default_id"]
+
+    workspaces = kept + [current_default]
+    # 去除重复路径，保留最后的默认工作区。
+    unique = {}
+    for item in workspaces:
+        try:
+            key = os.path.normcase(_real(item["path"]))
+        except OSError:
+            key = os.path.normcase(os.path.abspath(item["path"]))
+        unique[key] = item
+    workspaces = list(unique.values())
+    reg["workspaces"] = workspaces
+
+    last = reg.get("last_agent_session")
+    if not isinstance(last, dict):
+        last = {}
+    for old_id, new_id in id_map.items():
+        if old_id == new_id:
+            continue
+        if old_id in last:
+            if not last.get(new_id):
+                last[new_id] = last[old_id]
+            last.pop(old_id, None)
+            changed = True
+    reg["last_agent_session"] = last
+    if reg.get("last_agent_workspace") not in {w.get("id") for w in workspaces}:
+        reg["last_agent_workspace"] = context["current_default_id"]
+        changed = True
+    if changed:
+        save_workspace_registry(reg)
+    return reg, id_map
+
+
+def _copy_migrated_sessions(old_root, context, selected, overwrite, id_map):
+    stats = {"chat": {"files": 0, "bytes": 0, "skipped": 0},
+             "agent_nondefault": {"files": 0, "bytes": 0, "skipped": 0},
+             "agent_default": {"files": 0, "bytes": 0, "skipped": 0},
+             "qq": {"files": 0, "bytes": 0, "skipped": 0}}
+    for src, data in _old_session_files(old_root):
+        cat = _session_category(data, context)
+        if cat not in selected or cat not in stats:
+            continue
+        sid = _session_id_from_path(src)
+        if not sid:
+            continue
+        content = data
+        if cat == "agent_default":
+            content = dict(data)
+            content["workspace_id"] = context["current_default_id"]
+        elif cat == "agent_nondefault":
+            old_wid = _session_workspace(data)
+            new_wid = id_map.get(old_wid)
+            if not new_wid:
+                continue
+            content = dict(data)
+            content["workspace_id"] = new_wid
+        dest = os.path.join(CACHE_DIR, f"session-{sid}.json")
+        item = _copy_session_file(src, dest, content, bool(overwrite))
+        for key in ("files", "bytes", "skipped"):
+            stats[cat][key] += item.get(key, 0)
+    return stats
+
+
+def _scan_semantic_categories(old_root, context):
+    """扫描会话、默认工作区文件、QQ 和 Agent 工作区。"""
+    sessions = _old_session_files(old_root)
+    counts = {key: {"count": 0, "bytes": 0}
+              for key in ("chat", "agent_nondefault", "agent_default", "qq")}
+    for path, data in sessions:
+        cat = _session_category(data, context)
+        if cat in counts:
+            counts[cat]["count"] += 1
+            counts[cat]["bytes"] += _file_size(path)
+
+    default_source = context["default_source"]
+    default_exists = bool(default_source and os.path.isdir(default_source))
+    default_files = []
+    if default_exists and os.path.normcase(_real(default_source)) != os.path.normcase(_real(old_root)):
+        default_files = _walk_files(default_source, old_root, allow_blocked=True)
+    elif default_exists:
+        default_exists = False
+
+    qq_state = _read_json_file(
+        os.path.join(old_root, ".cache", "qq_workspaces.json")) or {}
+    qq_root = str(qq_state.get("root") or "").strip()
+    if not qq_root:
+        qq_root = os.path.join(old_root, ".runtime", "qqbot")
+    else:
+        qq_root = _old_absolute(old_root, qq_root)
+    qq_root = os.path.abspath(qq_root)
+    qq_exists = os.path.isdir(qq_root)
+    qq_files = _walk_files(qq_root, old_root, allow_blocked=True) if qq_exists else []
+    qq_sessions = [data for _path, data in sessions if _is_qq_session(data)]
+
+    return {
+        "counts": counts,
+        "default_source": default_source,
+        "default_exists": default_exists,
+        "default_count": len(default_files),
+        "default_bytes": sum(_file_size(path) for path in default_files),
+        "qq_root": qq_root,
+        "qq_exists": qq_exists,
+        "qq_count": len(qq_files) + len(qq_sessions),
+        "qq_bytes": (sum(_file_size(path) for path in qq_files)
+                     + sum(_file_size(path) for path, data in sessions
+                           if _is_qq_session(data))),
+        "nondefault_workspaces": len(context["nondefault"]),
+    }
+
+
+
 def _category_sources(root, category):
     """列出某个分类在 root 下真实存在的白名单来源。"""
     sources = []
+    allow_blocked = bool(category.get("allow_blocked"))
     for kind, rel in category["entries"]:
         if not _within(_join_rel(root, rel), root):
             continue
         full = _join_rel(root, rel)
         if kind == "file":
-            if os.path.isfile(full) and not _blocked_name(os.path.basename(full)):
+            if (os.path.isfile(full)
+                    and (allow_blocked or not _blocked_name(os.path.basename(full)))):
                 sources.append(("file", full, rel))
         elif kind == "dir":
             if os.path.isdir(full):
@@ -228,7 +656,7 @@ def _category_sources(root, category):
             for path in sorted(glob.glob(full)):
                 if not os.path.isfile(path):
                     continue
-                if _blocked_name(os.path.basename(path)):
+                if not allow_blocked and _blocked_name(os.path.basename(path)):
                     continue
                 sources.append(("file", path, _rel_path(root, path)))
     return sources
@@ -262,7 +690,8 @@ def _plan_category(root, category):
         if not _within(dest, ROOT):
             raise ValueError(f"迁移目标路径越界：{rel}")
         plan.append({"category": category["key"], "kind": kind,
-                     "src": src, "dest": dest, "rel": rel})
+                     "src": src, "dest": dest, "rel": rel,
+                     "allow_blocked": bool(category.get("allow_blocked"))})
     return plan
 
 
@@ -283,13 +712,14 @@ def _scan_category(root, category):
     count = 0
     total_bytes = 0
     exists = False
+    allow_blocked = bool(category.get("allow_blocked"))
     for kind, full, _rel in _category_sources(root, category):
         exists = True
         if kind == "file":
             count += 1
             total_bytes += _file_size(full)
             continue
-        files = _walk_files(full, root)
+        files = _walk_files(full, root, allow_blocked=allow_blocked)
         count += len(files)
         total_bytes += sum(_file_size(path) for path in files)
     return {
@@ -307,8 +737,59 @@ def _scan_category(root, category):
 def scan_migration(raw_path):
     """校验旧版应用目录并统计每个分类的可迁移文件数、体积。"""
     old_root = _resolve_old_root(raw_path)
-    categories = [_scan_category(old_root, item) for item in CATEGORY_DEFS]
-    return {"old_root": old_root, "categories": categories}
+    context = _old_workspace_context(old_root)
+    semantic = _scan_semantic_categories(old_root, context)
+    sessions = semantic["counts"]
+
+    categories = []
+    for item in CATEGORY_DEFS:
+        custom = item.get("custom")
+        if custom in ("chat", "agent_nondefault", "agent_default", "qq"):
+            key = custom
+            count = sessions[key]["count"]
+            total_bytes = sessions[key]["bytes"]
+            exists = count > 0
+            path = item["path"]
+            if key == "agent_nondefault" and semantic["nondefault_workspaces"]:
+                exists = True
+                path = f"{path}（{semantic['nondefault_workspaces']} 个工作区）"
+            if key == "qq":
+                exists = semantic["qq_exists"] or exists
+                count = semantic["qq_count"]
+                total_bytes = semantic["qq_bytes"]
+                path = f"旧 QQ 根工作区：{semantic['qq_root']}"
+        elif custom == "default_files":
+            count = semantic["default_count"]
+            total_bytes = semantic["default_bytes"]
+            exists = semantic["default_exists"]
+            path = f"旧默认工作区文件：{semantic['default_source']}"
+        else:
+            scanned = _scan_category(old_root, item)
+            count = scanned["count"]
+            total_bytes = scanned["bytes"]
+            exists = scanned["exists"]
+            path = item["path"]
+        categories.append({
+            "key": item["key"],
+            "label": item["label"],
+            "path": path,
+            "count": count,
+            "bytes": total_bytes,
+            "exists": bool(exists),
+            "default": bool(item.get("default")),
+            "large": bool(item.get("large")),
+        })
+    return {
+        "old_root": old_root,
+        "categories": categories,
+        "default_workspace": {
+            "source": semantic["default_source"],
+            "target": os.path.abspath(DEFAULT_WORKSPACE_DIR),
+            "old_id": (context["default"].get("id") if context["default"] else ""),
+            "new_id": context["current_default_id"],
+        },
+        "qq_root": semantic["qq_root"],
+    }
 
 
 # ---------------------------------------------------------------- 备份
@@ -316,18 +797,11 @@ def _backup_target_path(rel):
     return _join_rel(ROOT, rel)
 
 
-def _backup_current(selected):
-    """把当前会被覆盖的数据备份到 .runtime\\migration-backups\\<时间戳>\\。
-
-    返回备份目录绝对路径；没有需要备份的数据时返回空字符串。
-    """
-    targets = []
-    for category in selected:
-        if not category.get("backup"):
-            continue
-        for item in _plan_category(ROOT, category):
-            targets.append(item)
-    if not targets:
+def _backup_current(selected, context):
+    """把当前会被覆盖的数据备份到 .runtime\\migration-backups\\<时间戳>\\。"""
+    keys = {item["key"] for item in selected}
+    need = any(item.get("backup") for item in selected)
+    if not need:
         return ""
     stamp = time.strftime("%Y%m%d-%H%M%S")
     base = os.path.join(MIGRATION_BACKUP_ROOT, stamp)
@@ -336,21 +810,53 @@ def _backup_current(selected):
         base = os.path.join(MIGRATION_BACKUP_ROOT, f"{stamp}-{index}")
         index += 1
     os.makedirs(base, exist_ok=True)
-    for item in targets:
-        dest = os.path.join(base, *item["rel"].split("/"))
-        if item["kind"] == "file":
-            parent = os.path.dirname(dest)
-            if parent:
-                os.makedirs(parent, exist_ok=True)
-            shutil.copy2(item["src"], dest)
+
+    added = False
+
+    def add(label, src):
+        nonlocal added
+        if not src or not os.path.exists(src):
+            return
+        dest = os.path.join(base, *str(label).split("/"))
+        parent = os.path.dirname(dest)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        if os.path.isfile(src):
+            shutil.copy2(src, dest)
+        elif os.path.isdir(src):
+            _copy_dir_tree(src, dest, ROOT, overwrite=True, allow_blocked=True)
         else:
-            os.makedirs(os.path.dirname(dest) or base, exist_ok=True)
-            _copy_dir_tree(item["src"], dest, ROOT, overwrite=True)
+            return
+        added = True
+
+    for item in selected:
+        if not item.get("backup"):
+            continue
+        if not item.get("custom"):
+            for plan in _plan_category(ROOT, item):
+                add(plan["rel"], plan["src"])
+    if keys & {"chat", "agent_nondefault", "agent_default", "qq"}:
+        for path in sorted(glob.glob(_join_rel(ROOT, ".cache/session-*.json"))):
+            add("sessions/" + os.path.basename(path), path)
+    if keys & {"agent_nondefault", "agent_default"}:
+        add("workspaces/workspaces.json", os.path.join(CACHE_DIR, "workspaces.json"))
+        add("workspaces/workspace.json", os.path.join(CACHE_DIR, "workspace.json"))
+    if "agent_default_files" in keys:
+        add("default_workspace", DEFAULT_WORKSPACE_DIR)
+    if "qq" in keys:
+        current_qq = _read_json_file(os.path.join(CACHE_DIR, "qq_workspaces.json")) or {}
+        current_root = str(current_qq.get("root") or "").strip()
+        if current_root and os.path.isdir(current_root):
+            add("qq_root", current_root)
+        add("qq/qq_workspaces.json",
+            os.path.join(CACHE_DIR, "qq_workspaces.json"))
+    if not added:
+        return ""
     return base
 
 
 # ---------------------------------------------------------------- 复制
-def _copy_dir_tree(src, dest, base_root, overwrite=True):
+def _copy_dir_tree(src, dest, base_root, overwrite=True, allow_blocked=False):
     """合并复制目录（dirs_exist_ok=True），返回本次复制的文件数和字节数。"""
     stats = {"files": 0, "bytes": 0, "skipped": 0}
 
@@ -360,7 +866,7 @@ def _copy_dir_tree(src, dest, base_root, overwrite=True):
         target_dir = dest if rel_dir == os.curdir else os.path.join(dest, rel_dir)
         for name in names:
             full = os.path.join(dir_path, name)
-            if _blocked_name(name) or _is_link_escape(base_root, full):
+            if (not allow_blocked and _blocked_name(name)) or _is_link_escape(base_root, full):
                 blocked.add(name)
                 continue
             if not os.path.isfile(full):
@@ -389,65 +895,182 @@ def _copy_plan_item(item, overwrite):
         shutil.copy2(item["src"], item["dest"])
         return {"files": 1, "bytes": _file_size(item["src"]), "skipped": 0}
     stats = _copy_dir_tree(item["src"], item["dest"], ROOT,
-                           overwrite=overwrite)
+                           overwrite=overwrite,
+                           allow_blocked=bool(item.get("allow_blocked")))
     return stats
 
 
-def run_migration(raw_path, categories=None, overwrite=True):
-    """迁移所选分类；先备份当前会被覆盖的数据，再逐项合并复制。
+def _add_result_stats(target, stats):
+    for name in ("files", "bytes", "skipped"):
+        target[name] += int(stats.get(name, 0) or 0)
 
-    返回 old_root、backup_dir、每个分类的复制统计和 restart_required。
-    只复制 CATEGORY_DEFS 白名单里的路径；模型/语料不备份直接合并复制。
-    """
+
+def _migrate_default_files(old_root, context, overwrite, keep_source=True,
+                           keep_failed=True):
+    """把旧默认工作区文件合并到当前默认工作区。"""
+    result = {"key": "agent_default_files", "label": "Agent 默认工作区文件",
+              "files": 0, "bytes": 0, "skipped": 0, "exists": False,
+              "failed_files": 0, "failed_kept": False, "source_left": False,
+              "note": ""}
+    source = context["default_source"]
+    target = os.path.abspath(DEFAULT_WORKSPACE_DIR)
+    if not source or not os.path.isdir(source):
+        return result
+    if os.path.normcase(_real(source)) == os.path.normcase(_real(old_root)):
+        result["note"] = "旧默认工作区是旧工程根目录，为避免复制整个工程，未迁移文件。"
+        return result
+    if os.path.normcase(_real(source)) == os.path.normcase(_real(target)):
+        result["exists"] = True
+        result["note"] = "旧默认工作区和当前默认工作区是同一个目录，无需复制文件。"
+        return result
+
+    files = _walk_files(source, old_root, allow_blocked=True)
+    result["exists"] = bool(files)
+    result["files"] = len(files)
+    result["bytes"] = sum(_file_size(path) for path in files)
+    os.makedirs(target, exist_ok=True)
+    from qq_workspaces import _merge_qq_tree, _prune_source_best_effort
+    source_path = Path(source)
+    target_path = Path(target)
+    failures = _merge_qq_tree(
+        source_path, target_path, "overwrite" if overwrite else "skip")
+    result["failed_files"] = len(failures)
+    if failures:
+        result["note"] = f"{len(failures)} 个文件未迁移，按设置保留在旧默认工作区。"
+    if not keep_source:
+        _prune_source_best_effort(
+            source_path, failures if keep_failed else [])
+        result["failed_kept"] = bool(failures and keep_failed)
+    result["source_left"] = os.path.isdir(source)
+    return result
+
+
+def _migrate_qq(old_root, overwrite):
+    """导入旧 QQ 根目录文件、QQ 工作区和会话状态。"""
+    result = {"key": "qq", "label": "QQ 机器人",
+              "files": 0, "bytes": 0, "skipped": 0, "exists": False,
+              "root": "", "note": ""}
+    old_state = _read_json_file(
+        os.path.join(old_root, ".cache", "qq_workspaces.json")) or {}
+    old_root_dir = str(old_state.get("root") or "").strip()
+    if not old_root_dir:
+        old_root_dir = os.path.join(old_root, ".runtime", "qqbot")
+    else:
+        old_root_dir = _old_absolute(old_root, old_root_dir)
+    old_root_dir = os.path.abspath(old_root_dir)
+
+    current_file = os.path.join(CACHE_DIR, "qq_workspaces.json")
+    current_state = _read_json_file(current_file) or {
+        "root": os.path.join(ROOT, ".runtime", "qqbot"),
+        "workspaces": {},
+    }
+    if not isinstance(current_state.get("workspaces"), dict):
+        current_state["workspaces"] = {}
+    target_root = str(current_state.get("root") or "").strip()
+    if not target_root:
+        target_root = os.path.join(ROOT, ".runtime", "qqbot")
+    if not os.path.isabs(target_root):
+        target_root = os.path.join(ROOT, target_root)
+    target_root = os.path.abspath(target_root)
+
+    if not os.path.isdir(old_root_dir):
+        result["note"] = f"旧 QQ 根工作区不存在：{old_root_dir}"
+    else:
+        files = _walk_files(old_root_dir, old_root, allow_blocked=True)
+        result["exists"] = True
+        result["files"] = len(files)
+        result["bytes"] = sum(_file_size(path) for path in files)
+        if os.path.normcase(_real(old_root_dir)) != os.path.normcase(_real(target_root)):
+            os.makedirs(target_root, exist_ok=True)
+            from qq_workspaces import _merge_qq_tree
+            failures = _merge_qq_tree(
+                Path(old_root_dir), Path(target_root),
+                "overwrite" if overwrite else "skip")
+            result["failed_files"] = len(failures)
+
+    old_workspaces = old_state.get("workspaces")
+    if isinstance(old_workspaces, dict):
+        current_workspaces = current_state["workspaces"]
+        for wid, peer in old_workspaces.items():
+            if not isinstance(peer, dict):
+                continue
+            if overwrite or wid not in current_workspaces:
+                current_workspaces[wid] = peer
+            result["exists"] = True
+    current_state["root"] = target_root
+    current_state["workspaces"] = current_state.get("workspaces") or {}
+    _write_json_file(current_file, current_state)
+    result["root"] = target_root
+    return result
+
+
+def run_migration(raw_path, categories=None, overwrite=True,
+                  keep_default_source=True, keep_default_failed=True):
+    """迁移所选分类；先备份当前会被覆盖的数据，再逐项合并复制。"""
     selected = _selected_categories(categories)
+    selected_keys = {item["key"] for item in selected}
     if not MIGRATION_LOCK.acquire(blocking=False):
         raise ValueError("已有数据迁移正在进行，请等待当前迁移完成")
     try:
         old_root = _resolve_old_root(raw_path)
+        context = _old_workspace_context(old_root)
+        common = [item for item in selected if not item.get("custom")]
         plan = []
-        for category in selected:
+        for category in common:
             plan.extend(_plan_category(old_root, category))
         _validate_plan(plan)
-        backup_dir = _backup_current(selected)
+        backup_dir = _backup_current(selected, context)
 
         results = {
-            category["key"]: {"key": category["key"],
-                              "label": category["label"],
-                              "files": 0, "bytes": 0, "skipped": 0}
-            for category in selected
+            item["key"]: {"key": item["key"], "label": item["label"],
+                          "files": 0, "bytes": 0, "skipped": 0,
+                          "exists": False, "note": ""}
+            for item in selected
         }
         for item in plan:
             stats = _copy_plan_item(item, bool(overwrite))
-            target = results[item["category"]]
-            for name in ("files", "bytes", "skipped"):
-                target[name] += stats.get(name, 0)
-        present = {item["category"] for item in plan}
+            _add_result_stats(results[item["category"]], stats)
+            results[item["category"]]["exists"] = True
+
+        id_map = {}
+        if selected_keys & {"agent_nondefault", "agent_default",
+                            "agent_default_files"}:
+            _registry, id_map = _merge_workspaces_for_migration(
+                old_root, context, selected_keys, bool(overwrite))
+        session_stats = _copy_migrated_sessions(
+            old_root, context, selected_keys, bool(overwrite), id_map)
+        for key, stats in session_stats.items():
+            if key in results:
+                _add_result_stats(results[key], stats)
+                results[key]["exists"] = bool(stats["files"] or stats["skipped"])
+
+        if "agent_default_files" in selected_keys:
+            default_result = _migrate_default_files(
+                old_root, context, bool(overwrite),
+                keep_source=bool(keep_default_source),
+                keep_failed=bool(keep_default_failed))
+            results["agent_default_files"].update(default_result)
+
+        if "qq" in selected_keys:
+            qq_result = _migrate_qq(old_root, bool(overwrite))
+            results["qq"].update(qq_result)
+
         for item in results.values():
-            item["exists"] = item["key"] in present
-        # QQ 根目录是旧应用的绝对路径；迁移到当前应用后必须指向当前
-        # 的 .runtime/qqbot，否则重启后 QQ 页仍会去找旧版目录。
-        if "config" in present:
-            qq_state = os.path.join(ROOT, ".cache", "qq_workspaces.json")
-            if os.path.isfile(qq_state):
-                try:
-                    import json
-                    with open(qq_state, "r", encoding="utf-8") as f:
-                        qq_data = json.load(f)
-                    if isinstance(qq_data, dict):
-                        qq_data["root"] = os.path.join(
-                            ROOT, ".runtime", "qqbot")
-                        with open(qq_state, "w", encoding="utf-8") as f:
-                            json.dump(qq_data, f, ensure_ascii=False, indent=2)
-                except (OSError, ValueError):
-                    pass
-        total_files = sum(item["files"] for item in results.values())
-        total_bytes = sum(item["bytes"] for item in results.values())
+            item.setdefault("skipped", 0)
+        total_files = sum(item.get("files", 0) for item in results.values())
+        total_bytes = sum(item.get("bytes", 0) for item in results.values())
         return {
             "old_root": old_root,
             "backup_dir": backup_dir,
-            "categories": [results[category["key"]] for category in selected],
+            "categories": [results[item["key"]] for item in selected],
             "total_files": total_files,
             "total_bytes": total_bytes,
+            "default_workspace": {
+                "source": context["default_source"],
+                "target": os.path.abspath(DEFAULT_WORKSPACE_DIR),
+                "new_id": context["current_default_id"],
+            },
+            "qq_root": results.get("qq", {}).get("root", ""),
             "restart_required": True,
         }
     finally:

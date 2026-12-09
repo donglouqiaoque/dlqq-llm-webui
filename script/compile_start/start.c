@@ -47,6 +47,7 @@
 #define IDM_EXIT  1004
 #define TIMER_POLL 1
 #define EXIT_LAYOUT 1
+#define RESTART_EXIT_CODE 75
 
 /* 鸫楼桥鹊AI大模型WebUI */
 #define APP_DISPLAY_NAME L"\u9E2B\u697C\u6865\u9E4AAI\u5927\u6A21\u578BWebUI"
@@ -315,6 +316,7 @@ static int start_child(void)
     SetEnvironmentVariableW(L"PYTHONNOUSERSITE", L"1");
     SetEnvironmentVariableW(L"PYTHONPATH", L"");
     SetEnvironmentVariableW(L"DLQQ_LAUNCHER", L"tray");
+    SetEnvironmentVariableW(L"DLQQ_LAUNCHER_RESTART", L"1");
 
     _snwprintf(cmd, BUF_CHARS - 1, L"\"%ls\" -s -P \"%ls\"",
                g_python, g_script);
@@ -451,6 +453,13 @@ static void poll_status(void)
     }
     if (!GetExitCodeProcess(g_child, &code) || code == STILL_ACTIVE) {
         return;
+    }
+    if (code == RESTART_EXIT_CODE) {
+        CloseHandle(g_child);
+        g_child = NULL;
+        if (start_child()) {
+            return;
+        }
     }
     g_exiting = TRUE;
     KillTimer(g_hwnd, TIMER_POLL);

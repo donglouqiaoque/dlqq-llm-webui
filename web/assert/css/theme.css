@@ -129,6 +129,13 @@ html[data-theme="light"] .modal-card {
   background:#fbfcfe; border-color:#cbd5e1;
   box-shadow:0 24px 60px rgba(15,23,42,.18);
 }
+html[data-theme="light"] .restart-mask { background:rgba(15,23,42,.55); }
+html[data-theme="light"] .restart-card {
+  background:#fbfcfe; border-color:#cbd5e1;
+  box-shadow:0 24px 60px rgba(15,23,42,.2);
+}
+html[data-theme="light"] .restart-title { color:#263246; }
+html[data-theme="light"] .restart-desc { color:#647286; }
 html[data-theme="light"] .qq-move-card {
   scrollbar-color:#b6c4d6 #fbfcfe;
 }
@@ -366,6 +373,14 @@ html[data-theme="light"] .ragresult pre { color:#334155; }
 
 /* 迁移、队列、思考与弹窗 */
 html[data-theme="light"] .migrationcat {
+  background:#f6f9fc; border-color:#d8e1eb;
+}
+html[data-theme="light"] .migrationmodes {
+  background:#f6f9fc; border-color:#d8e1eb;
+}
+html[data-theme="light"] .migrationmodes label,
+html[data-theme="light"] .migrationdefaultopts label { color:#334155; }
+html[data-theme="light"] .migrationdefaultopts {
   background:#f6f9fc; border-color:#d8e1eb;
 }
 html[data-theme="light"] .migrationresult {

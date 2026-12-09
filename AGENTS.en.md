@@ -294,6 +294,12 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   tray icon → Exit to stop everything — children are `terminate()`d, and `taskkill /F /T` is the
   fallback after 5 seconds. **Closing the browser tab is not an exit**; training keeps running and
   you can simply reopen the URL. Startup output goes to `.cache\launcher.log`.
+- **Restart after migration**: a successful data migration writes a one-time
+  `restart-state.json` (reusing the port and one-time token), stops child processes and the HTTP
+  server, and exits with code 75. A rebuilt `start.exe` recognizes code 75 and starts the Python
+  child again; when run directly via `python code\webui.py`, Python launches a detached replacement
+  itself. The frontend locks the page on `restarting=true` and asks the user to refresh or reopen
+  the browser.
 - **Watchdog**: children poll `--parent-pid` every 3 s via `ctypes` `WaitForSingleObject` on the
   parent handle and call `os._exit(1)` when the parent is gone (protects against a hard-killed webui).
 - **Job Object**: children also join a `KILL_ON_JOB_CLOSE` job, so when the webui process dies the
@@ -314,8 +320,8 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | GET | `/api/configs` | config list with parsed key/values |
 | GET | `/api/models` | standard model directories under `model\` (with signed flag) |
 | GET | `/api/version` | current `project_name` / `version` / `formal` / `channel`; alpha/beta/rc/preview/dev suffixes are preview builds |
-| POST | `/api/migrate/scan` | scan a legacy application root and return file counts/sizes for sessions, attachments, config, QQ/default workspaces, models and corpora |
-| POST | `/api/migrate/run` | migrate selected legacy categories; back up current overwritten data to `.runtime\migration-backups\<timestamp>\`; models/corpora are not backed up; restart WebUI afterwards |
+| POST | `/api/migrate/scan` | scan a legacy application root and return statistics for models, corpora, properties, chat sessions, attachments, Agent non-default/default workspaces, default-workspace files, QQ, training cache and config; also returns old/new default workspace paths and the old QQ root |
+| POST | `/api/migrate/run` | migrate selected categories; `overwrite` selects overwrite/skip for same-name files; `keep_default_source` / `keep_default_failed` control whether default-workspace files keep the old directory and failed files; the default workspace path is remapped and non-default workspaces copy sessions/registry only; back up current overwritten data to `.runtime\migration-backups\<timestamp>\`; models/corpora/cache are not backed up; return `restarting=true` and automatically restart the backend after the response is sent |
 | GET | `/api/chat/configs` | chat dropdown: local configs + chat models from OpenAI-compatible APIs and CLI (with backend tag) |
 | GET | `/api/service/configs` | service-page dropdown: local configs + chat / embedding models from OpenAI-compatible APIs and CLI |
 | GET | `/api/mcp/configs` | MCP server definitions (STDIO / HTTP) + last detection result |

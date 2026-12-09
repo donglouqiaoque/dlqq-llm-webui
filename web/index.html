@@ -400,7 +400,7 @@
 
   <section id="migration">
     <div class="muted migrationhelp">
-      把旧版应用里的数据迁移到当前 WebUI。模型和语料体积大且可选；
+      把旧版应用里的数据迁移到当前 WebUI。按实际需求勾选要迁移的数据；
       迁移前会备份当前即将被覆盖的数据；迁移完成后需要重启 WebUI 才会生效。
       旧版应用根目录应包含 code\train.py 或 code\config\version.json。
     </div>
@@ -412,7 +412,18 @@
       <button class="primary" id="btnMigrationScan" type="button">扫描</button>
       <span class="muted" id="migrationState" role="status"></span>
     </div>
+    <div class="migrationmodes" role="radiogroup" aria-label="同名文件处理方式">
+      <span class="migrationmodestitle">同名文件处理</span>
+      <label><input type="radio" name="migrationConflict" value="overwrite" checked> 覆盖冲突文件</label>
+      <label><input type="radio" name="migrationConflict" value="skip"> 跳过冲突文件</label>
+    </div>
     <div class="migrationcats" id="migrationCats" hidden></div>
+    <div class="migrationdefaultopts" id="migrationDefaultOpts" hidden>
+      <label><input type="checkbox" id="migrationKeepDefaultSource" checked>
+        保留旧默认工作区文件</label>
+      <label><input type="checkbox" id="migrationKeepDefaultFailed" checked>
+        保留移动失败的文件</label>
+    </div>
     <div class="row migrationactions">
       <button class="primary" id="btnMigrationRun" type="button" disabled>开始迁移</button>
       <span class="muted" id="migrationHint">先选择旧版应用目录并扫描。</span>
@@ -1242,6 +1253,16 @@ SOFTWARE.</pre>
   <button id="imageViewerClose" class="image-viewer-close" type="button" title="关闭">×</button>
   <img id="imageViewerImg" alt="图片预览">
   <div class="image-viewer-tip">点击空白处或按 Esc 关闭</div>
+</div>
+
+<div id="restartMask" class="restart-mask" hidden>
+  <div class="restart-card" role="alertdialog" aria-modal="true"
+       aria-labelledby="restartTitle" aria-describedby="restartDesc" tabindex="-1">
+    <div class="restart-title" id="restartTitle">迁移完成，后端正在重启</div>
+    <div class="restart-desc" id="restartDesc">
+      页面已锁定。请等待服务器重启完成，然后手动刷新页面或重新打开浏览器；不要在当前页面继续操作。
+    </div>
+  </div>
 </div>
 
 <script src="/libs/xterm/xterm.js"></script>

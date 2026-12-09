@@ -1250,12 +1250,27 @@ class Handler(BaseHTTPRequestHandler):
                     overwrite = overwrite.strip().lower() not in (
                         "", "0", "false", "no", "off")
                 try:
+                    keep_default_source = body.get("keep_default_source", True)
+                    if isinstance(keep_default_source, str):
+                        keep_default_source = keep_default_source.strip().lower() not in (
+                            "", "0", "false", "no", "off")
+                    keep_default_failed = body.get("keep_default_failed", True)
+                    if isinstance(keep_default_failed, str):
+                        keep_default_failed = keep_default_failed.strip().lower() not in (
+                            "", "0", "false", "no", "off")
                     data = webui_migration.run_migration(
                         body.get("path"), body.get("categories"),
-                        overwrite=bool(overwrite))
+                        overwrite=bool(overwrite),
+                        keep_default_source=bool(keep_default_source),
+                        keep_default_failed=bool(keep_default_failed))
                 except (ValueError, OSError) as e:
                     return self._err(400, str(e))
-                self._json({"ok": True, **data})
+                self._json({"ok": True, "restarting": True, **data})
+                try:
+                    from webui_main import schedule_restart
+                    schedule_restart()
+                except Exception:
+                    traceback.print_exc()
             elif path == "/api/sign":
                 self._sign(body)
             else:

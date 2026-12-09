@@ -252,6 +252,10 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 - **生命周期**：`start.exe` 是托盘程序，不创建控制台窗口；右键托盘图标 →「退出」= 退出
   （先 `terminate()` 子进程，5 秒不退再 `taskkill /F /T`）；**关浏览器标签不算退出**，
   训练照常跑，重新访问控制台地址即可。启动输出写入 `.cache\launcher.log`。
+- **迁移后重启**：数据迁移成功后 Python 子进程写入一次性 `restart-state.json`（复用原端口和
+  一次性 token），停止子进程和 HTTP 服务后以退出码 75 退出。新版 `start.exe` 识别 75 后重新
+  拉起 Python 子进程；直接运行 `python code\webui.py` 时由 Python 自己拉起脱离父进程的新实例。
+  前端收到 `restarting=true` 后锁定页面，提示刷新或重新打开浏览器。
 - **看门狗**：子进程按 `--parent-pid` 每 3 秒用 `ctypes` `WaitForSingleObject` 检查父进程句柄，
   父进程一消失就 `os._exit(1)`（防 webui 被强杀留下孤儿）。
 - **Job Object**：子进程还会加入一个 `KILL_ON_JOB_CLOSE` 的 Job，WebUI 进程一消失，内核
@@ -271,8 +275,8 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | GET | `/api/configs` | 配置列表 + 解析后的键值 |
 | GET | `/api/models` | `model\` 下的标准模型目录清单（含是否已签名） |
 | GET | `/api/version` | 当前 `project_name` / `version` / `formal` / `channel`；版本后缀含 alpha/beta/rc/preview/dev 时标为预览版 |
-| POST | `/api/migrate/scan` | 扫描旧版应用根目录，返回会话、附件、配置、QQ/默认工作区、模型、语料分类的文件数和体积 |
-| POST | `/api/migrate/run` | 迁移所选旧版分类；备份当前将被覆盖的数据到 `.runtime\migration-backups\<时间戳>\`，模型/语料不备份，完成后需要重启 WebUI |
+| POST | `/api/migrate/scan` | 扫描旧版应用根目录，返回模型、语料、properties、对话会话、附件、Agent 非默认/默认工作区、默认工作区文件、QQ、训练缓存和配置的统计；返回旧/新默认工作区路径和旧 QQ 根目录 |
+| POST | `/api/migrate/run` | 按分类迁移；`overwrite` 决定同名文件覆盖或跳过；`keep_default_source` / `keep_default_failed` 控制默认工作区文件是否保留旧目录和失败文件；默认工作区路径重映射，非默认工作区只复制会话和注册表；备份当前将被覆盖的数据到 `.runtime\migration-backups\<时间戳>\`，模型/语料/缓存不备份；成功后返回 `restarting=true` 并在响应发送后自动重启后端 |
 | GET | `/api/chat/configs` | 对话下拉用：本地配置 + OpenAI 兼容 API + CLI 的对话模型（带 backend 标记） |
 | GET | `/api/service/configs` | 服务页下拉用：本地配置 + OpenAI 兼容 API + CLI 的对话 / 嵌入模型 |
 | GET | `/api/mcp/configs` | MCP 服务器配置列表（STDIO / HTTP）+ 上次检测结果 |

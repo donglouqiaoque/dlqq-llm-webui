@@ -906,6 +906,19 @@
   .pypath::-webkit-scrollbar-button { display:none; width:0; height:0; }
   #toast { position:fixed; right:18px; bottom:18px; background:#1d2430; border:1px solid var(--line);
            padding:10px 14px; border-radius:8px; display:none; max-width:420px; z-index:2200; }
+  body.restart-locked { overflow:hidden; }
+  body.restart-locked > *:not(#restartMask) { pointer-events:none !important;
+                                              user-select:none !important; }
+  .restart-mask { position:fixed; inset:0; z-index:4000; display:flex;
+                  align-items:center; justify-content:center; padding:20px;
+                  background:rgba(2,6,12,.82); backdrop-filter:blur(7px); }
+  .restart-mask[hidden] { display:none !important; }
+  .restart-card { width:min(460px,100%); padding:26px 28px; text-align:center;
+                  background:linear-gradient(180deg,#182231,#0e141d);
+                  border:1px solid #3d536f; border-radius:14px;
+                  box-shadow:0 24px 70px rgba(0,0,0,.65); }
+  .restart-title { color:#e6eefb; font-size:16px; font-weight:700; }
+  .restart-desc { margin-top:9px; color:#9fb8d8; font-size:12px; line-height:1.7; }
   .modal-mask { position:fixed; inset:0; z-index:1200; display:flex; align-items:center;
                 justify-content:center; padding:20px; background:rgba(2,6,12,.68);
                 backdrop-filter:blur(5px); }
@@ -1251,6 +1264,21 @@
   }
   /* ---- 数据迁移页：旧版目录 + 分类列表 + 结果 ---- */
   .migrationhelp { margin:0 0 12px; line-height:1.6; }
+  .migrationmodes { display:flex; align-items:center; gap:18px; flex-wrap:wrap;
+                    margin:0 0 10px; padding:9px 12px; border:1px solid var(--line);
+                    border-radius:9px; background:#0c1016; }
+  .migrationmodestitle { color:#9fb8d8; font-size:12px; font-weight:600; }
+  .migrationmodes label { display:inline-flex; align-items:center; gap:6px;
+                          color:#dbe3f0; font-size:12px; cursor:pointer; }
+  .migrationmodes input { accent-color:var(--accent); margin:0; }
+  .migrationdefaultopts { display:flex; align-items:center; gap:18px; flex-wrap:wrap;
+                          margin:0 0 10px; padding:9px 12px; border:1px solid #33465e;
+                          border-radius:9px; background:#0d1520; }
+  .migrationdefaultopts[hidden] { display:none !important; }
+  .migrationdefaultopts label { display:inline-flex; align-items:center; gap:6px;
+                               color:#c9d8ea; font-size:12px; cursor:pointer; }
+  .migrationdefaultopts input { accent-color:var(--accent); margin:0; }
+  .migrationdefaultopts input:disabled { opacity:.5; }
   .migrationpath { flex:1 1 420px; min-width:240px; max-width:none;
                    font-family:Consolas, "Courier New", monospace; font-size:12.5px; }
   .migrationcats { flex:1; min-height:0; overflow:auto; display:flex;
@@ -1284,6 +1312,8 @@
   .migrationrestart { color:var(--warn); font-size:12px; }
   .migrationstats { display:flex; flex-direction:column; gap:2px; margin-top:2px;
                     border-top:1px dashed var(--line); padding-top:6px; }
-  .migrationsum { display:flex; align-items:baseline; gap:12px; font-size:12px; }
+  .migrationsum { display:flex; align-items:baseline; gap:12px; font-size:12px; flex-wrap:wrap; }
   .migrationsumlabel { flex:0 0 150px; color:#dbe3f0; }
   .migrationsumstat { color:var(--muted); }
+  .migrationsumnote { flex:1 1 100%; color:var(--warn); font-size:11px;
+                      line-height:1.5; }

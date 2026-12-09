@@ -73,7 +73,7 @@ new port, and an empty Enter exits. Fourteen tabs:
 | Server | run a local OpenAI-compatible bridge; every request shows up on the page in real time |
 | Environment | inspect the project Python and accelerators, install / update torch / numpy / transformers; show the last RAGFlow status from startup or the RAG tab |
 | Config | edit `properties\*.properties` in a form; comments and key order are preserved |
-| Data migration | scan an old application root and migrate sessions, config, attachments, QQ/default workspaces, with optional model weights and corpora; back up current overwritten data first and restart WebUI afterwards |
+| Data migration | scan an old application root and choose models, corpora, properties, chat/Agent/QQ sessions, default/non-default workspaces, attachments, cache and config using the current directory layout; choose overwrite or skip for same-name files; the default workspace is rewritten to the current project path; the backend restarts automatically afterwards and the page locks with a refresh/reopen prompt |
 | Signature | compute or verify SHA-256 for the standard weight file in every `model\<name>\` |
 | MCP | configure STDIO / HTTP MCP servers and inspect their tool lists |
 | RAG | configure a RAGFlow address, port and API key environment variable; test the connection and load datasets; use the Workflow tab to control retrieval and the Logs tab to inspect each retrieval flow |
@@ -326,9 +326,13 @@ Use the **Chat** tab:
 - the header shows the current version and whether it is a **stable** or **preview** build;
 - the header theme menu offers **Follow system / Dark / Light**; the choice is stored locally
   and follows the OS theme when set to system;
-- a **Data migration** tab scans an old application directory and migrates sessions, configuration,
-  attachments, the QQ root workspace and the default Agent workspace, with optional model weights
-  and corpora. Current data that would be overwritten is backed up first; restart WebUI afterwards;
+- a **Data migration** tab chooses models, corpora, properties, chat sessions, attachments and
+  imported media, Agent non-default/default workspaces, the QQ root, training cache and config
+  using the current directory layout. One overwrite/skip choice applies to same-name files.
+  Non-default workspaces copy sessions and the workspace registry only, never their files.
+  Default-workspace files are optional and the old default path is rewritten to the current
+  project's `.runtime/default_workspace`. Current overwritten data is backed up first; the backend
+  restarts automatically afterwards and the page locks with a refresh/reopen prompt;
 - API models (including Ollama) combine the model and thinking level into one composer button
   based on detected metadata; local models do not show a thinking level. The first thinking
   option, `Default`, sends no thinking parameter and lets the provider use its own default; only

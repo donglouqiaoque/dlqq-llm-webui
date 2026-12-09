@@ -5,9 +5,13 @@ r"""本地 WebUI 启动入口。
 HTTP 服务和信号清理集中在这里。
 """
 import argparse
+import json
 import os
 import secrets
+import subprocess
 import sys
+import threading
+import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 
@@ -19,11 +23,122 @@ from webui_server import Handler
 import qq_service
 import webui_runtime
 
+RESTART_EXIT_CODE = 75
+_RESTART_STATE_FILE = os.path.join(CACHE_DIR, "restart-state.json")
+_RESTARTING = False
+_HTTPD = None
+_SERVER_HOST = "127.0.0.1"
+
 
 class WebUIServer(ThreadingHTTPServer):
     """WebUI 主端口独占：端口被占用时不要静默复用。"""
 
     allow_reuse_address = False
+
+
+def _consume_restart_state():
+    """读取并删除一次性的重启状态（端口和 token 保持不变）。"""
+    path = _RESTART_STATE_FILE
+    try:
+        age = time.time() - os.path.getmtime(path)
+        if age > 120:
+            os.remove(path)
+            return None
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        os.remove(path)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    token = str(data.get("token") or "").strip()
+    try:
+        port = int(data.get("port") or 0)
+    except (TypeError, ValueError):
+        port = 0
+    host = str(data.get("host") or "").strip()
+    if not token or not (1 <= port <= 65535):
+        return None
+    return {"token": token, "port": port,
+            "host": host or "127.0.0.1"}
+
+
+def _write_restart_state():
+    token = str(STATE.get("token") or "").strip()
+    port = int(STATE.get("port") or 0)
+    if not token or not (1 <= port <= 65535):
+        return False
+    data = {"token": token, "port": port, "host": _SERVER_HOST}
+    path = _RESTART_STATE_FILE
+    tmp = path + f".tmp.{os.getpid()}"
+    try:
+        os.makedirs(CACHE_DIR, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def _spawn_direct_replacement():
+    """直接运行或旧版托盘入口时，用脱离父进程的新进程接管。"""
+    if os.environ.get("DLQQ_LAUNCHER_RESTART") == "1":
+        return
+    args = [sys.executable, "-s", "-P", os.path.join(ROOT, "code", "webui.py")]
+    args.extend(sys.argv[1:])
+    flags = 0
+    flags |= getattr(subprocess, "DETACHED_PROCESS", 0)
+    flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    try:
+        subprocess.Popen(
+            args, cwd=ROOT, env=os.environ.copy(),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, close_fds=True,
+            creationflags=flags)
+    except OSError:
+        pass
+
+
+def _restart_worker(delay=0.8):
+    time.sleep(delay)
+    try:
+        _write_restart_state()
+        print("[重启] 数据迁移完成，正在重启 WebUI…", flush=True)
+        try:
+            qq_service.QQ.stop()
+        except Exception:
+            pass
+        try:
+            stop_all()
+        except Exception:
+            pass
+        try:
+            if _HTTPD is not None:
+                _HTTPD.shutdown()
+                _HTTPD.server_close()
+        except Exception:
+            pass
+        _spawn_direct_replacement()
+    finally:
+        os._exit(RESTART_EXIT_CODE)
+
+
+def schedule_restart():
+    """请求在响应发送后重启后端；重复调用只执行一次。"""
+    global _RESTARTING
+    if _RESTARTING:
+        return
+    _RESTARTING = True
+    threading.Thread(target=_restart_worker, name="webui-restart",
+                     daemon=True).start()
 
 
 def bind_port(host, want):
@@ -63,11 +178,24 @@ def main():
     ap.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     a = ap.parse_args()
 
+    restart_state = _consume_restart_state()
+    if restart_state:
+        if not a.port:
+            a.port = restart_state["port"]
+        if a.host == "127.0.0.1":
+            a.host = restart_state["host"]
+        a.no_browser = True
+        token = restart_state["token"]
+    else:
+        token = secrets.token_urlsafe(12)
+
     # JOB_HANDLE 属于 webui_runtime；通过模块赋值让 _join_job 读到新句柄。
     webui_runtime.JOB_HANDLE = webui_runtime._make_job_object()
     load_ollama_url()
-    STATE["token"] = secrets.token_urlsafe(12)
+    STATE["token"] = token
     want = a.port or 49134
+    global _HTTPD, _SERVER_HOST
+    _SERVER_HOST = a.host
     common.hide_dir(os.path.join(ROOT, ".ai_res"))
     ensure_cache_dir()
     os.makedirs(LOG_DIR, exist_ok=True)
@@ -76,6 +204,7 @@ def main():
     mcp_monitor_start()
 
     httpd, port = bind_port(a.host, want)
+    _HTTPD = httpd
     STATE["port"] = port
     url = f"http://{a.host}:{port}/?t={STATE['token']}"
     print("=" * 66)
@@ -107,6 +236,11 @@ def main():
             pass
         stop_all()
         print("[退出] 子进程已清理")
+        if _RESTARTING:
+            # 重启线程负责关闭服务、拉起新进程并以 75 退出；主线程必须
+            # 等到它完成，否则进程会先以 0 退出，托盘不会识别重启。
+            while True:
+                time.sleep(1)
 
 
 __all__ = ["main", "bind_port", "WebUIServer"]
