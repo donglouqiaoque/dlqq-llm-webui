@@ -18,6 +18,7 @@ import time
 import uuid
 
 import cli_logs
+import cache_layout
 
 
 def _codex_summary(line, on_summary):
@@ -333,6 +334,14 @@ def status(refresh=False):
                     log.outcome = "未安装或不在 PATH"
             out.append(item)
         _catalog = out
+        # Persist public discovery results only. A new process always probes
+        # the local executable before routing requests.
+        if refresh:
+            try:
+                cache_layout.atomic_json(cache_layout.path("detection/cli.json"),
+                                         {"tools": out, "checked_at": time.time()})
+            except (OSError, ValueError):
+                pass
         return out
 
 

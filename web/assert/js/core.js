@@ -289,7 +289,7 @@ function trainReset() {
 }
 
 const TAB_IDS = new Set(['train', 'chat', 'agent', 'qq', 'api', 'cli', 'server', 'env',
-                         'config', 'migration', 'tool', 'mcp', 'rag', 'credits']);
+                         'config', 'cache', 'migration', 'tool', 'mcp', 'rag', 'credits']);
 
 function persistActiveTab(tab) {
   if (!TAB_IDS.has(tab)) return;
@@ -320,6 +320,7 @@ function activateTab(tab, options) {
   if (b.dataset.tab === 'rag') {
     ragActivate();
   }
+  if (tab === 'cache') pending = cacheRefresh();
   if (b.dataset.tab === 'qq') {
     pending = qqActivate().catch(e => console.error('[QQ] 页面初始化失败', e));
   }

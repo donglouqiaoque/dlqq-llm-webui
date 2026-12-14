@@ -10,15 +10,16 @@ import threading
 import time
 
 import common
-import openai_client
+import cache_layout
+from session_store import SessionStore
 
 ROOT = common.find_root()
 WEB_DIR = os.path.join(ROOT, "web")
 LOGO_PATH = os.path.join(ROOT, ".runtime", "logo.ico")
 LOGO_PNG_PATH = os.path.join(ROOT, ".runtime", "logo.png")
-CACHE_DIR = os.path.join(ROOT, ".cache")
+CACHE_DIR = str(cache_layout.ROOT)
 DEFAULT_WORKSPACE_DIR = os.path.join(ROOT, ".runtime", "default_workspace")
-LOG_DIR = os.path.join(CACHE_DIR, "train-logs")
+LOG_DIR = cache_layout.path("logs")
 # 每个页面一个独立日志环境，禁止把所有页面的日志平铺在一个目录里再按名字猜。
 TRAIN_LOG_DIR = os.path.join(LOG_DIR, "train")
 ENV_LOG_DIR = os.path.join(LOG_DIR, "env")
@@ -27,34 +28,29 @@ CHAT_LOG_DIR = os.path.join(LOG_DIR, "chat")
 SIGN_LOG_DIR = os.path.join(LOG_DIR, "sign")
 LOG_SUBDIRS = (TRAIN_LOG_DIR, ENV_LOG_DIR, SERVER_LOG_DIR, CHAT_LOG_DIR,
                SIGN_LOG_DIR)
-OLLAMA_URL_FILE = os.path.join(CACHE_DIR, "ollama_url.txt")
-MCP_CONFIG_FILE = os.path.join(CACHE_DIR, "mcp_servers.json")
-MCP_STATUS_FILE = os.path.join(CACHE_DIR, "mcp_status.json")
+OLLAMA_URL_FILE = cache_layout.config("ollama_url.txt")
+MCP_CONFIG_FILE = cache_layout.config("mcp_servers.json")
+MCP_STATUS_FILE = cache_layout.config("mcp_status.json")
 MCP_LOCK = threading.Lock()
 MCP_STATUS_LOCK = threading.RLock()
-OPENAI_CONFIG_FILE = os.path.join(CACHE_DIR, "openai_apis.json")
-OPENAI_STATUS_FILE = os.path.join(CACHE_DIR, "openai_status.json")
-OPENAI_MODEL_OVERRIDES_FILE = os.path.join(CACHE_DIR,
-                                           openai_client.MODEL_OVERRIDES_FILENAME)
-WORKSPACE_FILE = os.path.join(CACHE_DIR, "workspaces.json")
-LEGACY_WORKSPACE_FILE = os.path.join(CACHE_DIR, "workspace.json")
-SESSIONS_DIR = CACHE_DIR
-SESSION_LOCK = threading.RLock()
+OPENAI_CONFIG_FILE = cache_layout.config("openai_apis.json")
+OPENAI_STATUS_FILE = cache_layout.config("openai_status.json")
+OPENAI_MODEL_OVERRIDES_FILE = cache_layout.config("openai_model_overrides.json")
+WORKSPACE_FILE = cache_layout.path("workspaces/agent.json")
+LEGACY_WORKSPACE_FILE = cache_layout.path("workspaces/legacy.json")
+SESSION_STORE = SessionStore(CACHE_DIR)
+SESSION_LOCK = SESSION_STORE.lock
 
 # 输入区粘贴/选择的文本文件先落到 .cache，再把绝对路径追加到用户消息末尾。
-ATTACHMENT_DIR = os.path.join(CACHE_DIR, "attachments")
 ATTACHMENT_EXTS = (".txt", ".md")
 ATTACHMENT_MAX_BYTES = 1024 * 1024
-ATTACHMENT_MAX_AGE = 7 * 24 * 3600
-ATTACHMENT_PRUNE_AT = 0.0
 
 # DSH 会话导入：媒体单独存放，会话 JSON 只保存 URL。
-DSH_IMPORT_DIR = os.path.join(CACHE_DIR, "dsh_imports")
 DSH_IMPORT_MAX_ZIP = 320 * 1024 * 1024
 DSH_MEDIA_PREFIX = "/session-media/"
 
 # Agent 运行时 sidecar：仿 DSH 的 checkpoint。
-AGENT_RUNTIME_DIR = os.path.join(CACHE_DIR, "agent_runtime")
+AGENT_RUNTIME_DIR = cache_layout.path("runtime/agent")
 # 正在运行的 Agent 会话收件箱：插话在步骤边界注入。
 AGENT_INBOX = {}
 AGENT_INBOX_LOCK = threading.Lock()

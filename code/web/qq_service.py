@@ -2,7 +2,7 @@
 r"""QQ 机器人服务管理与 Agent 调用。
 
 QQ 协议在 qq_client.py；本模块负责：
-    - .cache/qq_bot.json 配置（只保存环境变量名，不保存 Secret）；
+    - .cache/config/qq/bot.json 配置（只保存环境变量名，不保存 Secret）；
     - 启动/停止 QQBotClient；
     - 收集本机 Agent 工具（内置工具 + MCP 工具）；
     - 通过本机 /api/agent/chat 调用完整 Agent 循环，把最终回答发回 QQ；
@@ -26,9 +26,9 @@ import qq_client
 from webui_mcp import ensure_mcp_client, load_mcp_servers
 from qq_workspaces import QQ_SPACES
 from webui_sessions import load_session, remove_session_files, save_qq_turn
-from webui_state import CACHE_DIR, HUB, STATE, AGENT_INBOX, AGENT_INBOX_LOCK
+from webui_state import cache_layout, HUB, STATE, AGENT_INBOX, AGENT_INBOX_LOCK
 
-QQ_CONFIG_FILE = os.path.join(CACHE_DIR, "qq_bot.json")
+QQ_CONFIG_FILE = cache_layout.config("qq_bot.json")
 QQ_LOG_LIMIT = 500
 SEND_FILE_NAME = "qq_send_file"
 SEND_FILE_TOOL = {"type": "function", "function": {
@@ -468,7 +468,7 @@ def save_qq_config(data):
         cfg["default_thinking"] = old.get("default_thinking") or "default"
     # 旧配置的模型仅用于补齐历史和初始化；保存凭据不能改动任何会话的选择。
     cfg["model"] = old.get("model") or ""
-    os.makedirs(CACHE_DIR, exist_ok=True)
+    os.makedirs(os.path.dirname(QQ_CONFIG_FILE), exist_ok=True)
     tmp = QQ_CONFIG_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)

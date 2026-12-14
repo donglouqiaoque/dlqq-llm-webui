@@ -6,7 +6,7 @@ r"""旧版应用数据迁移。
     · 旧版路径只作为“根目录”校验，必须含 code\train.py 或 code\config\version.json；
     · 常规分类的条目写死在 CATEGORY_DEFS 里；会话、工作区、QQ 和默认工作区文件
       通过受限的语义迁移逻辑处理；
-    · 目录里的符号链接如果指向旧版根目录之外，直接跳过，不跟随。
+    · 扫描和复制时跳过符号链接和目录联接。
 
 备份：properties、附件、配置、会话、QQ 和默认 Agent 工作区在覆盖前先复制到
 .runtime\migration-backups\<时间戳>\；模型、语料和训练缓存默认体积大，不备份。
@@ -22,6 +22,7 @@ import threading
 import time
 from pathlib import Path
 
+import session_store
 from webui_state import *  # noqa: F401,F403
 
 # 旧版应用根目录标记：命中任意一个才认作旧版应用。
@@ -35,19 +36,6 @@ TRAIN_CACHE_DIRS = frozenset({"train-logs"})
 TRAIN_CACHE_FILES = ("data-*.bin", "meta-*.json")
 # 同一时间只允许一个迁移任务，避免两个请求互相覆盖目标目录。
 MIGRATION_LOCK = threading.Lock()
-
-_CACHE_CONFIG_FILES = (
-    ".cache/openai_apis.json",
-    ".cache/openai_model_overrides.json",
-    ".cache/openai_status.json",
-    ".cache/mcp_servers.json",
-    ".cache/mcp_status.json",
-    ".cache/qq_bot.json",
-    ".cache/ragflow.json",
-    ".cache/ragflow-trace.jsonl",
-    ".cache/api_test.json",
-    ".cache/ollama_url.txt",
-)
 
 # 白名单分类。entries 里每项是 (类型, 相对旧版根目录的路径)：
 #   file = 单个文件，dir = 整个目录，glob = 只匹配一级文件（不递归）。
@@ -83,7 +71,7 @@ CATEGORY_DEFS = (
     {
         "key": "chat",
         "label": "对话会话",
-        "path": ".cache/session-*.json 中的对话页会话",
+        "path": ".cache/sessions/chat 与旧版对话会话",
         "entries": (),
         "default": True,
         "backup": True,
@@ -92,18 +80,15 @@ CATEGORY_DEFS = (
     {
         "key": "attachments",
         "label": "附件与导入媒体",
-        "path": ".cache/attachments、.cache/dsh_imports",
-        "entries": (
-            ("dir", ".cache/attachments"),
-            ("dir", ".cache/dsh_imports"),
-        ),
+        "path": "会话附件、草稿附件和 DSH 导入媒体",
+        "entries": (),
         "default": True,
         "backup": True,
     },
     {
         "key": "agent_nondefault",
         "label": "Agent 非默认工作区（会话 + 工作区，不迁移文件）",
-        "path": ".cache/session-*.json、.cache/workspaces.json 中的非默认工作区",
+        "path": "Agent 非默认工作区注册信息和会话（兼容旧版）",
         "entries": (),
         "default": True,
         "backup": True,
@@ -112,7 +97,7 @@ CATEGORY_DEFS = (
     {
         "key": "agent_default",
         "label": "Agent 默认工作区会话",
-        "path": ".cache/session-*.json、.cache/workspaces.json 中的默认工作区",
+        "path": "Agent 默认工作区会话（兼容旧版）",
         "entries": (),
         "default": True,
         "backup": True,
@@ -130,7 +115,7 @@ CATEGORY_DEFS = (
     {
         "key": "qq",
         "label": "QQ 机器人（根工作区 + 会话 + 工作区）",
-        "path": "旧工程 .cache/qq_workspaces.json 记录的 QQ 根工作区",
+        "path": "旧工程 QQ 注册表记录的根工作区",
         "entries": (),
         "default": True,
         "backup": True,
@@ -139,11 +124,13 @@ CATEGORY_DEFS = (
     {
         "key": "cache",
         "label": "缓存文件",
-        "path": ".cache/data-*.bin、.cache/meta-*.json、.cache/train-logs/",
+        "path": "训练指纹目录及运行日志（兼容旧版缓存对和 train-logs）",
         "entries": (
             ("glob", ".cache/data-*.bin"),
             ("glob", ".cache/meta-*.json"),
             ("dir", ".cache/train-logs"),
+            ("dir", ".cache/training"),
+            ("dir", ".cache/logs"),
         ),
         "default": False,
         "backup": False,
@@ -153,8 +140,8 @@ CATEGORY_DEFS = (
     {
         "key": "config",
         "label": "配置文件（API / MCP / QQ / RAG）",
-        "path": ".cache 下的配置文件（不含 qq_workspaces.json）",
-        "entries": tuple(("file", rel) for rel in _CACHE_CONFIG_FILES),
+        "path": "API、MCP、QQ、RAG 配置与检测结果",
+        "entries": (),  # _category_sources maps both generations via cache_layout.CONFIG.
         "default": True,
         "backup": True,
     },
@@ -193,16 +180,6 @@ def _blocked_name(name):
     return any(fnmatch.fnmatchcase(low, pattern) for pattern in TRAIN_CACHE_FILES)
 
 
-def _is_link_escape(base, path):
-    """符号链接指向 base 之外时跳过，避免跟随到任意路径。"""
-    try:
-        if not os.path.islink(path):
-            return False
-        return not _within(path, base)
-    except OSError:
-        return True
-
-
 def _file_size(path):
     try:
         return os.path.getsize(path)
@@ -211,7 +188,7 @@ def _file_size(path):
 
 
 def _walk_files(src_dir, base_root, allow_blocked=False):
-    """递归列出目录里的真实文件；跳过训练缓存和越界符号链接。"""
+    """递归列出目录里的真实文件，跳过链接和目录联接。"""
     out = []
     pending = [src_dir]
     while pending:
@@ -224,7 +201,7 @@ def _walk_files(src_dir, base_root, allow_blocked=False):
             if not allow_blocked and _blocked_name(name):
                 continue
             full = os.path.join(current, name)
-            if _is_link_escape(base_root, full):
+            if not cache_layout.safe_child(current, full):
                 continue
             if os.path.isdir(full):
                 pending.append(full)
@@ -292,8 +269,12 @@ def _old_absolute(old_root, path):
 
 def _old_workspace_records(old_root):
     """读取旧工程工作区注册表，兼容单工作区 workspace.json。"""
-    for rel in (".cache/workspaces.json", ".cache/workspace.json"):
-        data = _read_json_file(_join_rel(old_root, rel))
+    for rel in (".cache/workspaces/agent.json", ".cache/workspaces.json",
+                ".cache/workspaces/legacy.json", ".cache/workspace.json"):
+        path = _join_rel(old_root, rel)
+        if not cache_layout.safe_child(old_root, path):
+            continue
+        data = _read_json_file(path)
         if not data:
             continue
         if isinstance(data.get("workspaces"), list):
@@ -395,12 +376,34 @@ def _old_workspace_context(old_root):
 
 
 def _old_session_files(old_root):
-    out = []
+    # The source is read-only. Prefer the split session if both layouts exist.
+    base = Path(old_root) / ".cache"
+    out = {}
     for path in sorted(glob.glob(_join_rel(old_root, ".cache/session-*.json"))):
+        sid = _session_id_from_path(path)
+        if not sid or not cache_layout.safe_child(old_root, path):
+            continue
         data = _read_json_file(path)
-        if data and data.get("id"):
-            out.append((path, data))
-    return out
+        if data and data.get("id") == sid:
+            out[sid] = (path, {key: data[key] for key in session_store.SUMMARY if key in data})
+    for folder in session_store.folders(base):
+        if (folder / "metadata.json").is_file() or (folder / ".commit").is_dir():
+            out[folder.name] = (str(folder), session_store.read_metadata(folder))
+    return list(out.values())
+
+
+def _session_size(src):
+    if os.path.isdir(src):
+        return sum(_file_size(session_store.part_path(Path(src), n)) for n in session_store.PARTS)
+    return _file_size(src)
+
+
+def _qq_registry(root):
+    for rel in ("workspaces/qq.json", "qq_workspaces.json"):
+        path = Path(root) / ".cache" / rel
+        if cache_layout.safe_child(root, path) and path.is_file():
+            return _read_json_file(str(path)) or {}
+    return {}
 
 
 def _session_kind(data):
@@ -438,16 +441,26 @@ def _session_id_from_path(path):
     return ""
 
 
-def _copy_session_file(src, dest, data, overwrite):
+def _copy_session_file(src, old_root, data, overwrite):
     """按同名冲突策略复制会话；data 是可能改写 workspace_id 后的内容。"""
-    if os.path.exists(dest) and not overwrite:
+    sid = data["id"]
+    if sid in SESSION_STORE.index and not overwrite:
         return {"files": 0, "bytes": 0, "skipped": 1, "written": False}
-    old = _read_json_file(dest)
-    if old is None or overwrite:
-        _write_json_file(dest, data)
+    sources = [Path(old_root) / ".cache" / "attachments" / sid]
+    if os.path.isdir(src):
+        sources.append(Path(src) / "attachments")
+        full = session_store.read_parts(Path(src))
+    else:
+        full = _read_json_file(src)
+    if not full or full.get("id") != sid:
+        raise ValueError(f"迁移过程中会话已变化或不可读：{sid}")
+    if "workspace_id" in data:
+        full["workspace_id"] = data["workspace_id"]
+    dest = SESSION_STORE.target(data)
+    SESSION_STORE.save(session_store.rewrite_attachments(full, sources, dest / "attachments"))
     return {
         "files": 1,
-        "bytes": _file_size(src),
+        "bytes": _session_size(src),
         "skipped": 0,
         "written": True,
     }
@@ -568,7 +581,7 @@ def _copy_migrated_sessions(old_root, context, selected, overwrite, id_map):
         cat = _session_category(data, context)
         if cat not in selected or cat not in stats:
             continue
-        sid = _session_id_from_path(src)
+        sid = data.get("id")
         if not sid:
             continue
         content = data
@@ -582,8 +595,7 @@ def _copy_migrated_sessions(old_root, context, selected, overwrite, id_map):
                 continue
             content = dict(data)
             content["workspace_id"] = new_wid
-        dest = os.path.join(CACHE_DIR, f"session-{sid}.json")
-        item = _copy_session_file(src, dest, content, bool(overwrite))
+        item = _copy_session_file(src, old_root, content, bool(overwrite))
         for key in ("files", "bytes", "skipped"):
             stats[cat][key] += item.get(key, 0)
     return stats
@@ -598,7 +610,7 @@ def _scan_semantic_categories(old_root, context):
         cat = _session_category(data, context)
         if cat in counts:
             counts[cat]["count"] += 1
-            counts[cat]["bytes"] += _file_size(path)
+            counts[cat]["bytes"] += _session_size(path)
 
     default_source = context["default_source"]
     default_exists = bool(default_source and os.path.isdir(default_source))
@@ -608,8 +620,7 @@ def _scan_semantic_categories(old_root, context):
     elif default_exists:
         default_exists = False
 
-    qq_state = _read_json_file(
-        os.path.join(old_root, ".cache", "qq_workspaces.json")) or {}
+    qq_state = _qq_registry(old_root)
     qq_root = str(qq_state.get("root") or "").strip()
     if not qq_root:
         qq_root = os.path.join(old_root, ".runtime", "qqbot")
@@ -630,7 +641,7 @@ def _scan_semantic_categories(old_root, context):
         "qq_exists": qq_exists,
         "qq_count": len(qq_files) + len(qq_sessions),
         "qq_bytes": (sum(_file_size(path) for path in qq_files)
-                     + sum(_file_size(path) for path, data in sessions
+                     + sum(_session_size(path) for path, data in sessions
                            if _is_qq_session(data))),
         "nondefault_workspaces": len(context["nondefault"]),
     }
@@ -640,9 +651,35 @@ def _scan_semantic_categories(old_root, context):
 def _category_sources(root, category):
     """列出某个分类在 root 下真实存在的白名单来源。"""
     sources = []
+    base = Path(root) / ".cache"
+    if category["key"] == "attachments":
+        # Assets may be selected independently. Stage them beside the draft
+        # until the session is imported, then the store moves the directory.
+        def asset(src, sid, name):
+            if (session_store.SID.fullmatch(sid) and src.is_dir()
+                    and cache_layout.safe_child(root, src)):
+                target = SESSION_STORE.locate(sid) / name
+                sources.append(("dir", str(src), _rel_path(ROOT, target)))
+
+        for folder in session_store.folders(base):
+            for name in session_store.ASSETS:
+                asset(folder / name, folder.name, name)
+        for folder in (base / "attachments").glob("*"):
+            asset(folder, folder.name, "attachments")
+        for folder in (base / "dsh_imports").glob("*"):
+            asset(folder / "media", folder.name, "media")
+        return sources
+    if category["key"] == "config":
+        for legacy, new in cache_layout.CONFIG.items():
+            src = base / new
+            if not src.is_file():
+                src = base / legacy
+            if src.is_file() and cache_layout.safe_child(root, src):
+                sources.append(("file", str(src), ".cache/" + new))
+        return sources
     allow_blocked = bool(category.get("allow_blocked"))
     for kind, rel in category["entries"]:
-        if not _within(_join_rel(root, rel), root):
+        if not cache_layout.safe_child(root, _join_rel(root, rel)):
             continue
         full = _join_rel(root, rel)
         if kind == "file":
@@ -651,14 +688,30 @@ def _category_sources(root, category):
                 sources.append(("file", full, rel))
         elif kind == "dir":
             if os.path.isdir(full):
-                sources.append(("dir", full, rel))
+                if rel == ".cache/training":
+                    for folder in Path(full).iterdir():
+                        if cache_layout.TAG.fullmatch(folder.name):
+                            for name in ("data.bin", "meta.json"):
+                                file = folder / name
+                                if file.is_file() and cache_layout.safe_child(root, file):
+                                    sources.append(("file", str(file), _rel_path(root, file)))
+                elif rel in (".cache/train-logs", ".cache/logs"):
+                    for file in _walk_files(full, root, allow_blocked=True):
+                        if (file.endswith(".log") and cache_layout.safe_child(root, file)
+                                and os.path.basename(file) != "launcher.log"):
+                            sources.append(("file", file, ".cache/logs/" + _rel_path(full, file)))
+                else:
+                    sources.append(("dir", full, rel))
         elif kind == "glob":
             for path in sorted(glob.glob(full)):
                 if not os.path.isfile(path):
                     continue
                 if not allow_blocked and _blocked_name(os.path.basename(path)):
                     continue
-                sources.append(("file", path, _rel_path(root, path)))
+                tag = Path(path).stem[5:]
+                if cache_layout.TAG.fullmatch(tag) and cache_layout.safe_child(root, path):
+                    name = "data.bin" if path.endswith(".bin") else "meta.json"
+                    sources.append(("file", path, f".cache/training/{tag}/{name}"))
     return sources
 
 
@@ -687,7 +740,7 @@ def _plan_category(root, category):
     plan = []
     for kind, src, rel in _category_sources(root, category):
         dest = _join_rel(ROOT, rel)
-        if not _within(dest, ROOT):
+        if not _within(dest, ROOT) or not cache_layout.safe_child(ROOT, dest):
             raise ValueError(f"迁移目标路径越界：{rel}")
         plan.append({"category": category["key"], "kind": kind,
                      "src": src, "dest": dest, "rel": rel,
@@ -836,20 +889,22 @@ def _backup_current(selected, context):
             for plan in _plan_category(ROOT, item):
                 add(plan["rel"], plan["src"])
     if keys & {"chat", "agent_nondefault", "agent_default", "qq"}:
-        for path in sorted(glob.glob(_join_rel(ROOT, ".cache/session-*.json"))):
-            add("sessions/" + os.path.basename(path), path)
+        for folder in session_store.folders(CACHE_DIR):
+            for name in session_store.PARTS:
+                file = folder / name
+                if cache_layout.safe_child(CACHE_DIR, file):
+                    add(_rel_path(ROOT, file), str(file))
     if keys & {"agent_nondefault", "agent_default"}:
-        add("workspaces/workspaces.json", os.path.join(CACHE_DIR, "workspaces.json"))
-        add("workspaces/workspace.json", os.path.join(CACHE_DIR, "workspace.json"))
+        add("workspaces/agent.json", WORKSPACE_FILE)
+        add("workspaces/legacy.json", LEGACY_WORKSPACE_FILE)
     if "agent_default_files" in keys:
         add("default_workspace", DEFAULT_WORKSPACE_DIR)
     if "qq" in keys:
-        current_qq = _read_json_file(os.path.join(CACHE_DIR, "qq_workspaces.json")) or {}
+        current_qq = _qq_registry(ROOT)
         current_root = str(current_qq.get("root") or "").strip()
         if current_root and os.path.isdir(current_root):
             add("qq_root", current_root)
-        add("qq/qq_workspaces.json",
-            os.path.join(CACHE_DIR, "qq_workspaces.json"))
+        add("workspaces/qq.json", cache_layout.path("workspaces/qq.json"))
     if not added:
         return ""
     return base
@@ -866,12 +921,14 @@ def _copy_dir_tree(src, dest, base_root, overwrite=True, allow_blocked=False):
         target_dir = dest if rel_dir == os.curdir else os.path.join(dest, rel_dir)
         for name in names:
             full = os.path.join(dir_path, name)
-            if (not allow_blocked and _blocked_name(name)) or _is_link_escape(base_root, full):
+            if (not allow_blocked and _blocked_name(name)) or not cache_layout.safe_child(dir_path, full):
                 blocked.add(name)
                 continue
+            target = os.path.join(target_dir, name)
+            if not cache_layout.safe_child(dest, target):
+                raise ValueError(f"迁移目标不能经过链接：{target}")
             if not os.path.isfile(full):
                 continue
-            target = os.path.join(target_dir, name)
             if os.path.exists(target) and not overwrite:
                 blocked.add(name)
                 stats["skipped"] += 1
@@ -950,8 +1007,7 @@ def _migrate_qq(old_root, overwrite):
     result = {"key": "qq", "label": "QQ 机器人",
               "files": 0, "bytes": 0, "skipped": 0, "exists": False,
               "root": "", "note": ""}
-    old_state = _read_json_file(
-        os.path.join(old_root, ".cache", "qq_workspaces.json")) or {}
+    old_state = _qq_registry(old_root)
     old_root_dir = str(old_state.get("root") or "").strip()
     if not old_root_dir:
         old_root_dir = os.path.join(old_root, ".runtime", "qqbot")
@@ -959,7 +1015,7 @@ def _migrate_qq(old_root, overwrite):
         old_root_dir = _old_absolute(old_root, old_root_dir)
     old_root_dir = os.path.abspath(old_root_dir)
 
-    current_file = os.path.join(CACHE_DIR, "qq_workspaces.json")
+    current_file = cache_layout.path("workspaces/qq.json")
     current_state = _read_json_file(current_file) or {
         "root": os.path.join(ROOT, ".runtime", "qqbot"),
         "workspaces": {},

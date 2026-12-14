@@ -40,6 +40,7 @@ from webui_agent import *  # noqa: F401,F403
 from webui_runtime import *  # noqa: F401,F403
 from webui_dsh import *  # noqa: F401,F403
 import webui_migration
+import webui_cache
 
 CHAT_WEB_SEARCH_TOOL = "dlqq_deepseek_web_search"
 CHAT_WEB_FETCH_TOOL = "dlqq_deepseek_web_fetch"
@@ -689,6 +690,11 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/configs":
             self._json({"ok": True, "configs": list_configs()})
+        elif path == "/api/cache":
+            try:
+                self._json({"ok": True, **webui_cache.manage()})
+            except (OSError, ValueError) as e:
+                self._err(400, str(e))
         elif path == "/api/cli":
             self._json({"ok": True, "tools": cli_client.status(refresh=True)})
         elif path == "/api/cli/logs":
@@ -977,14 +983,25 @@ class Handler(BaseHTTPRequestHandler):
         body = self._body()
 
         try:
-            if path == "/api/config/save":
+            if path == "/api/cache":
+                if not webui_migration.MIGRATION_LOCK.acquire(blocking=False):
+                    return self._err(409, "数据迁移期间无法修改缓存")
+                try:
+                    report = webui_cache.manage(body)
+                except (OSError, ValueError) as e:
+                    return self._err(400, str(e))
+                finally:
+                    webui_migration.MIGRATION_LOCK.release()
+                self._json({"ok": True, **report})
+            elif path == "/api/config/save":
                 self._config_save(body)
             elif path == "/api/env/install":
                 self._env_install(body)
             elif path == "/api/env/stop":
                 self._env_stop()
             elif path == "/api/train/start":
-                self._train_start(body)
+                with webui_cache.LOCK:
+                    self._train_start(body)
             elif path == "/api/train/stop":
                 self._stop("train")
             elif path == "/api/chat":
@@ -1080,23 +1097,17 @@ class Handler(BaseHTTPRequestHandler):
                     return self._err(400, str(e))
                 self._json({"ok": True, **info})
             elif path == "/api/attachments/check":
-                # 草稿跨刷新恢复时校验附件是否仍在 .cache/attachments 下。
+                # 会话首次保存和移动后，草稿可能仍引用旧附件路径。
                 raw_paths = body.get("paths")
                 if not isinstance(raw_paths, list):
                     raw_paths = []
-                root = os.path.realpath(ATTACHMENT_DIR)
                 items = []
                 for raw_path in raw_paths[:100]:
                     value = str(raw_path or "").strip()
                     if not value:
                         continue
-                    try:
-                        real = os.path.realpath(os.path.abspath(value))
-                        ok = ((real == root or real.startswith(root + os.sep))
-                              and os.path.isfile(real))
-                    except OSError:
-                        ok = False
-                    items.append({"path": value, "ok": bool(ok)})
+                    real = resolve_attachment(value)
+                    items.append({"path": value, "resolved": real, "ok": bool(real)})
                 self._json({"ok": True, "items": items})
             elif path == "/api/workspaces/pick":
                 try:
@@ -1152,6 +1163,7 @@ class Handler(BaseHTTPRequestHandler):
                     content = [p for p in content if isinstance(p, dict)]
                 elif not isinstance(content, str):
                     content = ""
+                content = SESSION_STORE.resolve_paths(sid, content)
                 accepted = _agent_steer(sid, content, body.get("ts") or "",
                                         body.get("request_id") or "")
                 self._json({"ok": True, "accepted": bool(accepted),
@@ -1288,7 +1300,7 @@ class Handler(BaseHTTPRequestHandler):
         p = os.path.join(ROOT, "properties", name)
         if not os.path.isfile(p):
             return self._err(404, f"没有这个配置：{name}")
-        backup = os.path.join(CACHE_DIR, "cfg-backup")
+        backup = cache_layout.path("config/backups")
         ensure_cache_dir()
         os.makedirs(backup, exist_ok=True)
         import shutil
@@ -1446,6 +1458,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True})
 
     def _chat(self, body, qs):
+        body = SESSION_STORE.resolve_paths(_session_id(body.get("session_id")), body)
         raw_cfg = str(body.get("config") or "").strip()
         web_search = _chat_bool(body.get("web_search"))
         is_cli = raw_cfg.startswith("cli:")
@@ -2254,6 +2267,7 @@ class Handler(BaseHTTPRequestHandler):
                     "overrides": per_api})
 
     def _agent_chat(self, body):
+        body = SESSION_STORE.resolve_paths(_session_id(body.get("session_id")), body)
         model = str(body.get("model") or "").strip()
         server_id = str(body.get("server") or "").strip()
         # 会话级 MCP 开关：关闭时不发送 server/tools，Agent 退化为普通对话。

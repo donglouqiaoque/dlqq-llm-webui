@@ -8,7 +8,6 @@ import os
 import re
 import shutil
 import subprocess
-import threading
 import time
 import uuid
 
@@ -20,27 +19,13 @@ from qq_workspaces import QQ_SPACES
 
 
 def _write_json_atomic(path, data, indent=2):
-    """原子写 JSON：先写同目录临时文件并刷盘，再 os.replace。
-
-    Windows 更新/强制关机可能在写会话文件中间断电；直接覆盖会把
-    session JSON 截断。临时文件+replace 保证旧文件要么完整保留，要么
-    被完整的新文件替换。
-    """
+    """缓存目录下的单文件写入，失败时保留原文件。"""
     if not path:
         return False
-    tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=indent)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
+        cache_layout.atomic_json(path, data, indent=indent)
         return True
     except (OSError, TypeError, ValueError):
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
         return False
 
 
@@ -53,11 +38,6 @@ def workspace_id(path=None):
 def legacy_workspace_id():
     """旧版 workspace_id 没有 normcase；用于兼容旧会话文件。"""
     return hashlib.sha256(os.path.abspath(ROOT).encode("utf-8")).hexdigest()[:16]
-
-
-def ensure_session_dir():
-    ensure_cache_dir()
-    return workspace_id(), CACHE_DIR
 
 
 def _new_workspace(path, title=""):
@@ -305,13 +285,10 @@ def rename_workspace(wid, title):
 def _move_workspace_sessions(old_wid, target_wid):
     """把某工作区的 Agent 会话迁到默认工作区，返回被移动的会话 id。"""
     moved = []
-    try:
-        names = [n for n in os.listdir(SESSIONS_DIR)
-                 if n.startswith("session-") and n.endswith(".json")]
-    except OSError:
-        return moved
-    for name in names:
-        sid = name[len("session-"):-5]
+    for meta in SESSION_STORE.metadata():
+        if meta.get("workspace_id") != old_wid:
+            continue
+        sid = meta["id"]
         data = load_session(sid)
         if not isinstance(data, dict):
             continue
@@ -321,20 +298,8 @@ def _move_workspace_sessions(old_wid, target_wid):
             continue
         data["workspace_id"] = target_wid
         data["updated_at"] = time.time()
-        path = _session_path(sid)
-        if not path:
-            continue
-        try:
-            tmp = path + ".move.tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-            os.replace(tmp, path)
-            moved.append(sid)
-        except OSError:
-            try:
-                os.remove(path + ".move.tmp")
-            except OSError:
-                pass
+        SESSION_STORE.save(data)
+        moved.append(sid)
     return moved
 
 
@@ -414,74 +379,44 @@ def _session_id(value):
 
 
 def _session_path(sid):
-    ws, d = ensure_session_dir()
     clean = _session_id(sid)
     if not clean:
         return None
-    return os.path.join(d, "session-" + clean + ".json")
+    return str(SESSION_STORE.locate(clean) / "metadata.json")
 
 
 def _attachment_dir(sid):
     clean = _session_id(sid)
     if not clean:
         return None
-    return os.path.join(ATTACHMENT_DIR, clean)
+    return str(SESSION_STORE.locate(clean) / "attachments")
 
 
-def _remove_attachment_folder(folder):
-    if not folder:
-        return
-    try:
-        names = os.listdir(folder)
-    except OSError:
-        return
-    for name in names:
-        try:
-            os.remove(os.path.join(folder, name))
-        except OSError:
-            pass
-    try:
-        os.rmdir(folder)
-    except OSError:
-        pass
-
-
-def cleanup_attachments(sid):
-    """删除会话时一并清掉该会话的附件缓存；失败不影响会话删除。"""
-    _remove_attachment_folder(_attachment_dir(sid))
-
-
-def _prune_attachments_once():
-    """附件只是缓存：进程内每小时清一次超过 7 天的会话目录。"""
-    global ATTACHMENT_PRUNE_AT
-    now = time.time()
-    if now - ATTACHMENT_PRUNE_AT < 3600:
-        return
-    ATTACHMENT_PRUNE_AT = now
-    try:
-        names = os.listdir(ATTACHMENT_DIR)
-    except OSError:
-        return
-    for name in names:
-        folder = os.path.join(ATTACHMENT_DIR, name)
-        try:
-            if not os.path.isdir(folder):
-                continue
-            if now - os.path.getmtime(folder) < ATTACHMENT_MAX_AGE:
-                continue
-        except OSError:
-            continue
-        _remove_attachment_folder(folder)
+def resolve_attachment(value):
+    """重新定位已归档的草稿或旧版附件，只接受会话附件目录中的真实文件。"""
+    from pathlib import Path
+    path = Path(value)
+    if path.suffix.lower() not in ATTACHMENT_EXTS or not cache_layout.safe_child(CACHE_DIR, path):
+        return None
+    if path.parent.name == "attachments":
+        sid = _session_id(path.parent.parent.name)
+    elif path.parent.parent == cache_layout.ROOT / "attachments":
+        sid = _session_id(path.parent.name)
+    else:
+        return None
+    if not sid:
+        return None
+    candidate = SESSION_STORE.locate(sid) / "attachments" / path.name
+    if cache_layout.safe_child(CACHE_DIR, candidate) and candidate.is_file():
+        return str(candidate)
+    return None
 
 
 def save_attachment(session_id, name, content):
-    """把浏览器上传的文本写入 .cache/attachments/<会话>/<uuid>.<ext>。
+    """把浏览器上传的文本写入会话或草稿的 attachments 子目录。
 
     文件名只用于展示和决定扩展名，不参与路径拼接；只接受 UTF-8 文本。
     """
-    folder = _attachment_dir(session_id)
-    if not folder:
-        raise ValueError("会话 ID 不合法")
     base = os.path.basename(str(name or "").replace("\\", "/")).strip()
     ext = os.path.splitext(base)[1].lower()
     if ext not in ATTACHMENT_EXTS:
@@ -490,15 +425,16 @@ def save_attachment(session_id, name, content):
     raw = text.encode("utf-8")
     if len(raw) > ATTACHMENT_MAX_BYTES:
         raise ValueError("文本文件不能超过 1MB")
-    ensure_cache_dir()
-    _prune_attachments_once()
-    os.makedirs(folder, exist_ok=True)
-    filename = uuid.uuid4().hex + ext
-    path = os.path.join(folder, filename)
-    # newline="" 保留原始换行，避免把用户文件里的 LF 改写成本机 CRLF。
-    with open(path, "w", encoding="utf-8", newline="") as f:
-        f.write(text)
-    return {"path": os.path.abspath(path), "name": base or filename,
+    # 选定目录到写完文件期间，不能被首次保存或移动会话切换路径。
+    with SESSION_LOCK:
+        folder = _attachment_dir(session_id)
+        if not folder or not cache_layout.safe_child(CACHE_DIR, folder):
+            raise ValueError("无效的附件目录或会话 ID")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, uuid.uuid4().hex + ext)
+        with open(path, "x", encoding="utf-8", newline="") as f:
+            f.write(text)
+    return {"path": os.path.abspath(path), "name": base or os.path.basename(path),
             "size": len(raw), "ext": ext}
 
 
@@ -506,7 +442,7 @@ def _dsh_import_media_dir(sid):
     clean = _session_id(sid)
     if not clean:
         return ""
-    return os.path.join(DSH_IMPORT_DIR, clean, "media")
+    return str(SESSION_STORE.locate(clean) / "media")
 
 
 def cleanup_dsh_import(sid):
@@ -514,7 +450,7 @@ def cleanup_dsh_import(sid):
     clean = _session_id(sid)
     if not clean:
         return
-    folder = os.path.join(DSH_IMPORT_DIR, clean)
+    folder = _dsh_import_media_dir(clean)
     if os.path.isdir(folder):
         shutil.rmtree(folder, ignore_errors=True)
 
@@ -543,7 +479,8 @@ def _dsh_media_file(sid, name):
         return None
     media_dir = os.path.abspath(_dsh_import_media_dir(clean))
     path = os.path.abspath(os.path.join(media_dir, filename))
-    if os.path.dirname(path) != media_dir or not os.path.isfile(path):
+    if (os.path.dirname(path) != media_dir or not cache_layout.safe_child(CACHE_DIR, path)
+            or not os.path.isfile(path)):
         return None
     return path
 
@@ -570,22 +507,14 @@ def session_title(history, body_title=""):
 
 
 def list_sessions(kind=None, workspace=None):
-    ws, d = ensure_session_dir()
     reg = load_workspace_registry()
     default_id = (default_workspace(reg) or {}).get("id")
     legacy_id = legacy_workspace_id()
     out = []
-    try:
-        names = [n for n in os.listdir(d)
-                 if n.startswith("session-") and n.endswith(".json")]
-    except OSError:
-        return out
     with AGENT_INBOX_LOCK:
         running_ids = set(AGENT_INBOX.keys())
-    for name in names:
+    for data in SESSION_STORE.metadata():
         try:
-            with open(os.path.join(d, name), "r", encoding="utf-8") as f:
-                data = json.load(f)
             item_kind = data.get("kind") or "chat"
             if str(data.get("workspace_id") or "").startswith("qq-"):
                 continue
@@ -594,8 +523,7 @@ def list_sessions(kind=None, workspace=None):
             if item_kind == "agent":
                 # 只有真正发送过用户消息的 Agent 会话才出现在列表里；
                 # 仅改过 MCP/模型设置的空草稿不保存、也不展示。
-                if not any(isinstance(m, dict) and m.get("role") == "user"
-                           for m in (data.get("history") or [])):
+                if not data.get("has_user"):
                     continue
             if item_kind == "agent" and workspace:
                 wid = data.get("workspace_id")
@@ -607,8 +535,7 @@ def list_sessions(kind=None, workspace=None):
                         "title": data.get("title") or "新会话",
                         "updated_at": data.get("updated_at") or 0,
                         "model": data.get("model") or "",
-                        "empty": not (data.get("history") or
-                                      data.get("model_history")),
+                        "empty": data.get("empty", False),
                         "running": bool(item_kind == "agent"
                                         and data.get("id") in running_ids)})
         except (OSError, ValueError):
@@ -624,14 +551,7 @@ def _agent_session_running(session_id):
 
 
 def load_session(sid):
-    path = _session_path(sid)
-    if not path:
-        return None
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
-        return None
+    return SESSION_STORE.load(_session_id(sid))
 
 
 def _history_preview(content, limit=80):
@@ -1045,10 +965,7 @@ def save_session(body):
         # 旧会话一次性恢复记录也保留，方便追溯恢复过哪些中断段。
         "recovered_context": (old or {}).get("recovered_context"),
     }
-    path = _session_path(sid)
-    with SESSION_LOCK:
-        if not _write_json_atomic(path, data, indent=2):
-            raise OSError(f"写入会话失败：{path}")
+    SESSION_STORE.save(data)
     remember_last_session(sid, kind, wid)
     return data
 
@@ -1107,20 +1024,15 @@ def remove_session_files(sid):
     path = _session_path(sid)
     if not path:
         return False
-    with SESSION_LOCK:
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
-        except OSError:
-            try:
-                with open(path, "w", encoding="utf-8"):
-                    pass
-            except OSError:
-                return False
-    cleanup_attachments(sid)
-    cleanup_dsh_import(sid)
+    try:
+        SESSION_STORE.delete(sid)
+    except OSError:
+        return False
     clear_agent_checkpoint(sid)
+    try:
+        os.remove(os.path.join(AGENT_RUNTIME_DIR, sid + ".pending.json"))
+    except FileNotFoundError:
+        pass
     return True
 
 
@@ -1133,8 +1045,7 @@ def save_qq_turn(sid, message):
             return False
         history[-1] = message
         data["updated_at"] = time.time()
-        if not _write_json_atomic(_session_path(sid), data):
-            raise OSError("QQ 会话进度保存失败")
+        SESSION_STORE.save(data, history_only=True)
         return True
 
 
@@ -1151,8 +1062,7 @@ def save_session_model_history(sid, messages, updates=None):
         if isinstance(updates, dict):
             data.update(updates)
         try:
-            if not _write_json_atomic(path, data, indent=2):
-                return False
+            SESSION_STORE.save(data)
             remember_last_session(
                 sid, data.get("kind") or "agent",
                 data.get("workspace_id") or "")
@@ -1189,17 +1099,7 @@ def save_agent_checkpoint(sid, messages, updates=None, started_call_ids=None):
         "started_tool_calls": sorted(str(x) for x in (started_call_ids or [])),
         "updates": updates if isinstance(updates, dict) else {},
     }
-    try:
-        os.makedirs(AGENT_RUNTIME_DIR, exist_ok=True)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-        return True
-    except (OSError, TypeError, ValueError):
-        return False
+    return _write_json_atomic(path, data, indent=None)
 
 
 def _agent_started_path(sid):
@@ -1214,18 +1114,9 @@ def save_agent_started_calls(sid, started_call_ids):
     path = _agent_started_path(sid or "")
     if not path:
         return
-    try:
-        os.makedirs(AGENT_RUNTIME_DIR, exist_ok=True)
-        data = {"session_id": sid,
-                "started_tool_calls": sorted(str(x) for x in (started_call_ids or []))}
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
-    except (OSError, TypeError, ValueError):
-        pass
+    data = {"session_id": sid,
+            "started_tool_calls": sorted(str(x) for x in (started_call_ids or []))}
+    _write_json_atomic(path, data, indent=None)
 
 
 def load_agent_started_calls(sid):
@@ -1251,6 +1142,7 @@ def load_agent_checkpoint(sid):
         return None
     if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
         return None
+    data = SESSION_STORE.resolve_paths(sid, data)
     extra_started = load_agent_started_calls(sid)
     if extra_started:
         merged = set(data.get("started_tool_calls") or [])
@@ -1345,16 +1237,13 @@ def rename_session(sid, title):
     if not path or not os.path.isfile(path):
         return None
     with SESSION_LOCK:
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except (OSError, ValueError):
+        data = load_session(sid)
+        if not data:
             return None
         data["title"] = str(title or "").strip()[:10] or "新会话"
         data["updated_at"] = time.time()
         try:
-            if not _write_json_atomic(path, data, indent=2):
-                return None
+            SESSION_STORE.save(data)
         except OSError:
             return None
     return data
@@ -1375,11 +1264,9 @@ def move_session(sid, workspace_id):
         return data
     data["workspace_id"] = target["id"]
     data["updated_at"] = time.time()
-    path = _session_path(sid)
     with SESSION_LOCK:
         try:
-            if not _write_json_atomic(path, data, indent=2):
-                return None
+            SESSION_STORE.save(data)
         except OSError:
             return None
         reg = load_workspace_registry()

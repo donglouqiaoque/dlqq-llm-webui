@@ -799,7 +799,7 @@ $('#trainCfg').addEventListener('change', e => applyConfigSelection(e.target.val
 const KEY_INFO = {
   data_path:       '语料目录，相对工程根；目录里的 .jsonl / .txt 全部参与训练',
   model:           '模型名，权重存到标准目录 model/<名字>/（config.json + model.safetensors）',
-  cache_dir:       '切词缓存目录，改语料或词表参数后会重新切',
+  cache_dir:       '切词缓存根目录，缓存保存在 training/<指纹> 下，默认由缓存管理页统计',
   chat_mode:       'true = 对话格式（用户：/助手：），false = 纯续写',
   chat_temperature: '采样温度，越大越随机，越小越保守',
   chat_top_k:      '每个字只从概率最高的 K 个里采样，0 = 不截断',

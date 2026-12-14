@@ -17,7 +17,7 @@
 - **本地模型**：字符级词表、GPT-2 从零训练、对话和采样；**不加载第三方预训练权重**，也不使用 HuggingFace tokenizer。
 - **Agent / QQ**：Agent 支持内置工具、MCP 工具和 RAGFlow 知识库检索；QQ 官方机器人支持群聊/私聊、图片、引用、回复策略和指令键盘。
 - **外部模型**：接入 OpenAI 兼容 API、Ollama 和 Codex CLI；提供 OpenAI 兼容桥接服务，可接 DSH 等客户端。
-- **工程能力**：WebUI 十四个标签页、项目内置 Python、环境检测与安装、MCP/RAG 配置、权重 SHA-256 签名和发行包构建。
+- **工程能力**：WebUI 十五个标签页、项目内置 Python、环境检测与安装、MCP/RAG 配置、权重 SHA-256 签名和发行包构建。
 
 **项目沿革**：本项目由 `dlqq-llm` 仓库迁移至此，随后更名为 **`dlqq-llm-train`**；旧仓库已删除并重建，当前仓库为新仓库，提交历史从零开始；开源许可证由 Apache 2.0 调整为 MIT。项目现已扩展为综合性本地 AI 工程，并进一步更名为 **`dlqq-llm-webui`**。
 
@@ -43,6 +43,7 @@
 - [用自己的语料](#用自己的语料)
 - [参数与档位](#参数与档位)
 - [运行模式与显存](#运行模式与显存)
+- [缓存管理](#缓存管理)
 - [目录结构](#目录结构)
 - [常见问题](#常见问题)
 - [把模型接进 DSH](#把模型接进-dsh)
@@ -55,11 +56,11 @@
 生成 `.runtime\start.exe`；发行包已经自带这个入口。
 双击 `.runtime\start.exe`，浏览器会自动打开本地控制台（地址形如
 `http://127.0.0.1:49134/?t=...`）。端口被占用时不会自动换端口，会提示输入新端口，
-直接回车则退出。页面有十四个标签：
+直接回车则退出。页面共有十五个标签页。
 
 | 标签 | 用途 |
 |---|---|
-| 训练 | 选配置和语料，点【开始训练】；日志实时滚动，同时落盘到 `.cache\train-logs\`。训练页只回填训练日志，环境安装日志只在「环境」页显示 |
+| 训练 | 选配置和语料，点【开始训练】；日志实时滚动，同时落盘到 `.cache\logs\train\`。训练页只回填训练日志，环境安装日志只在「环境」页显示 |
 | 对话 | 选配置，直接打字；回复逐字出现，思考显示为与 Agent 相同的可折叠时间线并随会话保存，可随时【停止】 |
 | Agent | 选择支持工具调用的 API 模型；可带 MCP 工具和内置 RAGFlow 知识库检索工具，也可不选工具直接对话 |
 | QQ | 启动 QQ 官方机器人服务；QQ 消息交给本机 Agent 处理，可调用本机内置工具和 MCP 工具，页面实时显示对话与运行日志 |
@@ -68,6 +69,7 @@
 | 服务 | 起一个 OpenAI 兼容的本地桥接服务，页面上能实时看到每次问答 |
 | 环境 | 检测项目 Python 和加速器，安装 / 更新 torch / numpy / transformers；显示最近一次启动或 RAG 页检测的 RAGFlow 状态 |
 | 配置 | 在表单里改 `properties\*.properties`，保存时保留注释与键顺序 |
+| 缓存管理 | 按类别查看空间占用，预览清理范围，管理训练缓存、日志、临时文件和检测结果 |
 | 数据迁移 | 扫描旧版应用根目录，按当前实际目录结构勾选迁移模型、语料、properties、对话/Agent/QQ 会话、默认/非默认工作区、附件、缓存和配置；统一选择覆盖或跳过同名文件；默认工作区改为当前工程路径；完成后后端自动重启，页面锁定并提示刷新或重新打开浏览器 |
 | 签名 | 给 `model\<名字>\` 下的标准权重文件计算或校验 SHA-256 |
 | MCP | 配置 STDIO / HTTP 两种 MCP 服务器，并测试工具列表 |
@@ -76,7 +78,7 @@
 
 > **右键 `start.exe` 托盘图标 → 退出 = 结束程序**：训练、桥接服务、签名任务都会一起结束。
 > 关掉浏览器标签**不算**退出，训练照跑，重新访问控制台地址即可。
-> 托盘菜单还可以重新打开 WebUI、打开启动日志和安装目录；`.cache\launcher.log` 记录启动输出。
+> 托盘菜单还可以重新打开 WebUI、打开启动日志和安装目录；`.cache\logs\launcher\launcher.log` 记录启动输出。
 > 每个模型目录里的权重文件带同名 `.sha256`，可在「签名」页核对后再加载。
 
 命令行不再是使用入口：`--config` / `--parent-pid` 这些参数只由 WebUI 内部调用。
@@ -117,7 +119,7 @@
 高于 13.4 时按最高支持的 `cu134` 填入。不会只映射两个固定版本。版本输入框默认留空即安装最新版，也可以手动指定。`2.14.1` 只是示例。
 PyTorch / Numpy / transformers 三个训练主库不会随发行包分发：`make_release` 会从发行包 Python 中排除它们及其发行信息，并在打包后校验这些目录不存在。
 PyTorch 的 CUDA 包很大，下载时 pip 的原生进度条会直接显示在环境页下方的终端日志里；按钮旁同时显示“安装中…”，需要中断时点【停止安装】。日志区使用 xterm 自己的滚动视口，上下拖动都有效。
-安装日志同时落盘到 `.cache\train-logs\env\install-*.log`，刷新浏览器后会自动回填，不会因为断 SSE 而丢失；实时安装保留 pip 原生进度条，历史回填会清理进度中间帧和 ANSI，避免窄窗口重放留下残影。
+安装日志同时落盘到 `.cache\logs\env\install-*.log`，刷新浏览器后会自动回填，不会因为断 SSE 而丢失；实时安装保留 pip 原生进度条，历史回填会清理进度中间帧和 ANSI，避免窄窗口重放留下残影。
 
 Ollama 不再在环境页单独检测，而是作为一条 OpenAI 兼容 API 配置放在「API」页；WebUI 启动时
 和 Python / MCP / 其他 API 一起检测，之后训练、对话、服务启动前不会重复自动检测。
@@ -207,7 +209,7 @@ script\make_release\make_release_env.ps1
 2. **配置**下拉里选一个 `properties\*.properties`（下拉项后面会显示该文件头部的说明）；
 3. **语料**下拉显示 `res\` 下每个语料目录的文件数与体积，仅供核对——实际读哪个目录由配置里的
    `data_path` 决定；
-4. 点【开始训练】。日志会实时滚动，同时写入 `.cache\train-logs\<配置名>-<时间>.log`；
+4. 点【开始训练】。日志会实时滚动，同时写入 `.cache\logs\train\<配置名>-<时间>.log`；
 5. 想停就点【停止】；想接着上次的存档训，点【继续训练】（需要 `checkpoint-<step>/optimizer.pt`）。
 
 页面上看不到参数？参数都在配置文件里：`properties\` 下四个文件（`chat_demo` / `dlqq_exam` /
@@ -359,7 +361,7 @@ max_iters=5000
 | `eval_interval` | 200 | 多少步评估一次、顺便决定要不要保存 |
 | `max_vocab` | 8000 | 词表上限，只保留最常出现的前 N 个字 |
 | `val_frac` | 0.05 | 从语料尾部切这个比例做验证集 |
-| `cache_dir` | `.cache` | 切好词的二进制缓存放这里 |
+| `cache_dir` | `.cache` | 切词缓存根目录，实际文件在 `training/<指纹>/` 下 |
 | `prompt` | 空 | 训练结束采样用的开头；留空自动挑 |
 | `data_format` | `auto` | `auto` / `txt` / `jsonl`；auto 看扩展名和文件开头 |
 | `q_field` | 空 | jsonl 里「问」的字段名；留空自动推断 |
@@ -559,9 +561,8 @@ eval_interval=2000
 
 两点注意：
 
-- 每份语料（连同 `max_vocab` / `val_frac` / 格式 / 字段这些设置）对应一个独立的缓存文件，
-  改任何一项都会自动写一份新的。所以 demo 的 `chat_demo\` 和 GB 级的 `dlqq_llm\`
-  可以**同时留着**，来回切换不用重新切词；想全部重来就删掉缓存目录；
+- 每份语料及其 `max_vocab`、`val_frac`、格式和字段设置对应一个训练指纹。
+  不同配置的缓存可以共存。要重新切词，在「缓存管理」中清理对应指纹即可。
 - 验证集是从**语料尾部**切的。语料若按类别顺序排列（比如前半新闻、后半对话），
   建议先打乱行序，否则验证损失反映不了真实水平。
 
@@ -709,6 +710,32 @@ autocast 行为差异导致训练结果不一致。没有可用加速器时自�
 
 ---
 
+## 缓存管理
+
+从 `v0.1.1-alpha.1` 起，WebUI 首次启动会整理现有 `.cache`，并把目录格式版本写入
+`.cache/version.json`（schema 2）。建议先退出旧版，备份重要数据，升级后避免两个版本共用此目录。
+原来的会话 JSON 转换成功后保留在 `backups/legacy/`，无法解析的旧会话留在原处。
+已有训练缓存按原指纹移动。训练时会核对切词参数、语料指纹和二进制长度，匹配后直接复用。
+换到另一套安装目录时，可用「数据迁移」读取新旧两种布局。
+
+| `.cache` 下的目录 | 内容 |
+|---|---|
+| `config/`、`workspaces/` | API、MCP、QQ、RAG 和清理策略、配置备份、Agent 与 QQ 工作区注册表 |
+| `sessions/` | 对话在 `chat/<id>/`，Agent 和 QQ 分别在 `agent/<工作区 ID>/<id>/`、`qq/<工作区 ID>/<id>/`。每个会话分开保存元数据、历史、上下文、队列、附件和导入媒体。尚未保存的附件暂存在 `drafts/<id>/` |
+| `runtime/agent/`、`backups/` | 中断恢复数据和历史备份 |
+| `training/<指纹>/` | 可重建的 `data.bin` 和 `meta.json`。自定义 `cache_dir` 时在指定目录下沿用相同结构 |
+| `detection/`、`logs/`、`temp/` | 检测结果、分类日志和临时文件。CLI 调用与 QQ 的实时日志仍保存在内存中 |
+
+「缓存管理」只统计本安装目录的 `.cache`。可以按指纹清理训练数据，或保存策略后按预览清理。
+训练缓存的保留天数和容量上限默认均为 0（不限），超出上限时优先清理最久未用的组。
+训练、环境、服务、对话、签名日志每类默认保留最近 20 份，临时文件默认保留 7 天。
+**启动时自动清理默认关闭**，启用后仅按策略处理上述三类。检测结果需手动清理。
+WebUI 训练期间暂停清理训练缓存。单独在命令行启动训练时，请避免同时清理对应缓存。
+
+手动清理需要确认文件数和预计释放空间。缓存管理不会删除会话、附件、配置、工作区、
+恢复数据和备份。完整性检查会列出不成对的训练文件、草稿、缺少会话信息的媒体目录和未迁移旧会话。
+**请勿直接删除整个 `.cache` 目录。**
+
 ## 目录结构
 ```
 script\                 源码构建脚本（构建入口、运行时、发行包）
@@ -733,6 +760,8 @@ code\                   所有 Python
     webui_server.py     HTTP Handler 与全部 API/SSE 路由
     webui_state.py      共享路径、锁、运行时状态和 SSE Hub
     webui_sessions.py   会话、工作区、附件、历史与 DSH 媒体辅助
+    session_store.py    会话分文件存储、升级和中断恢复
+    webui_cache.py      占用统计、清理预览和保留策略
     webui_mcp.py        MCP 配置、状态、重连和健康监控
     webui_agent.py      模型配置、上下文估算、usage、压缩与注入辅助
     webui_dsh.py        DSH v4 会话 ZIP 导入
@@ -751,10 +780,11 @@ code\                   所有 Python
   qq_client.py          QQ 官方机器人 WebSocket / REST 客户端（标准库，不依赖 Node）
   ragflow_client.py     RAGFlow HTTP API 客户端（配置、知识库列表、检索）
   common.py             find_root / properties 保序读写 / 父进程看门狗 / 隐藏目录
+  cache_layout.py       应用数据路径、旧目录升级和训练指纹
   model.py              GPT-2 封装（transformers）
   model_signature.py    权重 SHA-256 签名（只依赖标准库）
 web\                    前端页面（由 webui.py 托管）
-  index.html            十四个标签：训练 / 对话 / Agent / QQ / API / CLI / 服务 / 环境 / 配置 / 数据迁移 / 签名 / MCP / RAG / 版权鸣谢；
+  index.html            十五个标签：训练 / 对话 / Agent / QQ / API / CLI / 服务 / 环境 / 配置 / 缓存管理 / 数据迁移 / 签名 / MCP / RAG / 版权鸣谢；
                         只保留 HTML 结构，样式和脚本全部外置
   assert\
     css\
@@ -770,6 +800,7 @@ web\                    前端页面（由 webui.py 托管）
       agent-timeline.js Agent 时间线、工具卡片、注入/插话和步骤恢复
       agent-chat.js     Agent 新建、压缩、发送、思考与 usage 状态
       settings.js       对话后端、环境/配置/签名页和训练启动绑定
+      cache.js          缓存管理页
       rag.js            RAGFlow 配置、工作流、检索测试和流程日志
       qq.js             QQ 机器人配置、启停、会话和运行日志
       theme.js          主题切换、系统主题监听和终端配色
@@ -794,7 +825,7 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库及未分发设计/
 **Q：双击后没有窗口，也没有托盘图标？**
 
 `start.exe` 是托盘程序，不会打开命令行窗口。先看右下角通知区域；如果托盘图标都没有，
-多半是启动失败。打开 `.cache\launcher.log` 查看错误，或从终端运行 `start.exe` 后检查该日志。
+多半是启动失败。打开 `.cache\logs\launcher\launcher.log` 查看错误，或从终端运行 `start.exe` 后检查该日志。
 
 **Q：提示「运行环境缺少依赖」怎么办？**
 
@@ -915,12 +946,12 @@ HTTP 示例：
 http://127.0.0.1:<端口>/mcp
 ```
 
-配置保存在 `.cache\mcp_servers.json`。即使还没有这个文件，首次启动也会自动带有内置
+配置保存在 `.cache\config\mcp\servers.json`。即使还没有这个文件，首次启动也会自动带有内置
 `dlqq-mcp` 服务器：STDIO 传输，命令为 `.runtime\java\bin\java.exe`，参数为
 `-Dfile.encoding=UTF-8 -jar <工程>\.runtime\dlqq_mcp_server.jar`，工作目录为
 `<工程>\.runtime\default_workspace`；可在 MCP 页按普通服务器一样查看或修改。
 保存后点【连接并获取工具】可以验证连接并查看工具名称。
-WebUI 启动时也会自动检测已保存的 MCP 服务器，结果保存到 `.cache\mcp_status.json`；
+WebUI 启动时也会自动检测已保存的 MCP 服务器，结果保存到 `.cache\detection\mcp.json`；
 MCP 页的【检测全部】可手动重新检测。已配置的 STDIO MCP 进程会随 WebUI 启动并常驻，
 不会在每次对话结束时退出；修改对应配置时重启该进程，WebUI 退出时统一销毁。
 MCP 连接带自动恢复：STDIO 进程退出或 HTTP ping 失效后立即在后台重连，不等下一次工具调用；
@@ -962,7 +993,7 @@ MCP 页和 Agent 工具列表同步刷新；运行中的 MCP 服务器发出 `no
   明确提示“没有找到足够相关的片段”，不会把泛化章节当成答案；最低相似度默认 0.3，
   可在工作流里调整；
 - 配置只保存地址、端口、环境变量名、超时、片段数、默认知识库、检索大模型和
-  工作流到 `.cache\ragflow.json`，不保存 API Key 本身。
+  工作流到 `.cache\config\rag\ragflow.json`，不保存 API Key 本身。
 
 RAG 页现在分为配置、工作流和日志三部分；RAGFlow 服务地址、API Key 权限和知识库本身
 需要在 RAGFlow 侧配置好。WebUI 启动时会显示逐项检测进度（Python、RAGFlow、MCP、API 模型、CLI 环境和模型，以及恢复上次页签并等待页面历史加载），
@@ -1070,7 +1101,7 @@ prompt cache 失效，会话会保存一份工具声明快照：MCP 重连、工
 Agent 侧栏的【导入】按钮支持导入 **DSH v4 导出的会话 ZIP**（按当前 DeepSeek Harness
 最新版格式验证；旧版或其他格式不导入）。导入会保留原始用户消息/图片、AI 文本、
 思考、工具调用/结果和上下文注入，用户与回答数量按原始事件逐条保留，不合并/去重；
-没有最终回答的轮次按“已停止/未完成”导入。图片放到 `.cache/dsh_imports/`，会话历史只保存
+没有最终回答的轮次按“已停止/未完成”导入。图片放到 `.cache/sessions/agent/<wid>/<sid>/media/`，会话历史只保存
 `/session-media/...` 引用，翻到对应轮次时才请求图片。DSH 原工作区从会话头 `cwd` 读取并记录；
 WebUI 导入按钮以侧栏当前工作区为目标，导入结果会显示原路径；直接调用 API 且不传
 `workspace_id` 时，才按 `cwd` 匹配已有工作区，匹配不到再回退默认工作区。
@@ -1146,8 +1177,8 @@ Chat / Agent 页改为左侧导航、右侧对话内容：
 - 新建 Agent 会话时使用所属工作区；没有指定时使用默认工作区
   `<工程根目录>\.runtime\default_workspace`。
 
-会话每轮结束后自动保存到 `.cache/session-<id>.json`，会话记录自己的 `workspace_id`；
-Agent 的工作区注册表在 `.cache/workspaces.json`。Agent 左侧工作区行悬停可以改名、删除或
+会话每轮结束后自动保存到 `.cache/sessions/…/<id>/`，会话记录自己的 `workspace_id`；
+Agent 的工作区注册表在 `.cache/workspaces/agent.json`。Agent 左侧工作区行悬停可以改名、删除或
 直接在该工作区新建会话；添加工作区时既可以直接输入绝对路径，也可以点【浏览…】打开本机
 目录选择窗口。
 
@@ -1191,9 +1222,9 @@ OpenAI 兼容 API 的工具轮次只追加 assistant/tool 消息，不再额外�
   点击遮罩、右上角关闭按钮或按 Esc 关闭。旧图片在上下文压缩时按占位符或摘要处理，不重复按
   base64 字符数计费。
 - **文本文件**：只接受 `.txt` / `.md`，单文件 1MB 以内。浏览器拿不到普通文件的原始绝对路径，
-  所以选中的文件会先由服务端写到 `.cache\attachments\<会话 ID>\<uuid>.<扩展名>`，
+  所以选中的文件会先由服务端写到 `.cache\sessions\…\<会话 ID>\attachments\<uuid>.<扩展名>`，
   再把该缓存文件的绝对路径作为 `[附件] ...` 行追加到用户消息末尾；发送时附件 chip 会清空。
-  附件目录随会话删除而清理，超过 7 天的残留目录会在后续上传时自动清理。
+  附件随会话一起移动和删除。草稿附件会在会话首次保存时归入会话目录，上传时不会按文件年龄清理。
 - **指令**：Agent 可执行「压缩上下文」（同 `/compact`），Chat / Agent 都可以导出当前会话为
   Markdown；也可以从这里再次打开模型与思考等级菜单。
 
@@ -1212,7 +1243,7 @@ API Key 环境变量名
 
 不再手工填写模型名；模型能力优先从 `/models` 自动检测。检测不到的上下文、最大输出、
 工具能力会显示为“未知”，不会伪装成固定值。点击 API 页的模型行可以手工覆盖上下文、
-最大输出、工具能力、输入类型和思考档位；手工值保存在 `.cache\openai_model_overrides.json`，
+最大输出、工具能力、输入类型和思考档位；手工值保存在 `.cache\config\api\model_overrides.json`，
 后续自动检测不会覆盖。`GET /models` 不消耗生成 Token，但会产生一次 HTTP 请求和可能的速率计数。
 
 在【API → 模型设置】中，【输出字段名】默认使用 `max_tokens`。如果供应商提示改用
@@ -1220,7 +1251,7 @@ API Key 环境变量名
 【最大输出】填写 Token 数。思考档位也可以选【自定义…】，例如名称填“深度思考”，右侧 API 参数值填
 `high`。保存后，在对话、Agent 或 QQ 会话中选择“深度思考”，请求就会携带 `"reasoning_effort": "high"`。
 
-配置保存在 `.cache\openai_apis.json`；检测结果保存在 `.cache\openai_status.json`。
+配置保存在 `.cache\config\api\providers.json`；检测结果保存在 `.cache\detection\api.json`。
 **只保存环境变量名，不保存 Key 本身**；实际 Key 请在启动 WebUI 前设置到进程环境，例如：
 Ollama 等本地服务可以把环境变量名留空，此时不发送 `Authorization`。
 访问外部 API 时会遵循系统代理（Windows Internet 设置或 `HTTP_PROXY` / `HTTPS_PROXY`），
@@ -1266,7 +1297,7 @@ Agent 运行中可以用 Enter 排队发送，用 Ctrl+Enter 插话发送；输�
 `TOOL_OUTCOME_UNKNOWN` 结果，下一轮不会丢掉中断段；UI 里没有最终回答但
 已有工具/思考步骤的轮次也会保存，重开会话仍能看到。页面刷新或关闭浏览器标签不会停止
 后台 Agent 轮次，只有点击停止才取消；重新打开页面会恢复后台运行状态并刷新最终结果。
-Agent 每个模型/工具步骤边界还会把 `messages` 原子写入 `.cache/agent_runtime/<会话>.json`；
+Agent 每个模型/工具步骤边界还会把 `messages` 原子写入 `.cache/runtime/agent/<会话>.json`；
 正常结束清理，进程被强杀时下一次请求优先从该 checkpoint 恢复（仿 DSH 的持久化 checkpoint）。
 会话/工作区 JSON 也改为临时文件 + `os.replace` 原子写；进程或电脑关机中断后，重新打开会话会
 显示“上次运行被中断”的提示和【继续执行】按钮，已保存到步骤边界的上下文不会丢；已 accepted

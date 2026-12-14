@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 r"""RAGFlow 连接配置与 HTTP API 客户端。
 
-只使用标准库。配置保存在 .cache/ragflow.json：
+只使用标准库。配置保存在 .cache/config/rag/ragflow.json：
     base_url     RAGFlow 服务地址，例如 http://127.0.0.1
     port         HTTP API 端口，默认 9380
     api_key_env  API Key 的环境变量名，默认 RAGFLOW_API_KEY
@@ -21,11 +21,12 @@ import urllib.parse
 import urllib.request
 
 import common
+import cache_layout
 
 LOCK = threading.RLock()
-CACHE_DIR = os.path.join(common.find_root(), ".cache")
-CONFIG_FILE = os.path.join(CACHE_DIR, "ragflow.json")
-TRACE_FILE = os.path.join(CACHE_DIR, "ragflow-trace.jsonl")
+CACHE_DIR = str(cache_layout.ROOT)
+CONFIG_FILE = cache_layout.config("ragflow.json")
+TRACE_FILE = cache_layout.config("ragflow-trace.jsonl")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 TRACE_LIMIT = 200
 
@@ -56,7 +57,8 @@ class RAGFlowError(Exception):
 
 
 def _ensure_cache():
-    os.makedirs(CACHE_DIR, exist_ok=True)
+    os.makedirs(os.path.dirname(CONFIG_FILE), exist_ok=True)
+    os.makedirs(os.path.dirname(TRACE_FILE), exist_ok=True)
     common.hide_dir(CACHE_DIR)
 
 

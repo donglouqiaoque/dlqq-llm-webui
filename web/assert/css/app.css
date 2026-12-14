@@ -43,6 +43,35 @@
             background:var(--panel); border:1px solid var(--line);
             border-radius:0 10px 10px 10px; padding:16px; }
   section.on { display:flex; }
+  .cache-title strong { font-size:16px; }
+  #cacheRefresh, .cache-policy-bottom button { margin-left:auto; }
+  .cache-scroll { overflow:auto; min-height:0; padding-right:5px; }
+  .cache-card { border:1px solid var(--line); border-radius:12px; background:var(--bg);
+                padding:16px 18px; margin-bottom:12px; font-size:13px; color:var(--fg); }
+  .cache-card p { margin:10px 0 0; line-height:1.65; }
+  .cache-total, .cache-entry { display:flex; align-items:center; gap:12px; }
+  .cache-total { color:var(--muted); font-size:12px; }
+  .cache-total strong { color:var(--fg); font-size:24px; font-weight:600; }
+  .cache-track { display:flex; height:9px; gap:1px; overflow:hidden; border-radius:5px;
+                 margin:14px 0 10px; background:var(--line); }
+  .cache-entry { padding:8px 0; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums; }
+  .cache-entry:last-child { border:0; }
+  .cache-entry i { width:9px; height:9px; border-radius:50%; flex:none; }
+  .cache-entry .cache-name { flex:1; overflow-wrap:anywhere; min-width:90px; }
+  .cache-entry .cache-detail { color:var(--muted); font-size:12px; }
+  .cache-entry .cache-value { min-width:90px; text-align:right; }
+  .cache-entry .cache-action { min-width:150px; text-align:right; font-size:12px; color:var(--muted); }
+  .cache-action button { font-size:12px; padding:4px 8px; }
+  .cache-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:12px; }
+  .cache-fields input { width:100%; margin-top:6px; }
+  .cache-policy-bottom { margin:14px 0 0; }
+  #cacheConfirm { color:var(--fg); background:var(--panel); max-width:92vw; line-height:1.65; }
+  #cacheConfirm::backdrop { background:rgba(0,0,0,.56); }
+  @media (max-width:700px) {
+    .cache-entry { flex-wrap:wrap; gap:7px; }
+    .cache-entry .cache-detail { order:2; width:100%; }
+    .cache-entry .cache-action { min-width:0; }
+  }
   section > .row { flex:0 0 auto; }
   .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
   .row.oneline { flex-wrap:nowrap; min-width:0; }

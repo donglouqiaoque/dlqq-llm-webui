@@ -11,7 +11,7 @@ import tempfile
 import threading
 import uuid
 
-from webui_state import CACHE_DIR, ROOT
+from webui_state import cache_layout, ROOT
 
 CHAT_KINDS = {"group": "群聊", "c2c": "私聊", "channel": "频道"}
 QQ_HISTORY_DEFAULT_COUNT = 50
@@ -118,7 +118,7 @@ def _prune_source_best_effort(source, keep_paths):
 class QQWorkspaces:
     def __init__(self):
         self.lock = threading.RLock()
-        self.file = Path(CACHE_DIR, "qq_workspaces.json")
+        self.file = Path(cache_layout.path("workspaces/qq.json"))
         self.state = None
         self.initial_model = ""
         self.initial_thinking = "default"

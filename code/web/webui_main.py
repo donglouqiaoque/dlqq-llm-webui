@@ -22,9 +22,10 @@ from webui_mcp import (load_ollama_url, mcp_monitor_start, mcp_start_all)
 from webui_server import Handler
 import qq_service
 import webui_runtime
+import webui_cache
 
 RESTART_EXIT_CODE = 75
-_RESTART_STATE_FILE = os.path.join(CACHE_DIR, "restart-state.json")
+_RESTART_STATE_FILE = cache_layout.path("runtime/restart-state.json")
 _RESTARTING = False
 _HTTPD = None
 _SERVER_HOST = "127.0.0.1"
@@ -178,6 +179,9 @@ def main():
     ap.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     a = ap.parse_args()
 
+    ensure_cache_dir()
+    SESSION_STORE.upgrade()
+    qq_service.QQ.config = qq_service.load_qq_config()
     restart_state = _consume_restart_state()
     if restart_state:
         if not a.port:
@@ -197,9 +201,12 @@ def main():
     global _HTTPD, _SERVER_HOST
     _SERVER_HOST = a.host
     common.hide_dir(os.path.join(ROOT, ".ai_res"))
-    ensure_cache_dir()
     os.makedirs(LOG_DIR, exist_ok=True)
     webui_runtime.migrate_log_layout()
+    try:
+        webui_cache.manage(startup=True)
+    except (OSError, ValueError) as exc:
+        print(f"[缓存] 已跳过本次自动清理：{exc}", flush=True)
     mcp_start_all()
     mcp_monitor_start()
 

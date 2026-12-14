@@ -38,7 +38,7 @@ def _log_paths(log_dir):
 
 
 def migrate_log_layout():
-    """把旧版平铺在 train-logs\\ 下的日志迁到各页面自己的子目录。
+    """把升级后仍平铺在 logs\\ 下的日志迁到各页面自己的子目录。
 
     旧版把训练、环境、服务、对话日志都放在 train-logs\\ 根目录，只能靠
     文件名再筛选；这里一次性迁移，之后每个页面只读自己的目录。
@@ -86,7 +86,7 @@ def tail_train_log(n=400):
     """取最新一份训练日志的末尾 n 行。
 
     内存队列被读过就出队了，刷新页面只能补一次；日志同时落盘在
-    train-logs\\train\\，这里直接读文件，刷新多少次都能补回历史。
+    logs\\train\\，这里直接读文件，刷新多少次都能补回历史。
     """
     paths = _train_log_paths()
     if not paths:

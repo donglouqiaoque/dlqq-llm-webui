@@ -304,10 +304,11 @@ async function composerValidateRestoredFiles(kind, state) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ paths: files.map(f => f.path) }),
     });
-    const valid = new Set((r.items || [])
-      .filter(item => item && item.ok).map(item => item.path));
+    const valid = new Map((r.items || [])
+      .filter(item => item && item.ok).map(item => [item.path, item.resolved || item.path]));
     const before = state.files.length;
     state.files = state.files.filter(f => !f.path || valid.has(f.path));
+    state.files.forEach(f => { if (f.path) f.path = valid.get(f.path); });
     if (state.files.length !== before) {
       if (composerState(kind) === state) {
         renderFileChips(kind);

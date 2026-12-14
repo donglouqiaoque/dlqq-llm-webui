@@ -23,7 +23,7 @@ import urllib.request
 
 ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 VERSION_RE = re.compile(r"/v\d+(?:\.\d+)?$")
-MODEL_OVERRIDES_FILENAME = "openai_model_overrides.json"
+MODEL_OVERRIDES_FILENAME = "model_overrides.json"
 
 
 class OpenAIError(RuntimeError):
@@ -75,13 +75,18 @@ def load_model_overrides(path):
 
 
 def load_apis(path):
+    # Standalone bridge can run before the upgraded WebUI has started.
+    legacy = os.path.join(os.path.dirname(path), "..", "..", "openai_apis.json")
+    if os.path.basename(path) == "providers.json" and not os.path.isfile(path) and os.path.isfile(legacy):
+        path = legacy
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
         return []
     items = data.get("apis") if isinstance(data, dict) else data
-    overrides_path = os.path.join(os.path.dirname(path), MODEL_OVERRIDES_FILENAME)
+    overrides_path = os.path.join(os.path.dirname(path), "openai_model_overrides.json"
+                                  if os.path.basename(path) == "openai_apis.json" else MODEL_OVERRIDES_FILENAME)
     overrides = load_model_overrides(overrides_path)
     out = []
     for i, item in enumerate(items if isinstance(items, list) else []):

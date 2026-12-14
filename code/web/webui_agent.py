@@ -971,8 +971,7 @@ def update_session_usage(sid, usage, kind="agent", model=""):
         data["usage_totals"] = totals
         data["updated_at"] = time.time()
         try:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
+            SESSION_STORE.save(data)
         except OSError:
             return None
         return totals
@@ -1506,6 +1505,7 @@ def _agent_cancel(session_id):
 
 
 def _agent_pending_path(session_id):
+    session_id = _session_id(session_id)
     if not session_id:
         return None
     return os.path.join(AGENT_RUNTIME_DIR, session_id + ".pending.json")
@@ -1535,12 +1535,7 @@ def _save_agent_pending(session_id, items):
             except OSError:
                 pass
             return
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"items": clean}, f, ensure_ascii=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
+        _write_json_atomic(path, {"items": clean}, indent=None)
     except (OSError, TypeError, ValueError):
         pass
 
@@ -1609,7 +1604,7 @@ def load_agent_pending_steering(session_id):
         out.append({"id": str(item.get("id") or ""),
                     "content": content,
                     "ts": str(item.get("ts") or "")})
-    return out
+    return SESSION_STORE.resolve_paths(session_id, out)
 
 
 def clear_agent_pending_steering(session_id):

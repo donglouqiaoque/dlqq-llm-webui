@@ -167,6 +167,8 @@ code/                   all Python
     webui_server.py     HTTP Handler and all API/SSE routes
     webui_state.py      shared paths, locks, runtime state, and SSE Hub
     webui_sessions.py   sessions, workspaces, attachments, history, DSH media helpers
+    session_store.py    split sessions, commit recovery and legacy conversion
+    webui_cache.py      inventory, cleanup allowlist and retention policies
     webui_mcp.py        MCP config, status, reconnect, and health monitoring
     webui_agent.py      model config, context estimation, usage, compaction, injection
     webui_dsh.py        DSH v4 session ZIP import
@@ -186,11 +188,12 @@ code/                   all Python
   qq_client.py          QQ official bot WebSocket / REST client (stdlib, no Node)
   ragflow_client.py     RAGFlow HTTP API client (connection config, dataset list, retrieval)
   common.py             find_root / order-preserving properties I/O / paths / watchdog / hide dir
+  cache_layout.py       shared paths, layout upgrades and training fingerprints
   device_utils.py       cross-backend device detection and selection (CUDA/ROCm, XPU, MPS, NPU, HPU, XLA, MTIA, CPU)
   model.py              GPT-2 wrapper (transformers)
   model_signature.py    weight SHA-256 signatures (compute / verify, stdlib only)
 web/                    frontend, served by webui.py (no separate web server)
-  index.html            fourteen tabs: train / chat / Agent / QQ / API / CLI / service / environment / config / data migration / signature / MCP / RAG / credits;
+  index.html            fifteen tabs: train / chat / Agent / QQ / API / CLI / service / environment / config / cache management / data migration / signature / MCP / RAG / credits;
                         HTML structure only; styles and scripts are external files
   assert/               our own frontend assets
     css/
@@ -206,6 +209,7 @@ web/                    frontend, served by webui.py (no separate web server)
       agent-timeline.js Agent timeline, tool cards, injections/steering, turn restore
       agent-chat.js     Agent new chat, compaction, send, thinking, and usage state
       settings.js       chat backend, environment/config/signature pages, training binding
+      cache.js          cache management page
       rag.js            RAGFlow config, workflow, dataset list/retrieval tests and flow logs
       migration.js      legacy application data migration page
       qq.js             QQ bot config, start/stop, chat and runtime logs
@@ -273,11 +277,11 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   are, together with the trained `model\chat_demo` and its `res\chat_demo` corpus. The project
   copyright notice is at the top of LICENSE; there is no separate COPYRIGHT file.
   Installation skips already-installed libraries with the same version. The install log is written to
-  `.cache\train-logs\env\install-*.log` and restored with `GET /api/env/log` after an SSE disconnect or
+  `.cache\logs\env\install-*.log` and restored with `GET /api/env/log` after an SSE disconnect or
   browser refresh; the Environment page uses xterm to render pip’s native `\r` / ANSI progress bar
   while live, but historical backfill strips intermediate progress frames and ANSI so replaying in a
   narrow window does not leave fragments.
-  `train-logs\train\` / `env\` / `server\` / `chat\` / `sign\`. The WebUI shows per-step startup
+  `logs\train\` / `env\` / `server\` / `chat\` / `sign\`. The WebUI shows per-step startup
   detection progress (Python, RAGFlow, MCP, API models, CLI environment and models), then restores the last active tab and waits for its Chat/Agent/QQ history to load; RAGFlow without an API key shows "not
   configured" and makes no network request, while a successful check writes dataset names to the
   Environment page and populates the RAG tab's dataset list. The Train and Environment xterms use a fixed viewport and scroll through xterm's
@@ -293,7 +297,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 - **Lifecycle**: `start.exe` is a tray application and creates no console window. Right-click the
   tray icon → Exit to stop everything — children are `terminate()`d, and `taskkill /F /T` is the
   fallback after 5 seconds. **Closing the browser tab is not an exit**; training keeps running and
-  you can simply reopen the URL. Startup output goes to `.cache\launcher.log`.
+  you can simply reopen the URL. Startup output goes to `.cache\logs\launcher\launcher.log`.
 - **Restart after migration**: a successful data migration writes a one-time
   `restart-state.json` (reusing the port and one-time token), stops child processes and the HTTP
   server, and exits with code 75. A rebuilt `start.exe` recognizes code 75 and starts the Python
@@ -314,7 +318,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/api/env` | inspect/check the project Python (`check=1` probes; returns torch/numpy/transformers/pip/CUDA, `system.chip/devices`, the last `system.ragflow` status, and `system.torch_recommend`; the Environment page does not probe RAGFlow here again) |
-| GET | `/api/env/log` | return the readable tail of the latest install log under `train-logs\env\` (live progress frames and ANSI removed) plus `running`, used to restore the Environment install log after a browser refresh |
+| GET | `/api/env/log` | return the readable tail of the latest install log under `logs\env\` (live progress frames and ANSI removed) plus `running`, used to restore the Environment install log after a browser refresh |
 | GET | `/api/env/latest` | query PyPI / PyTorch for the latest torch, numpy and transformers versions plus the actually available PyTorch build list; falls back to installed/recommended versions when the network is down |
 | GET | `/api/env/ollama` | legacy: detect Ollama URL, version and model counts (main flow uses API configs) |
 | GET | `/api/configs` | config list with parsed key/values |
@@ -325,29 +329,31 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | GET | `/api/chat/configs` | chat dropdown: local configs + chat models from OpenAI-compatible APIs and CLI (with backend tag) |
 | GET | `/api/service/configs` | service-page dropdown: local configs + chat / embedding models from OpenAI-compatible APIs and CLI |
 | GET | `/api/mcp/configs` | MCP server definitions (STDIO / HTTP) + last detection result |
-| POST | `/api/mcp/configs` | save MCP server definitions to `.cache/mcp_servers.json` |
+| POST | `/api/mcp/configs` | save MCP server definitions to `.cache/config/mcp/servers.json` |
 | POST | `/api/mcp/test` | connect to an MCP server and return `tools/list` |
-| POST | `/api/mcp/detect` | detect all MCP servers at startup/manually; result saved to `.cache/mcp_status.json` |
+| POST | `/api/mcp/detect` | detect all MCP servers at startup/manually; result saved to `.cache/detection/mcp.json` |
 | GET | `/api/openai/configs` | OpenAI-compatible API configs + model/tool/thinking detection results (never returns Keys) |
-| POST | `/api/openai/configs` | save API configs to `.cache/openai_apis.json` and detect models immediately |
-| POST | `/api/openai/detect` | detect `/models` for every saved API at startup; result saved to `.cache/openai_status.json` |
+| POST | `/api/openai/configs` | save API configs to `.cache/config/api/providers.json` and detect models immediately |
+| POST | `/api/openai/detect` | detect `/models` for every saved API at startup; result saved to `.cache/detection/api.json` |
 | POST | `/api/openai/test` | detect only the selected API (draft allowed); saved configs also update status and return model/thinking capability |
 | POST | `/api/openai/model` | save one model's context, output limit, output field name, tool capability, input types and reasoning level mappings |
+| GET | `/api/cache` | return usage by category, training fingerprints, integrity counts, policy and cleanup previews |
+| POST | `/api/cache` | `policy` saves retention settings. Cleanup accepts an allowed action and the scanned `revision`, then rechecks the file list |
 | GET | `/api/sessions` | session list; `?id=` returns one; `?id=&history_page=1&history_turns=5&history_before=<n>` returns the latest 5 user turns plus `history_total` / `history_start` / `history_has_more` / user-turn `history_outline` (legacy `history_limit=<messages>` is still accepted); `?kind=chat\|agent&workspace=` filters; Agent sessions include `running` while a backend turn continues in the background |
 | POST | `/api/sessions` | save a session (history, model, MCP master switch and multi-server selection, tools, thinking, Agent workspace, queued messages `queue`); `history_start` merges the older stored prefix for lazy paging; `mcp_servers` is the enabled-server id list, `mcp_tools` stores each server's tool selection, and `mcp_available_tools` stores the last complete catalog for addition/removal detection; `tool_snapshot` is a backend-only tool-declaration snapshot that ordinary saves must not overwrite; assistant history entries may carry UI-only `steps` (context injection/reasoning/tool/answer segments), which are stripped before sending to the model |
-| POST | `/api/sessions/import-dsh` | request body is a DSH v4 session ZIP; `workspace_id` selects the target workspace and `name` is the original filename. Returns import stats and session metadata; media is copied to `.cache/dsh_imports/<session>/media` and served lazily by `GET /session-media/<session>/<file>` |
+| POST | `/api/sessions/import-dsh` | request body is a DSH v4 session ZIP; `workspace_id` selects the target workspace and `name` is the original filename. Returns import stats and session metadata; media is copied to `.cache/sessions/agent/<wid>/<sid>/media` and served lazily by `GET /session-media/<session>/<file>` |
 | POST | `/api/sessions/delete` | permanently delete a session; the body must include `confirm_workspace` and `confirm_name` exactly matching the owning workspace name and session title, then its attachment cache, DSH import media and checkpoint are cleaned up |
 | POST | `/api/sessions/rename` | rename a session |
 | POST | `/api/sessions/move` | move an Agent session to another workspace |
-| POST | `/api/attachments` | write a pasted/selected `.txt` / `.md` text file into `.cache/attachments/<session id>/<uuid>.<ext>` and return the cache file's absolute path, name and size; 1 MB per file |
-| POST | `/api/attachments/check` | validate attachment paths when restoring a draft: body `paths`, accepting only existing files under `.cache/attachments`, and returning `items[{path, ok}]` |
+| POST | `/api/attachments` | write a pasted/selected `.txt` / `.md` text file into `.cache/sessions/…/<session id>/attachments/<uuid>.<ext>` and return the cache file's absolute path, name and size; 1 MB per file |
+| POST | `/api/attachments/check` | check `paths` in session or draft attachment folders on draft restore and return `items[{path, resolved, ok}]` |
 | GET | `/api/workspaces` | Agent workspace registry (path, title, default workspace) |
 | POST | `/api/workspaces` | `action=add` adds an absolute-path workspace; `rename` rejects the default workspace; `delete` removes a non-default workspace and requires both `confirm_name` (title) and `confirm_path` (absolute path), moving its Agent sessions into the default workspace first |
 | POST | `/api/workspaces/pick` | open the native directory picker and return the absolute path |
 | GET | `/api/workspace` | legacy: default workspace id, title, and last sessions |
 | POST | `/api/mcp/restart` | manually reconnect one MCP server and refresh its tools |
 | GET | `/api/rag/config` | read the RAGFlow connection config (never returns the API key; returns `api_key_env` and `env_ready`) |
-| POST | `/api/rag/config` | save RAGFlow address / port / API key environment variable name / timeout / page size / default datasets / retrieval model / workflow to `.cache/ragflow.json` (never the key itself) |
+| POST | `/api/rag/config` | save RAGFlow address / port / API key environment variable name / timeout / page size / default datasets / retrieval model / workflow to `.cache/config/rag/ragflow.json` (never the key itself) |
 | POST | `/api/rag/test` | connect to RAGFlow and return the `/api/v1/datasets` list; a draft config is allowed and the API key is read from the process environment |
 | GET | `/api/rag/models` | models for the RAG tab's LLM-retrieval selector: available OpenAI-compatible API / CLI chat models (never returns keys) |
 | POST | `/api/rag/llm_retrieve` | run the configured retrieval workflow, using the selected API / CLI model for rewrite/review and RAGFlow for retrieval; no answer generation and no chat-history writes; every call appends a flow log |
@@ -418,7 +424,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 |---|---|
 | `data_path` | corpus **directory** (relative to the project root) |
 | `model` | model name → standard HF directory `model\<name>\` |
-| `cache_dir` | tokenisation cache dir (`.cache` by default) |
+| `cache_dir` | tokenisation cache root (`.cache` by default). Groups use `training/<fingerprint>/` |
 | `chat_mode` / `chat_temperature` / `chat_top_k` / `chat_max_new` | chat-time settings |
 | `n_layer` / `n_head` / `n_embd` / `block_size` / `batch_size` | architecture and tokens per step |
 | `max_iters` / `eval_interval` / `eval_iters` | step count and eval cadence |
@@ -429,8 +435,29 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 
 ## 6. Runtime behaviour (understand before editing)
 
-**Training log restore**: `/api/train/log` only reads training logs under `train-logs\train\`;
-environment, server, chat and sign logs live under `train-logs\env\` / `server\` / `chat\` /
+**Local storage (v0.1.1-alpha.1)**. The WebUI upgrades `.cache` at startup and records schema 2 in
+`version.json`. Settings live in `config/{api,mcp,qq,rag}/`, config backups in `config/backups/`,
+detection results in `detection/`, and workspace registries in `workspaces/{agent,qq}.json`.
+Training preserves fingerprints when moving `data.bin` and `meta.json` pairs and checks the
+fingerprint inputs and uint16 file length before reuse. Single-file writes through
+`cache_layout.atomic_json` use `temp/` on the same volume. Logs use `logs/` by
+category. Live CLI and QQ logs remain in memory. Data migration reads both flat and split layouts.
+
+Sessions use `sessions/chat/<sid>/`, `sessions/agent/<wid>/<sid>/` and `sessions/qq/<wid>/<sid>/`.
+Lists read only `metadata.json`. Full loads merge `history.json`, `context.json` and `queue.json`.
+Use `SESSION_STORE` for access. Saves stage in `.writing` and publish as `.commit` for recovery on
+restart. Converted legacy session JSON files stay in `backups/legacy/`. Attachments and media
+move with their session. Drafts use `sessions/drafts/<sid>/`. Checkpoints use `runtime/agent/`.
+
+Retention settings live in `config/cache.json`. Automatic startup cleanup defaults to off. It
+covers training groups over age or size limits, excess inactive logs by category and expired
+`.tmp` files under `temp/`. Training days and GiB default to 0 (unlimited), log count to 20 per
+category, and temporary file age to 7 days. Detection results require manual cleanup. WebUI
+training blocks training cache removal. Always exclude settings, workspaces, sessions,
+attachments, media, backups and recovery data from cleanup.
+
+**Training log restore**: `/api/train/log` only reads training logs under `logs\train\`;
+environment, server, chat and sign logs live under `logs\env\` / `server\` / `chat\` /
 `sign\`. Each page reads only its own directory instead of guessing by filename in a flat directory.
 
 **Data pipeline**: read in 4M-char chunks → `np.bincount` frequency count → keep top `max_vocab`
@@ -458,7 +485,7 @@ twice in `chat.py` and `http_server.py` — keep them in sync).
 
 **API (OpenAI-compatible, including Ollama)**: `openai_client.py` uses only the standard library
 for chat completions, models and embeddings requests. Configs live in
-`.cache/openai_apis.json` and store only `name`, `base_url`, `api_key_env`; an empty env var means
+`.cache/config/api/providers.json` and store only `name`, `base_url`, `api_key_env`; an empty env var means
 no Authorization header, which is what local Ollama uses. Models are discovered from `/models`; an
 Ollama config is enriched through `/api/show` with type, tool, thinking and context metadata. Each
 model uses `api:<config-id>/<model>` as its id with kind `chat` / `embedding`; Chat/Agent use chat
@@ -482,7 +509,7 @@ Model capability uses automatic detection plus manual overrides:
   Custom level names retain their case. Chat, Agent and QQ look up the API value by that name.
 
 Clicking a model row on the API tab overrides these fields in
-`.cache/openai_model_overrides.json`; later detection does not overwrite manual values. Context is
+`.cache/config/api/model_overrides.json`; later detection does not overwrite manual values. Context is
 read from `/models` fields such as `context_length` / `context_window` / `max_model_len`. API
 requests compact history using the DSH-style 80% threshold and 16% recent-retention budget: old
 history is replaced by a checkpoint summary; the summary request reuses the original system prompt,
@@ -546,7 +573,7 @@ Retrieval is graded by the minimum similarity; failures retry with a lower thres
 candidate set up to a configurable attempt limit, then fall back to raw ranking with a
 low-confidence marker. Optional LLM review runs only after evidence passes. Thinking level
 (automatic by question difficulty or a fixed off/low/medium/high level) is also configurable. Every
-call appends a flow log to `.cache/ragflow-trace.jsonl`, shown in the RAG tab's
+call appends a flow log to `.cache/logs/rag/trace.jsonl`, shown in the RAG tab's
 Logs pane for both Config-tab and Agent runs (classification, attempts, hit counts, adjustments,
 fallback, duration and errors).
 `_agent_chat` only appends the selected definitions to `tools` and routes them inside the current
@@ -555,9 +582,9 @@ tools.
 
 **QQ bot**: `qq_client.py` implements the QQ Open Platform access token, WebSocket gateway
 (HELLO/Identify/heartbeat/reconnect) and C2C/group message replies using only the standard library.
-`web/qq_service.py` manages `.cache/qq_bot.json` (AppID/Secret environment variable names only),
+`web/qq_service.py` manages `.cache/config/qq/bot.json` (AppID/Secret environment variable names only),
 collects built-in and MCP tools, calls the local `/api/agent/chat` for the full Agent loop, and
-sends the final answer back to QQ. The QQ tab uses Config / Chat / Logs panes; it configures the **new-session default model and reasoning level**, root, group @ setting, start/stop and per-workspace sessions. The root defaults to `.runtime/qqbot`. Each target ID has a fixed direct child directory. Moving the root first asks whether to migrate files or not; when migrating, choose `overwrite` (old files win on same-name conflicts) or `skip` (keep target files), and `keep_source` chooses copy versus move: keep the old files by copying only, or delete the old root after a successful copy. `keep_failed` decides whether overwrite failures or skipped files stay in the old directory, defaulting to true. With `keep_source=false`, old files that are not kept are deleted best-effort and undeletable files are left in place. `force=true` accepts a destination that is not already a QQ root and writes `.dlqq-qqbot` there. The workspace tree and current sessions persist in `.cache/qq_workspaces.json`; history uses the existing Agent session store. The first session retains the legacy ID. The bot handles `/session` before model routing. The tab configures group @
+sends the final answer back to QQ. The QQ tab uses Config / Chat / Logs panes; it configures the **new-session default model and reasoning level**, root, group @ setting, start/stop and per-workspace sessions. The root defaults to `.runtime/qqbot`. Each target ID has a fixed direct child directory. Moving the root first asks whether to migrate files or not; when migrating, choose `overwrite` (old files win on same-name conflicts) or `skip` (keep target files), and `keep_source` chooses copy versus move: keep the old files by copying only, or delete the old root after a successful copy. `keep_failed` decides whether overwrite failures or skipped files stay in the old directory, defaulting to true. With `keep_source=false`, old files that are not kept are deleted best-effort and undeletable files are left in place. `force=true` accepts a destination that is not already a QQ root and writes `.dlqq-qqbot` there. The workspace tree and current sessions persist in `.cache/workspaces/qq.json`; history uses the existing Agent session store. The first session retains the legacy ID. The bot handles `/session` before model routing. The tab configures group @
 behavior, starts/stops the service and shows chat/runtime logs; logs stream over the `qq-log` SSE
 event and can be backfilled from `/api/qq/logs`. The read-only root path uses the native picker with `scope=qq` and confirmation for relocation. QQ reuses the Agent message and step renderers with an explicit QQ container. New turns persist reasoning, tools and answers in the same playback format. QQ history is lazy-loaded by user turn when scrolling to the top, clicking **Load older messages**, or using the right-side turn rail; the rail reuses the Agent tab's in-conversation quick jump. QQ runs only inside the WebUI process and uses
 its internal port and one-time token. The protocol client was written with reference to Tencent's
@@ -569,7 +596,7 @@ is not distributed. Its MIT license is in `licenses\QQBOT-NODEJS-MIT.txt` and
 
 QQ image messages are downloaded from the event's `attachments`, converted to `image_url` data-URL content blocks for `/api/agent/chat`, and saved with the user message in QQ session history; up to 4 images per message, 12 MiB each. The current session model must declare image input (enable it for API models, Ollama vision models are detected automatically); Codex CLI images are written to temporary files and passed through `codex exec --image`.
 
-All group messages enter the QQ service; the client no longer drops messages by @ state or author bot flag before the software sees them, and session `reply_mode` decides whether to trigger the model. Each QQ session stores `messages` history plus `reply_mode` / `reply_threshold` / `history_count` / `history_bytes` / `allowed_models` / `show_*` fields in `qq_workspaces.json`. The default mode is `all`; `/reply read` stores only, `/reply at` sends stored history + current only on @ (including @all), and `/reply all [count]` sends at the threshold or immediately on @. History is truncated by count first, then by UTF-8 content length, keeping at least one message. Session `allowed_models` restricts the model list shown by `/model` and the page; both lists are paginated. `/show` supports simple/reply/tools/think/all; `simple` only sends messages emitted by `qq_send_reply`. `_msg_index` maps `message_scene.ext` `msg_idx` / `ref_msg_idx` values so quoted messages can recover their author ID. `/stop` is handled directly by the QQ client, calls local `/api/agent/stop` for the active session, and suppresses the final reply for that stopped turn.
+All group messages enter the QQ service; the client no longer drops messages by @ state or author bot flag before the software sees them, and session `reply_mode` decides whether to trigger the model. Each QQ session stores `messages` history plus `reply_mode` / `reply_threshold` / `history_count` / `history_bytes` / `allowed_models` / `show_*` fields in `.cache/workspaces/qq.json`. The default mode is `all`; `/reply read` stores only, `/reply at` sends stored history + current only on @ (including @all), and `/reply all [count]` sends at the threshold or immediately on @. History is truncated by count first, then by UTF-8 content length, keeping at least one message. Session `allowed_models` restricts the model list shown by `/model` and the page; both lists are paginated. `/show` supports simple/reply/tools/think/all; `simple` only sends messages emitted by `qq_send_reply`. `_msg_index` maps `message_scene.ext` `msg_idx` / `ref_msg_idx` values so quoted messages can recover their author ID. `/stop` is handled directly by the QQ client, calls local `/api/agent/stop` for the active session, and suppresses the final reply for that stopped turn.
 
 QQ submits raw MCP tool names in the `tools` request field. Agent assigns model-facing names per server and dispatches calls by their original names. Every QQ turn registers `qq_send_reply` and binds its send callback through a temporary reply key, workspace and session; `qq_send_file` is registered only when a file reply channel exists. The model supplies the file path. The gateway event determines the recipient and the message being answered. Regular files use upload type 4 and message type 7. File and text replies to the same inbound message share an increasing sequence. Chunking starts at 5 MiB and regular files are limited to 100 MiB.
 
@@ -628,7 +655,7 @@ DSH v4 session ZIP
 exported by the current DeepSeek Harness; older or other formats are rejected. Import builds the
 UI `history` from raw append events one-for-one (user messages, AI text, reasoning, tool
 calls/results, context injections, and images are never merged or deduplicated; turns without a
-final answer stay stopped/incomplete). Media is copied to `.cache/dsh_imports/<session>/media` and
+final answer stay stopped/incomplete). Media is copied to `.cache/sessions/agent/<wid>/<sid>/media` and
 the history stores only `/session-media/<session>/<file>` references, served by an unauthenticated
 localhost GET route only when a page renders. `model_history` is folded from the DSH surface
 append/replace events to preserve the effective context; images become DataURLs only in the
@@ -660,14 +687,14 @@ to `model_history`, synthesizing DSH-style `TOOL_NOT_STARTED` / `TOOL_OUTCOME_UN
 next turn does not lose the interrupted segment. UI turns with tool/thinking steps but no final answer
 also persist their `steps`; when the client is gone the final answer is also written into UI `history`
 so it remains visible after refresh. At every model/tool step boundary the current `messages` are atomically written to
-`.cache/agent_runtime/<session>.json` (a DSH-style checkpoint); normal completion/error persistence
+`.cache/runtime/agent/<session>.json` (a DSH-style checkpoint); normal completion/error persistence
 removes it, while a hard crash lets the next request compare it with the stored `model_history` and
 recover the in-flight messages. A saved
 `model_history` never auto-replays unfinished model/tool work, but its context is retained.
 Session and workspace JSON files are written atomically through a same-directory temp file plus
 `os.replace`. After a process/OS interruption, `GET /api/sessions?id=` returns an `interrupted`
 summary, and the client shows an interruption notice plus a **Continue** entry point. Accepted but
-unclaimed steering is persisted to `.cache/agent_runtime/<session>.pending.json` and restored before
+unclaimed steering is persisted to `.cache/runtime/agent/<session>.pending.json` and restored before
 new messages on the next turn.
 With tools it loops over
 `tool_calls → tools/call → tool result` until the model stops requesting tools; the fixed
@@ -721,8 +748,8 @@ therefore uses DeepSeek's default (enabled) thinking. Merely omitting `reasoning
 mean `off`. After tool results, only local Ollama/Qwen adds an internal continuation user turn so
 a pure tool turn is not rejected with "no user query found in messages"; OpenAI-compatible APIs
 add no extra user message repeating tool results, preserving DSH-style prefix-cache hits. Server
-definitions live in `.cache/mcp_servers.json`; startup detects all
-servers and writes `.cache/mcp_status.json`. When that config is missing, the built-in `dlqq-mcp`
+definitions live in `.cache/config/mcp/servers.json`; startup detects all
+servers and writes `.cache/detection/mcp.json`. When that config is missing, the built-in `dlqq-mcp`
 server is added automatically (STDIO; `.runtime\java\bin\java.exe -Dfile.encoding=UTF-8 -jar
 .runtime\dlqq_mcp_server.jar`; cwd `.runtime\default_workspace`) and behaves like a normal editable
 entry in the MCP tab.
@@ -731,8 +758,8 @@ absolute path in `params._meta` under `dsh/sessionId`, `dsh/agentId`, and `dsh/w
 server can isolate session workspaces from that path. `mcp_client.MCPClient.call_tool(name, args, meta=...)`
 puts `_meta` into the request parameters.
 
-**Sessions / workspaces / composer**: sessions live in `.cache/session-<id>.json`; the Agent
-workspace registry lives in `.cache/workspaces.json`, defaults to
+**Sessions / workspaces / composer**: sessions live in `.cache/sessions/…/<id>/`; the Agent
+workspace registry lives in `.cache/workspaces/agent.json`, defaults to
 `<project root>\.runtime\default_workspace`, and can add other absolute paths. The Agent sidebar is
 a "workspace → sessions" tree; each workspace shows only its own sessions and can contain multiple
 sessions. A new Agent session uses the current workspace, or the default when none is specified.
@@ -795,9 +822,9 @@ session; image/file pending counters are per session too, so async uploads only 
 that started them. The **＋** menu at
 the left of the composer offers images, `.txt`/`.md` text files and commands; model and thinking
 level are combined into one button, and MCP is a single button with a popover. Text files are first
-written by `POST /api/attachments` into `.cache/attachments/<session id>/`, and when sending, the
+written by `POST /api/attachments` into `.cache/sessions/…/<session id>/attachments/`, and when sending, the
 cache absolute path is appended to the end of the user message as `[attachment] ...` lines. The
-folder is removed with its session, and leftovers older than 7 days are pruned on later uploads.
+folder is removed with its session. Later uploads preserve existing attachments.
 An attachment path is only a string: a Chat API has no file tools, and Agent file tools may refuse
 access when `.cache` is outside the workspace. A status bar below the composer shows the context
 ring, cache hit rate, and turn/session tokens. The current-turn and session cache hit rates are

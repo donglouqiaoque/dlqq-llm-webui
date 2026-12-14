@@ -55,6 +55,7 @@
   <button data-tab="server">服务</button>
   <button data-tab="env">环境</button>
   <button data-tab="config">配置</button>
+  <button data-tab="cache">缓存管理</button>
   <button data-tab="migration">数据迁移</button>
   <button data-tab="tool">签名</button>
   <button data-tab="mcp">MCP</button>
@@ -396,6 +397,49 @@
       <span class="muted" id="cfgState"></span>
     </div>
     <div class="cfglist" id="cfgForm"></div>
+  </section>
+
+  <section id="cache">
+    <div class="row cache-title">
+      <strong>本地存储</strong><span class="muted">.cache</span>
+      <span id="cacheStatus" role="status" class="muted"></span>
+      <button type="button" id="cacheRefresh">重新扫描</button>
+    </div>
+    <div class="cache-scroll">
+      <div class="cache-card">
+        <div class="cache-total"><strong id="cacheSize">—</strong><span id="cacheCount"></span></div>
+        <div class="cache-track" id="cacheTrack" aria-hidden="true"></div>
+        <div id="cacheGroups"></div>
+        <p class="muted">清理仅处理默认目录内的可再生文件。会话、附件、工作区、配置、备份和中断恢复数据始终保留。</p>
+      </div>
+      <div class="cache-card">
+        <div class="row"><strong>训练切词缓存</strong><span class="muted" id="cacheTrainingStatus"></span></div>
+        <div id="cacheTraining"></div>
+        <p class="muted">每组按指纹保存二进制文件和元数据，清理后下次训练会重新切词。自定义缓存目录由训练配置单独管理。</p>
+      </div>
+      <form class="cache-card" id="cachePolicy">
+        <div class="row"><strong>保留策略</strong><span class="muted">保存后更新清理范围</span></div>
+        <div class="cache-fields">
+          <label>训练缓存保留天数<input name="training_days" type="number" min="0" max="3650" required></label>
+          <label>训练缓存上限（GiB）<input name="training_gib" type="number" min="0" max="65536" required></label>
+          <label>每类保留日志数<input name="log_keep" type="number" min="0" max="10000" required></label>
+          <label>临时文件保留天数<input name="temp_days" type="number" min="0" max="3650" required></label>
+        </div>
+        <p class="muted">天数和容量填 0 表示不限。超过容量时先清理最久未用的缓存。日志数填 0 会清理所有未占用的普通进程日志。</p>
+        <div class="row cache-policy-bottom">
+          <label><input type="checkbox" name="auto"> 启动时按策略清理训练缓存、旧日志和临时文件</label>
+          <button class="primary" type="submit">保存策略</button>
+        </div>
+      </form>
+      <div class="cache-card"><strong>完整性检查</strong><p id="cacheIssues" class="muted"></p></div>
+    </div>
+    <dialog id="cacheConfirm" class="modal-card">
+      <div class="modal-title">确认清理</div>
+      <p id="cacheConfirmText"></p>
+      <form method="dialog" class="modal-actions">
+        <button value="cancel" autofocus>取消</button><button class="danger" value="clean">确认清理</button>
+      </form>
+    </dialog>
   </section>
 
   <section id="migration">
@@ -1278,6 +1322,7 @@ SOFTWARE.</pre>
 <script src="/assert/js/agent-chat.js"></script>
 <script src="/assert/js/settings.js"></script>
 <script src="/assert/js/migration.js"></script>
+<script src="/assert/js/cache.js"></script>
 <script src="/assert/js/rag.js"></script>
 <script src="/assert/js/qq.js"></script>
 <script src="/assert/js/theme.js"></script>

@@ -20,7 +20,7 @@ Core capabilities:
 - **Local models**: character-level vocabulary, GPT-2 training from scratch, chat and sampling; **no third-party pretrained weights** and no HuggingFace tokenizer.
 - **Agent / QQ**: the Agent supports built-in tools, MCP tools and RAGFlow retrieval; the official QQ bot supports groups, private chats, images, quotes, reply policies and command keyboards.
 - **External models**: OpenAI-compatible APIs, Ollama and Codex CLI; an OpenAI-compatible bridge serves DSH and other clients.
-- **Engineering**: a 12-tab WebUI, bundled project Python, environment detection/installation, MCP/RAG configuration, SHA-256 model signing and release packaging.
+- **Engineering**: a 15-tab WebUI, bundled project Python, environment detection/installation, MCP/RAG configuration, SHA-256 model signing and release packaging.
 
 **Project history**: This project was migrated here from the `dlqq-llm` repository and was then named **`dlqq-llm-train`**. The old repository was deleted and rebuilt; this is a new repository with a fresh commit history; the open-source license was changed from Apache 2.0 to MIT. It has since grown into a comprehensive local AI project and is now further renamed **`dlqq-llm-webui`**.
 
@@ -48,6 +48,7 @@ The default tier has ~0.8 M parameters; an 8 GB laptop GPU trains it in minutes.
 - [Using your own corpus](#using-your-own-corpus)
 - [Tiers and parameters](#tiers-and-parameters)
 - [Runtime modes and VRAM](#runtime-modes-and-vram)
+- [Cache management](#cache-management)
 - [Directory layout](#directory-layout)
 - [FAQ](#faq)
 - [Serving the model to DSH](#serving-the-model-to-dsh)
@@ -60,11 +61,11 @@ For a source checkout, first run `script\compile_start\compile_start_exe.bat` (a
 automation) to build `.runtime\start.exe`; the release package already includes it.
 Double-click `.runtime\start.exe`; the browser opens the local console at an address like
 `http://127.0.0.1:49134/?t=...`. If the port is busy it does not switch silently: it asks for a
-new port, and an empty Enter exits. Fourteen tabs:
+new port, and an empty Enter exits. The WebUI has fifteen tabs.
 
 | Tab | What it does |
 |---|---|
-| Train | pick a config and corpus, press Start; logs stream live and land in `.cache\train-logs\`. The Train page restores training logs only; environment install logs stay on the Environment page |
+| Train | pick a config and corpus, press Start; logs stream live and land in `.cache\logs\train\`. The Train page restores training logs only; environment install logs stay on the Environment page |
 | Chat | pick a config and type; the reply streams character by character, and reasoning uses the same collapsible timeline as Agent and is saved with the session; stop at any time |
 | Agent | pick a tool-capable API model; run with MCP tools and built-in RAGFlow retrieval tools, or chat without tools |
 | QQ | start the official QQ bot service; QQ messages are handled by the local Agent with built-in and MCP tools, and the page shows chat and runtime logs |
@@ -73,6 +74,7 @@ new port, and an empty Enter exits. Fourteen tabs:
 | Server | run a local OpenAI-compatible bridge; every request shows up on the page in real time |
 | Environment | inspect the project Python and accelerators, install / update torch / numpy / transformers; show the last RAGFlow status from startup or the RAG tab |
 | Config | edit `properties\*.properties` in a form; comments and key order are preserved |
+| Cache management | see disk usage, preview cleanup, and manage training data, logs, temporary files and detection results |
 | Data migration | scan an old application root and choose models, corpora, properties, chat/Agent/QQ sessions, default/non-default workspaces, attachments, cache and config using the current directory layout; choose overwrite or skip for same-name files; the default workspace is rewritten to the current project path; the backend restarts automatically afterwards and the page locks with a refresh/reopen prompt |
 | Signature | compute or verify SHA-256 for the standard weight file in every `model\<name>\` |
 | MCP | configure STDIO / HTTP MCP servers and inspect their tool lists |
@@ -82,7 +84,7 @@ new port, and an empty Enter exits. Fourteen tabs:
 > **Right-click the `start.exe` tray icon → Exit** to stop everything: training, the bridge and any
 > signature job. Closing the browser tab is not an exit — training keeps running; reopen the URL.
 > The tray menu also opens the WebUI, the launcher log and the install folder; startup output is
-> written to `.cache\launcher.log`.
+> written to `.cache\logs\launcher\launcher.log`.
 
 The command line is no longer a user entry point; `--config` / `--parent-pid` are an internal
 protocol between the WebUI and its child processes.
@@ -135,7 +137,7 @@ Empty version fields mean latest, or pin them manually.
 The CUDA PyTorch package is large; pip’s native progress bar is rendered directly in the Environment
 page’s terminal log, with an installing indicator and a Stop install button. The log uses xterm’s own
 scroll viewport, so dragging works in both directions.
-The install log is also written to `.cache\train-logs\env\install-*.log`; a browser refresh restores it
+The install log is also written to `.cache\logs\env\install-*.log`; a browser refresh restores it
 even after the SSE connection was lost. Live installs keep pip’s native progress bar, while historical
 backfill strips intermediate progress frames and ANSI so replaying in a narrow window leaves no fragments.
 `2.14.1` is only an example.
@@ -249,7 +251,7 @@ CPU is selected automatically when CUDA is unavailable, at the cost of speed.
 3. **Corpus** lists every directory under `res\` with file count and size — informational only,
    the directory actually used is `data_path` in the config;
 4. press **Start**. The log streams live and is also written to
-   `.cache\train-logs\<config>-<timestamp>.log`;
+   `.cache\logs\train\<config>-<timestamp>.log`;
 5. press **Stop** to stop. To continue from the last checkpoint, press **Resume training**
    (requires `checkpoint-<step>/optimizer.pt`).
 
@@ -266,13 +268,13 @@ All under **`properties\`**, one `key=value` per line, `#` starts a comment:
 
 **Every parameter lives in the file.** You can edit it on the **Config** tab: saving only rewrites
 the values, keeping comments, blank lines and key order, and backs the old file up under
-`.cache\cfg-backup\`. Changes apply to the next training run.
+`.cache\config\backups\`. Changes apply to the next training run.
 
 | Key | Meaning |
 |---|---|
 | `data_path` | Corpus **directory** (relative to the repo root; any number of `txt` / `jsonl` files) |
 | `model` | Model name (no suffix; saved as the HF directory `model\<name>\`) |
-| `cache_dir` | Where tokenised caches go (`.cache` by default) |
+| `cache_dir` | Root for `training/<fingerprint>/` (`.cache` by default) |
 | `n_layer` / `n_head` / `n_embd` | Model shape |
 | `block_size` / `batch_size` | Context length / samples per batch |
 | `max_iters` / `eval_interval` | Training steps / evaluate every N steps |
@@ -451,7 +453,7 @@ Common keys:
 | `eval_interval` | 200 | Evaluate (and maybe save) every N steps |
 | `max_vocab` | 8000 | Vocabulary cap: keep the N most frequent characters |
 | `val_frac` | 0.05 | Tail fraction used for validation |
-| `cache_dir` | `.cache` | Tokenised binary cache lives here |
+| `cache_dir` | `.cache` | Root for tokenised pairs in `training/<fingerprint>/` |
 | `prompt` | empty | Sampling prompt after training; auto-picked when empty |
 | `data_format` | `auto` | `auto` / `txt` / `jsonl`; auto sniffs extension and header |
 | `q_field` | empty | jsonl question field; inferred when empty |
@@ -656,10 +658,9 @@ Measured speed on this corpus (29.4 M parameters, fits in 8 GB):
 
 Two caveats:
 
-- Each corpus (together with `max_vocab` / `val_frac` / format / field settings) gets its
-  own cache file; changing any of them writes a new one. So the demo `chat_demo\` and the
-  GB-scale `dlqq_llm\` can **coexist** — switching back and forth never re-tokenises.
-  Delete the cache folder to start over;
+- The corpus and its `max_vocab`, `val_frac`, format and field settings determine the training
+  fingerprint. Caches for different settings can coexist. To tokenise again, remove the matching
+  fingerprint in Cache management.
 - The validation split is taken from the **tail** of the corpus. If the data is ordered by
   category (news first, dialogue later), shuffle the lines first — otherwise validation
   loss will not reflect real quality.
@@ -818,6 +819,36 @@ When VRAM is short: lower `batch_size` → lower `block_size` → drop to a smal
 
 ---
 
+## Cache management
+
+Starting with `v0.1.1-alpha.1`, the WebUI organises existing data on first startup and records
+schema 2 in `.cache/version.json`. Exit the old version and back up important data first. Avoid
+sharing the directory between versions. Converted session JSON files are kept under
+`backups/legacy/`. Unreadable legacy sessions stay in place. Training files move under their
+existing fingerprints. Training checks the tokenisation settings, corpus fingerprint and binary
+length before reuse. Data migration reads both layouts when moving to another installation.
+
+| Directory under `.cache` | Contents |
+|---|---|
+| `config/`, `workspaces/` | API, MCP, QQ, RAG, retention settings, configuration backups and the Agent and QQ workspace registries |
+| `sessions/` | Chat uses `chat/<id>/`. Agent and QQ use `agent/<workspace ID>/<id>/` and `qq/<workspace ID>/<id>/`. Metadata, history, context, queue, attachments and imported media are stored separately. Unsaved attachments start under `drafts/<id>/` |
+| `runtime/agent/`, `backups/` | Recovery data and historical backups |
+| `training/<fingerprint>/` | Rebuildable `data.bin` and `meta.json` pairs. Custom `cache_dir` roots use the same layout |
+| `detection/`, `logs/`, `temp/` | Detection results, logs by category and temporary files. Live CLI and QQ logs remain in memory |
+
+Cache management scans this installation’s `.cache` only. Remove individual training groups or
+save a policy and review the resulting cleanup plan. Training age and size limits both default
+to 0 (unlimited). The oldest unused groups go first when over the size limit. The default policy
+keeps the latest 20 logs per category for training, environment, bridge, chat and signing, and
+keeps temporary files for 7 days. **Automatic startup cleanup is off by default** and applies only
+to these three groups. Detection results require manual cleanup. WebUI training blocks training
+cache cleanup. Avoid cleaning the corresponding cache during standalone command-line training.
+
+Manual cleanup asks you to confirm the file count and estimated space savings. Cache management
+preserves sessions, attachments, settings, workspaces, recovery data and backups. The integrity
+check reports incomplete training pairs, drafts, media folders missing session metadata and
+unconverted legacy sessions. **Keep the `.cache` directory intact.**
+
 ## Directory layout
 ```
 script\                 source build scripts (launcher, runtime, release)
@@ -842,6 +873,8 @@ code\                   all Python
     webui_server.py     HTTP Handler and all API/SSE routes
     webui_state.py      shared paths, locks, runtime state, and SSE Hub
     webui_sessions.py   sessions, workspaces, attachments, history, DSH media helpers
+    session_store.py    split session storage, upgrades and recovery
+    webui_cache.py      inventory, cleanup previews and retention policies
     webui_mcp.py        MCP config, status, reconnect, and health monitoring
     webui_agent.py      model config, context estimation, usage, compaction, injection
     webui_dsh.py        DSH v4 session ZIP import
@@ -860,10 +893,11 @@ code\                   all Python
   qq_client.py          QQ official bot WebSocket / REST client (stdlib, no Node)
   ragflow_client.py     RAGFlow HTTP API client (config, dataset list, retrieval)
   common.py             find_root / order-preserving properties I/O / watchdog / hide dir
+  cache_layout.py       data paths, legacy upgrades and training fingerprints
   model.py              GPT-2 wrapper (transformers)
   model_signature.py    weight SHA-256 signatures (stdlib only)
 web\                    frontend served by webui.py
-  index.html            fourteen tabs: train / chat / Agent / QQ / API / CLI / service / environment / config / data migration / signature / MCP / RAG / credits;
+  index.html            fifteen tabs: train / chat / Agent / QQ / API / CLI / service / environment / config / cache management / data migration / signature / MCP / RAG / credits;
                         HTML structure only; styles and scripts are external files
   assert\
     css\
@@ -879,6 +913,7 @@ web\                    frontend served by webui.py
       agent-timeline.js Agent timeline, tool cards, injections/steering, turn restore
       agent-chat.js     Agent new chat, compaction, send, thinking, and usage state
       settings.js       chat backend, environment/config/signature pages, training binding
+      cache.js          cache management page
       rag.js            RAGFlow config, workflow, retrieval tests and flow logs
       qq.js             QQ bot config, start/stop, chat and runtime logs
       theme.js          theme switching, system-theme listener and terminal colors
@@ -903,7 +938,7 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 **Q: Double-clicking shows no window and no tray icon.**
 
 `start.exe` is a tray application; it intentionally opens no console window. Check the notification
-area first. If even the tray icon is missing, startup probably failed: open `.cache\launcher.log`
+area first. If even the tray icon is missing, startup probably failed: open `.cache\logs\launcher\launcher.log`
 for the error, or run `start.exe` from a terminal and inspect that log.
 
 **Q: "Missing dependency" at startup.**
@@ -1035,13 +1070,13 @@ HTTP example:
 http://127.0.0.1:<port>/mcp
 ```
 
-Definitions are stored in `.cache\mcp_servers.json`. Even before that file exists, the first start
+Definitions are stored in `.cache\config\mcp\servers.json`. Even before that file exists, the first start
 includes a built-in `dlqq-mcp` server: STDIO transport, command `.runtime\java\bin\java.exe`, args
 `-Dfile.encoding=UTF-8 -jar <project>\.runtime\dlqq_mcp_server.jar`, and working directory
 `<project>\.runtime\default_workspace`; it can be viewed or edited in the MCP tab like any other
 server. After saving, press **Connect and list tools** to verify the connection and inspect tool
 names. The WebUI also detects saved MCP servers at
-startup and stores the result in `.cache\mcp_status.json`; **Detect all** in the MCP tab re-runs it.
+startup and stores the result in `.cache\detection\mcp.json`; **Detect all** in the MCP tab re-runs it.
 Configured STDIO MCP processes start with the WebUI and stay resident instead of exiting after each
 conversation; a config change restarts that process, and WebUI exit closes them all.
 MCP connections recover automatically: after a STDIO process exit or a failed HTTP ping, the
@@ -1083,7 +1118,7 @@ The **RAG** tab connects to a local or remote RAGFlow HTTP API:
   sufficiently relevant chunks were found. The default minimum similarity is 0.3 and can be
   changed in Workflow;
 - only the address, port, environment variable name, timeout, page size, default datasets and
-  retrieval model are stored in `.cache\ragflow.json`; the API key itself is not stored.
+  retrieval model are stored in `.cache\config\rag\ragflow.json`; the API key itself is not stored.
 
 The **RAG** tab connects to a local or remote RAGFlow HTTP API and has three inner tabs:
 
@@ -1127,7 +1162,7 @@ Connection and retrieval steps:
   sufficiently relevant chunks were found. The default minimum similarity is 0.3 and can be
   changed in Workflow;
 - only the address, port, environment variable name, timeout, page size, default datasets,
-  retrieval model and workflow are stored in `.cache\ragflow.json`; the API key itself is not
+  retrieval model and workflow are stored in `.cache\config\rag\ragflow.json`; the API key itself is not
   stored.
 
 The RAGFlow server address, API key permissions and datasets must be prepared on the RAGFlow side.
@@ -1257,7 +1292,7 @@ importer preserves the original user messages/images, AI text, reasoning, tool c
 context injections:
 message and image counts follow the original events one-for-one with no merging or deduplication,
 and turns without a final answer are imported as stopped/incomplete. Images are copied to
-`.cache/dsh_imports/` and referenced through `/session-media/...`, so they are requested only when
+`.cache/sessions/agent/<wid>/<sid>/media/` and referenced through `/session-media/...`, so they are requested only when
 the corresponding history page is rendered. The original workspace is read from the session header
 `cwd` and recorded. The WebUI Import button targets the workspace currently selected in the
 sidebar and shows the original path in the result; an API call without `workspace_id` matches
@@ -1354,8 +1389,8 @@ Chat and Agent use a left navigation pane with conversation content on the right
 - a new Agent session uses its owning workspace; when none is specified it uses the default
   workspace at `<project root>\.runtime\default_workspace`.
 
-Each turn auto-saves to `.cache/session-<id>.json`, and a session stores its `workspace_id`.
-Agent workspaces live in `.cache/workspaces.json`. Hovering a workspace row lets you rename it,
+Each turn auto-saves to `.cache/sessions/…/<id>/`, and a session stores its `workspace_id`.
+Agent workspaces live in `.cache/workspaces/agent.json`. Hovering a workspace row lets you rename it,
 delete it, or create a session directly in it. When adding a workspace you can type an absolute
 path or press **Browse…** to open the native directory picker.
 
@@ -1419,10 +1454,10 @@ The **＋** menu at the left of the composer groups images, text files, and comm
   during context compaction and are not charged again as base64 text.
 - **Text files**: only `.txt` / `.md`, at most 1 MB each. Browsers do not expose the original
   absolute path of an ordinary file, so the server first writes the selected file to
-  `.cache\attachments\<session id>\<uuid>.<ext>` and the composer appends that cache file's
+  `.cache\sessions\…\<session id>\attachments\<uuid>.<ext>` and the composer appends that cache file's
   absolute path to the end of the user message as an `[attachment] ...` line. Attachment chips are
-  cleared when the message is sent. Attachment folders are removed with their session, and folders
-  older than 7 days are cleaned up on later uploads.
+  cleared when the message is sent. Draft attachments move into the session on first save. They move
+  and are deleted with the session. Later uploads leave older attachments in place.
 - **Commands**: Agent can run “Compact context” (same as `/compact`); both Chat and Agent can
   export the current session as Markdown; the model/thinking menu can also be reopened here.
 
@@ -1443,7 +1478,7 @@ API Key environment variable name
 Model names are no longer entered manually; capabilities are detected from `/models` first.
 Unknown context, output, and tool support are shown as **unknown**, not as fixed values. Click a
 model row on the API tab to override its context, maximum output, tool capability, input types,
-and reasoning levels; overrides are stored in `.cache/openai_model_overrides.json` and are not
+and reasoning levels; overrides are stored in `.cache/config/api/model_overrides.json` and are not
 overwritten by later detection. `GET /models` does not consume completion tokens, but it is still
 an HTTP request and may count toward rate limits.
 
@@ -1453,8 +1488,8 @@ field name. Enter the token count under **Maximum output**. Reasoning levels als
 For example, name a level “Deep thinking” and enter `high` as its API value. After saving, choosing
 “Deep thinking” in Chat, Agent, or a QQ session sends `"reasoning_effort": "high"`.
 
-Definitions live in `.cache\openai_apis.json`; detection results live in
-`.cache\openai_status.json`. **Only the environment variable name is stored, not the Key.** Set the
+Definitions live in `.cache\config\api\providers.json`; detection results live in
+`.cache\detection\api.json`. **Only the environment variable name is stored, not the Key.** Set the
 actual Key in the process environment before starting the WebUI, for example. Local services such
 as Ollama may leave the env-var name empty, in which case no `Authorization` header is sent.
 External API calls follow the system proxy (Windows Internet settings or `HTTP_PROXY` /
@@ -1511,7 +1546,7 @@ reopening the session. Refreshing or closing the browser tab does not stop a bac
 only Stop cancels it, and reopening the page restores the background-running state and refreshes the
 final result.
 At every model/tool step boundary the current `messages` are atomically written to
-`.cache/agent_runtime/<session>.json`; normal completion removes the checkpoint, while a hard crash
+`.cache/runtime/agent/<session>.json`; normal completion removes the checkpoint, while a hard crash
 lets the next request recover from it (modeled on DSH's durable checkpoint policy). Session and
 workspace JSON files are also written atomically through a temp file plus `os.replace`. After a
 process/OS shutdown, reopening the session shows an “interrupted” notice and a **Continue** button;

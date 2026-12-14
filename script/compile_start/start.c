@@ -7,7 +7,7 @@
  *
  * Tray menu:
  *   Open WebUI    open the URL printed by the WebUI (includes the token)
- *   Open log      open .cache\launcher.log
+ *   Open log      open .cache\logs\launcher\launcher.log
  *   Open folder   open the installation directory
  *   Exit          stop the WebUI and all of its children
  *
@@ -20,7 +20,7 @@
  *                   <project>\.runtime\python\python.exe
  *
  * The Python child is created without a console. Its stdout/stderr go to
- * <root>\.cache\launcher.log so startup errors are still diagnosable.
+ * <root>\.cache\logs\launcher\launcher.log so startup errors are still diagnosable.
  *
  * RULE: keep this file ASCII-only. Non-ASCII menu text uses \u escapes.
  */
@@ -32,6 +32,7 @@
 
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -155,7 +156,7 @@ static int resolve_layout(void)
     path_join(g_script, MAX_PATH * 2, g_root, L"code\\webui.py");
     path_join(g_python, MAX_PATH * 2, g_root,
               L".runtime\\python\\python.exe");
-    path_join(g_log, MAX_PATH * 2, g_root, L".cache\\launcher.log");
+    path_join(g_log, MAX_PATH * 2, g_root, L".cache\\logs\\launcher\\launcher.log");
 
     if (!is_file(g_script)) {
         show_error(L"WebUI entry script not found: code\\webui.py");
@@ -289,8 +290,9 @@ static int start_child(void)
     slash = wcsrchr(g_log, L'\\');
     if (slash != NULL) {
         *slash = L'\0';
-        if (!CreateDirectoryW(g_log, NULL) &&
-                GetLastError() != ERROR_ALREADY_EXISTS) {
+        int result = SHCreateDirectoryExW(NULL, g_log, NULL);
+        if (result != ERROR_SUCCESS && result != ERROR_ALREADY_EXISTS &&
+                result != ERROR_FILE_EXISTS) {
             *slash = L'\\';
             show_error(L"Cannot create the .cache directory.");
             return 0;

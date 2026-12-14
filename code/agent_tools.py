@@ -15,6 +15,7 @@ import re
 import time
 
 import common
+import cache_layout
 import cli_client
 import openai_client
 import ragflow_client
@@ -24,7 +25,7 @@ LLM_TOOL_NAME = "ragflow_llm_search"
 # 大模型检索比普通检索多一层模型改写，容易把泛化的法律术语带进查询。
 # 只接受相似度足够高的片段，避免把“法律责任”这类泛化章节当成答案。
 LLM_MIN_SIMILARITY = 0.3
-OPENAI_APIS_FILE = os.path.join(common.find_root(), ".cache", "openai_apis.json")
+OPENAI_APIS_FILE = cache_layout.config("openai_apis.json")
 LOCAL_LABELS = {
     "ragflow_list_datasets": "RAGFlow 知识库列表",
     "ragflow_search": "RAGFlow 知识库检索",

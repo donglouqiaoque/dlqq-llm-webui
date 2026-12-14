@@ -99,7 +99,7 @@ begin
   // 最后一个参数是 ShieldButton；设为 0 表示不显示 UAC 盾牌。
   Answer := TaskDialogMsgBox(
     '是否保留程序在运行期间生成的用户数据？',
-    '  .cache              训练缓存、会话和附件' + #13#10 +
+    '  .cache              配置、会话、附件、工作区注册表、备份、日志和训练缓存' + #13#10 +
     '  model               本地模型权重' + #13#10 +
     '  res                 训练语料' + #13#10 +
     '  .runtime\default_workspace  Agent 工作区' + #13#10 + #13#10 +

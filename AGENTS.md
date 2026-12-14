@@ -136,6 +136,8 @@ code/                   所有 Python
     webui_server.py     HTTP Handler 与全部 API/SSE 路由
     webui_state.py      共享路径、锁、运行时状态和 SSE Hub
     webui_sessions.py   会话、工作区、附件、历史与 DSH 媒体辅助
+    session_store.py    分文件会话、事务恢复与旧版升级
+    webui_cache.py      扫描、清理白名单与保留策略
     webui_mcp.py        MCP 配置、状态、重连和健康监控
     webui_agent.py      模型配置、上下文估算、usage、压缩与注入辅助
     webui_dsh.py        DSH v4 会话 ZIP 导入
@@ -155,11 +157,12 @@ code/                   所有 Python
   qq_client.py          QQ 官方机器人 WebSocket / REST 客户端（标准库，不依赖 Node）
   ragflow_client.py     RAGFlow HTTP API 客户端（连接配置、知识库列表、检索）
   common.py             find_root / properties 保序读写 / 路径解析 / 父进程看门狗 / 隐藏目录
+  cache_layout.py       统一存储路径、布局升级和训练指纹
   device_utils.py       跨后端设备探测与选择（CUDA/ROCm、XPU、MPS、NPU、HPU、XLA、MTIA、CPU）
   model.py              GPT-2 封装（transformers）
   model_signature.py    权重 SHA-256 签名（compute / verify，纯标准库）
 web/                    前端（被 webui.py 托管，不需要单独服务器）
-  index.html            十四个页签：训练 / 对话 / Agent / QQ / API / CLI / 服务 / 环境 / 配置 / 数据迁移 / 签名 / MCP / RAG / 版权鸣谢；
+  index.html            十五个页签：训练 / 对话 / Agent / QQ / API / CLI / 服务 / 环境 / 配置 / 缓存管理 / 数据迁移 / 签名 / MCP / RAG / 版权鸣谢；
                         只保留 HTML 结构，样式和脚本全部外置
   assert/               自有前端资源
     css/
@@ -175,6 +178,7 @@ web/                    前端（被 webui.py 托管，不需要单独服务器�
       agent-timeline.js Agent 时间线、工具卡片、注入/插话和步骤恢复
       agent-chat.js     Agent 新建、压缩、发送、思考与 usage 状态
       settings.js       对话后端、环境/配置/签名页和训练启动绑定
+      cache.js          缓存管理页
       rag.js            RAGFlow 配置、工作流、知识库/检索测试和流程日志
       migration.js      旧版应用数据迁移页
       qq.js             QQ 机器人配置、启停、会话和运行日志
@@ -234,11 +238,11 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
   AGENTS，只复制 LICENSE 与 THIRD-PARTY-NOTICES.txt；同时带上
   `model\chat_demo`（已训练权重）和 `res\chat_demo`（演示语料）。项目版权声明写在 LICENSE 首部，
   不单独维护 COPYRIGHT 文件。
-  安装日志落盘到 `.cache\train-logs\env\install-*.log`，SSE 断开或浏览器刷新后用
+  安装日志落盘到 `.cache\logs\env\install-*.log`，SSE 断开或浏览器刷新后用
   `GET /api/env/log` 回填；环境页实时用 xterm 原样渲染 pip 的 `\r` / ANSI 原生进度条，
   历史日志回填时会去掉进度条刷新的中间帧和 ANSI，只保留最终可读内容，避免窄窗口重放出现残影。
   不额外生成进度条或心跳日志。日志目录按页面隔离：
-  `train-logs\train\` / `env\` / `server\` / `chat\` / `sign\`。
+  `logs\train\` / `env\` / `server\` / `chat\` / `sign\`。
   WebUI 启动时显示逐项检测进度（Python、RAGFlow、MCP、API 模型、CLI 环境和模型），最后恢复上次打开的页签并等待 Chat/Agent/QQ 页面历史加载完成；RAGFlow 未配置 API Key 时
   只显示未配置，不发网络请求，检测成功后把知识库名称写入环境页并同步 RAG 页知识库列表；
   之后训练、对话、服务启动前不重复自动检测，只有手动【检测模型】、环境页【检测环境】或 RAG 页
@@ -251,7 +255,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
   `dlqq-theme`，xterm 配色随主题同步。
 - **生命周期**：`start.exe` 是托盘程序，不创建控制台窗口；右键托盘图标 →「退出」= 退出
   （先 `terminate()` 子进程，5 秒不退再 `taskkill /F /T`）；**关浏览器标签不算退出**，
-  训练照常跑，重新访问控制台地址即可。启动输出写入 `.cache\launcher.log`。
+  训练照常跑，重新访问控制台地址即可。启动输出写入 `.cache\logs\launcher\launcher.log`。
 - **迁移后重启**：数据迁移成功后 Python 子进程写入一次性 `restart-state.json`（复用原端口和
   一次性 token），停止子进程和 HTTP 服务后以退出码 75 退出。新版 `start.exe` 识别 75 后重新
   拉起 Python 子进程；直接运行 `python code\webui.py` 时由 Python 自己拉起脱离父进程的新实例。
@@ -269,7 +273,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/env` | 查询/检测项目 Python（`check=1` 才 probe；返回 torch/numpy/transformers/pip/CUDA、`system.chip/devices`、最近一次 `system.ragflow` 状态，以及 `system.torch_recommend` 显卡/驱动推荐；环境页不会在这里重新探测 RAGFlow） |
-| GET | `/api/env/log` | 返回 `train-logs\env\` 中最近一份安装日志的**可读历史尾部**（实时进度帧和 ANSI 已清理）和 `running`，用于浏览器刷新后回填环境安装日志 |
+| GET | `/api/env/log` | 返回 `logs\env\` 中最近一份安装日志的**可读历史尾部**（实时进度帧和 ANSI 已清理）和 `running`，用于浏览器刷新后回填环境安装日志 |
 | GET | `/api/env/latest` | 查询 PyPI / PyTorch 源的最新 torch、numpy、transformers 版本，并返回实际可用的 PyTorch 构建列表；网络失败时回退到已安装/推荐版本 |
 | GET | `/api/env/ollama` | 兼容旧接口：检测 Ollama 地址、版本和模型数量（主流程已改用 API 配置） |
 | GET | `/api/configs` | 配置列表 + 解析后的键值 |
@@ -280,29 +284,31 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | GET | `/api/chat/configs` | 对话下拉用：本地配置 + OpenAI 兼容 API + CLI 的对话模型（带 backend 标记） |
 | GET | `/api/service/configs` | 服务页下拉用：本地配置 + OpenAI 兼容 API + CLI 的对话 / 嵌入模型 |
 | GET | `/api/mcp/configs` | MCP 服务器配置列表（STDIO / HTTP）+ 上次检测结果 |
-| POST | `/api/mcp/configs` | 保存 MCP 服务器配置到 `.cache/mcp_servers.json` |
+| POST | `/api/mcp/configs` | 保存 MCP 服务器配置到 `.cache/config/mcp/servers.json` |
 | POST | `/api/mcp/test` | 连接 MCP 服务器并返回 tools/list |
-| POST | `/api/mcp/detect` | 启动时/手动检测全部 MCP 服务器，结果写入 `.cache/mcp_status.json` |
+| POST | `/api/mcp/detect` | 启动时/手动检测全部 MCP 服务器，结果写入 `.cache/detection/mcp.json` |
 | GET | `/api/openai/configs` | OpenAI 兼容 API 配置 + 模型、工具、思考能力检测结果（不返回 Key） |
-| POST | `/api/openai/configs` | 保存 API 配置到 `.cache/openai_apis.json`，并立即检测模型 |
-| POST | `/api/openai/detect` | 启动时检测全部已保存 API 的 `/models`，结果写入 `.cache/openai_status.json` |
+| POST | `/api/openai/configs` | 保存 API 配置到 `.cache/config/api/providers.json`，并立即检测模型 |
+| POST | `/api/openai/detect` | 启动时检测全部已保存 API 的 `/models`，结果写入 `.cache/detection/api.json` |
 | POST | `/api/openai/test` | 只检测当前选中的 API（草稿也可）；已保存配置同时更新状态并返回模型/思考能力 |
 | POST | `/api/openai/model` | 保存单个模型的上下文、最大输出、输出字段名、工具能力、输入类型和思考档位映射 |
+| GET | `/api/cache` | 返回分类用量、训练指纹、完整性提示、策略和清理预览摘要 |
+| POST | `/api/cache` | `policy` 保存策略，清理请求只接受白名单动作和扫描返回的 `revision`，服务端重新核对文件列表 |
 | GET | `/api/sessions` | 会话列表；`?id=` 返回单个会话；`?id=&history_page=1&history_turns=5&history_before=<n>` 只返回最近 5 个用户轮次及 `history_total` / `history_start` / `history_has_more` / 用户轮次 `history_outline`（也兼容旧的 `history_limit=<消息条数>`）；`?kind=chat\|agent&workspace=` 过滤；Agent 会话带 `running` 表示后端仍有轮次在后台执行 |
 | POST | `/api/sessions` | 保存会话（历史、模型、MCP 总开关与多服务器选择、工具、思考等级、Agent 工作区、排队消息 `queue`）；带 `history_start` 时与旧历史前缀合并，支持懒加载分页；`mcp_servers` 是启用服务器 id 列表，`mcp_tools` 按服务器保存工具勾选，`mcp_available_tools` 保存上次看到的完整工具目录用于判断新增/移除；`tool_snapshot` 是后端专用工具声明快照，普通保存不能覆盖；assistant 历史项可带仅 UI 使用的 `steps`（上下文注入/思考/工具/回答分段），发送模型前会被剥离 |
-| POST | `/api/sessions/import-dsh` | 请求体为 DSH v4 导出的会话 ZIP；`workspace_id` 指定目标工作区，`name` 为原始文件名。返回导入统计和会话元数据；图片复制到 `.cache/dsh_imports/<会话>/media`，由 `GET /session-media/<会话>/<文件>` 提供懒加载 |
+| POST | `/api/sessions/import-dsh` | 请求体为 DSH v4 导出的会话 ZIP；`workspace_id` 指定目标工作区，`name` 为原始文件名。返回导入统计和会话元数据；图片复制到 `.cache/sessions/agent/<wid>/<sid>/media`，由 `GET /session-media/<会话>/<文件>` 提供懒加载 |
 | POST | `/api/sessions/delete` | 永久删除会话；请求体必须带 `confirm_workspace` 和 `confirm_name`，分别与会话所属工作区名称、会话标题完全一致才执行；同时清理该会话的附件、DSH 导入媒体和 checkpoint |
 | POST | `/api/sessions/rename` | 会话改名 |
 | POST | `/api/sessions/move` | 把 Agent 会话移动到另一个工作区 |
-| POST | `/api/attachments` | 输入区粘贴/选择的 `.txt` / `.md` 文本写入 `.cache/attachments/<会话 ID>/<uuid>.<ext>`，返回缓存文件的绝对路径、名称和大小；单文件上限 1MB |
-| POST | `/api/attachments/check` | 草稿恢复时校验附件路径：请求体 `paths`，只接受 `.cache/attachments` 内真实存在的文件，返回 `items[{path, ok}]` |
+| POST | `/api/attachments` | 输入区粘贴/选择的 `.txt` / `.md` 文本写入 `.cache/sessions/…/<会话 ID>/attachments/<uuid>.<ext>`，返回缓存文件的绝对路径、名称和大小；单文件上限 1MB |
+| POST | `/api/attachments/check` | 接收草稿的 `paths`，仅校验会话或草稿附件目录中的文件，返回 `items[{path, resolved, ok}]` |
 | GET | `/api/workspaces` | Agent 工作区注册表（路径、标题、默认工作区） |
 | POST | `/api/workspaces` | `action=add` 添加绝对路径工作区；`rename` 改名，默认工作区拒绝改名；`delete` 删除非默认工作区，必须带 `confirm_name` 和 `confirm_path`，分别与工作区标题、绝对路径一致；删除前把该工作区的 Agent 会话迁入默认工作区 |
 | POST | `/api/workspaces/pick` | 弹出本机原生目录选择窗口，返回绝对路径 |
 | GET | `/api/workspace` | 兼容旧接口：默认工作区 ID、标题和最近会话 |
 | POST | `/api/mcp/restart` | 手动重连指定 MCP 服务器并刷新工具列表 |
 | GET | `/api/rag/config` | 读取 RAGFlow 连接配置（不返回 API Key，只返回 `api_key_env` 和 `env_ready`） |
-| POST | `/api/rag/config` | 保存 RAGFlow 地址 / 端口 / API Key 环境变量名 / 超时 / 返回片段数 / 默认知识库 / 检索大模型 / 工作流到 `.cache/ragflow.json`（不保存 Key 本身） |
+| POST | `/api/rag/config` | 保存 RAGFlow 地址 / 端口 / API Key 环境变量名 / 超时 / 返回片段数 / 默认知识库 / 检索大模型 / 工作流到 `.cache/config/rag/ragflow.json`（不保存 Key 本身） |
 | POST | `/api/rag/test` | 连接 RAGFlow 并返回 `/api/v1/datasets` 知识库列表；请求体可带草稿配置，API Key 从进程环境变量读取 |
 | GET | `/api/rag/models` | RAG 页「大模型检索」下拉用：返回可用的 OpenAI 兼容 API / CLI 对话模型（不返回 Key） |
 | POST | `/api/rag/llm_retrieve` | 按工作流用指定 API / CLI 大模型改写/复核检索结果，再调用 RAGFlow 检索并返回命中片段；不生成回答、不写入会话；每次调用写一条流程日志 |
@@ -370,7 +376,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 |---|---|
 | `data_path` | 语料**目录**（相对工程根） |
 | `model` | 模型名，自动落到 `model\<名字>\` 标准 HF 目录 |
-| `cache_dir` | 切词缓存目录（默认 `.cache`） |
+| `cache_dir` | 切词缓存根目录（默认 `.cache`），每组写入 `training/<指纹>/` |
 | `chat_mode` / `chat_temperature` / `chat_top_k` / `chat_max_new` | 对话参数，加载时读取 |
 | `n_layer` / `n_head` / `n_embd` / `block_size` / `batch_size` | 结构与每步 token 数 |
 | `max_iters` / `eval_interval` / `eval_iters` | 步数与评估节奏 |
@@ -381,8 +387,25 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 
 ## 六、运行时行为（改代码前先理解）
 
-**训练日志回填**：`/api/train/log` 只读取 `train-logs\train\` 下的训练日志；
-环境、服务、对话、签名日志分别在 `train-logs\env\` / `server\` / `chat\` / `sign\`，
+**本地存储（v0.1.1-alpha.1）**。WebUI 启动时先升级 `.cache`，`version.json` 记录布局版本 2。
+配置在 `config/{api,mcp,qq,rag}/`，配置备份在 `config/backups/`，检测结果在 `detection/`，
+工作区注册表在 `workspaces/{agent,qq}.json`。训练沿用原指纹，按组移动 `data.bin` 和 `meta.json`。
+复用前核对指纹参数和 uint16 文件长度。单文件原子写入使用 `cache_layout.atomic_json`，临时文件放在同卷的 `temp/`。
+分类日志在 `logs/`。CLI 和 QQ 实时日志仍在内存中。数据迁移兼容旧版平铺和新版分目录结构。
+
+会话使用 `sessions/chat/<sid>/`、`sessions/agent/<wid>/<sid>/`、`sessions/qq/<wid>/<sid>/`。
+列表只读 `metadata.json`，加载时合并 `history.json`、`context.json` 和 `queue.json`。
+通过 `SESSION_STORE` 读写，先暂存到 `.writing`，发布为 `.commit` 后可在重启时补完。
+旧会话 JSON 转换后保存在 `backups/legacy/`。附件和媒体跟随会话移动，草稿使用 `sessions/drafts/<sid>/`。
+中断恢复文件单独保存在 `runtime/agent/`。
+
+清理策略使用 `config/cache.json`。启动自动清理默认关闭，启用后只处理超期或超容量的训练缓存、
+超出保留份数且未占用的分类日志和 `temp/` 下过期的 `.tmp`。训练天数和 GiB 默认 0（不限），
+每类日志保留 20 份，临时文件保留 7 天。检测结果仅手动清理。WebUI 训练期间禁清训练缓存。
+配置、工作区、会话、附件、媒体、备份和恢复数据禁止纳入清理白名单。
+
+**训练日志回填**：`/api/train/log` 只读取 `logs\train\` 下的训练日志；
+环境、服务、对话、签名日志分别在 `logs\env\` / `server\` / `chat\` / `sign\`，
 各页面只读自己的目录，不再从同一个平铺目录按文件名猜。
 
 **数据管线**：分块读（4M 字）→ `np.bincount` 统计 → 取前 `max_vocab` → `searchsorted` 编码 uint16
@@ -406,7 +429,7 @@ root 目录始终只有 `config.json` / `model.safetensors` / `chars.json` / `me
 （网页对话与桥接服务都按这个顺序取，`chat.py` 与 `http_server.py` 各实现一份，改一处要同步另一处）。
 
 **API（OpenAI 兼容，含 Ollama）**：`openai_client.py` 只用标准库实现 chat completions、models 和
-embeddings 请求。配置保存在 `.cache/openai_apis.json`，只保存 `name` / `base_url` / `api_key_env`；
+embeddings 请求。配置保存在 `.cache/config/api/providers.json`，只保存 `name` / `base_url` / `api_key_env`；
 `api_key_env` 可为空，空值时不发送 Authorization，供 Ollama 等本地服务使用。
 模型不由配置指定：WebUI 启动时和 API 页手动检测都会请求 `/models`（不消耗生成 Token），
 Ollama 配置还会用 `/api/show` 补齐类型、工具、思考和上下文。每个模型用
@@ -430,7 +453,7 @@ Ollama 配置的聊天超时为 600 秒，其他供应商为 300 秒；Ollama �
   未知模型不再伪造四档。
   自定义档位保留名称的大小写，对话、Agent 和 QQ 按名称查找对应的 API 参数值。
 
-API 页点击模型行可手工覆盖上述字段，保存在 `.cache/openai_model_overrides.json`，
+API 页点击模型行可手工覆盖上述字段，保存在 `.cache/config/api/model_overrides.json`，
 自动检测不会覆盖手工值。上下文上限从 `/models` 的 `context_length` / `context_window` /
 `max_model_len` 等字段读取。API 请求会按上下文预留输出空间后压缩历史：使用 DSH 风格
 80% 阈值和 16% 近期保留预算，把旧历史替换为检查点摘要；摘要请求复用原 system prompt、
@@ -479,16 +502,16 @@ API Key 环境变量时，前端工具列表会显示这些工具，默认全选
 （例如把“五险一金”拆成社会保险、住房公积金、医疗保险等）分别检索并合并去重；检索后按
 最低相似度做证据判定，不足时降低阈值、扩大候选并循环重试，达到最多轮数后回退原始排序并
 标注低置信；证据足够后才做可选的大模型复核。思考等级支持按问题难度自动选择或固定档位；
-每次执行写入 `.cache/ragflow-trace.jsonl` 的流程日志，可在 RAG 页「日志」页签查看分类、
+每次执行写入 `.cache/logs/rag/trace.jsonl` 的流程日志，可在 RAG 页「日志」页签查看分类、
 查询拆分、轮次、相似度过滤、重试调整、回退和复核步骤。
 `_agent_chat` 只把当前勾选的工具追加到 `tools`，路由到当前进程执行，不经过 MCP。它们不受 MCP
 总开关影响，也不出现在 MCP 工具列表里。工具结果普通文本返回给模型。
 
 **QQ 机器人**：`qq_client.py` 用标准库实现 QQ 开放平台 access_token、WebSocket gateway
 （HELLO/Identify/心跳/重连）和 C2C/群聊消息回复；`web/qq_service.py` 管理
-`.cache/qq_bot.json`（只保存 AppID/Secret 环境变量名）、收集本机内置工具和 MCP 工具，
+`.cache/config/qq/bot.json`（只保存 AppID/Secret 环境变量名）、收集本机内置工具和 MCP 工具，
 并通过本机 `/api/agent/chat` 执行完整 Agent 循环后把最终回答发回 QQ。QQ 页分为配置 / 会话 / 日志三个选项卡；可配置新的
-「新会话默认模型」及思考等级、根工作区、回复/显示策略，启停服务并按工作区查看会话。默认根目录为 `.runtime/qqbot`，每个目标 ID 对应固定的一级子目录。移动根工作区时先选择迁移文件或不迁移文件；迁移时再选择 `overwrite`（同名文件用旧目录覆盖）或 `skip`（保留目标同名文件），并由 `keep_source` 决定复制还是移动：保留旧文件时只复制，不保留时在复制成功后删除旧根目录。覆盖失败或被跳过的文件由 `keep_failed` 决定是否留在旧目录，默认保留；`keep_source=false` 时未保留的旧文件尽力删除，删不掉的保持原样，不强制处理。`force=true` 允许目标不是已有 QQ 根工作区，并在目标写入 `.dlqq-qqbot` 标记。工作区与当前会话持久化在 `.cache/qq_workspaces.json`，Agent 会话历史沿用已有存储。旧目标的首个会话保留原 ID；`/session` 命令先于模型处理。日志通过 SSE `qq-log` 实时推送并支持
+「新会话默认模型」及思考等级、根工作区、回复/显示策略，启停服务并按工作区查看会话。默认根目录为 `.runtime/qqbot`，每个目标 ID 对应固定的一级子目录。移动根工作区时先选择迁移文件或不迁移文件；迁移时再选择 `overwrite`（同名文件用旧目录覆盖）或 `skip`（保留目标同名文件），并由 `keep_source` 决定复制还是移动：保留旧文件时只复制，不保留时在复制成功后删除旧根目录。覆盖失败或被跳过的文件由 `keep_failed` 决定是否留在旧目录，默认保留；`keep_source=false` 时未保留的旧文件尽力删除，删不掉的保持原样，不强制处理。`force=true` 允许目标不是已有 QQ 根工作区，并在目标写入 `.dlqq-qqbot` 标记。工作区与当前会话持久化在 `.cache/workspaces/qq.json`，Agent 会话历史沿用已有存储。旧目标的首个会话保留原 ID；`/session` 命令先于模型处理。日志通过 SSE `qq-log` 实时推送并支持
 `/api/qq/logs` 回填。QQ 根路径只读，浏览按钮向 `/api/workspaces/pick` 传 `scope=qq`，选择新目录并确认后才迁移。QQ 会话复用 Agent 的消息和步骤回放组件，显式传入 QQ 容器。新回答按同一格式保存思考、工具和答案步骤。QQ 会话历史按用户轮次分页懒加载，滚动到顶部、点击「加载更早消息」或右侧轮次轨道时补旧页；右侧轨道复用 Agent 页的会话内快速跳转。QQ 服务依赖 WebUI 内部端口和一次性 token，只在 WebUI 进程内运行。
 协议客户端参考官方 `@tencent-connect/qqbot-nodejs` 的公开源码，但运行时未使用、也未分发
 官方 Node.js SDK；其 MIT 许可证见 `licenses\QQBOT-NODEJS-MIT.txt` 和 `THIRD-PARTY-NOTICES.txt`。
@@ -497,7 +520,7 @@ API Key 环境变量时，前端工具列表会显示这些工具，默认全选
 
 QQ 图片消息从事件的 `attachments` 下载，转成 `image_url` data URL 内容块交给 `/api/agent/chat`，并随用户消息写入 QQ 会话历史；最多 4 张、单张 12 MiB。当前会话模型必须声明图片输入（API 模型设置勾选图片、Ollama 视觉模型自动识别）；Codex CLI 图片写入临时文件并传给 `codex exec --image`。
 
-群聊全量消息都进入 QQ 服务，客户端不再按 @ 或作者 bot 标记在进软件前丢弃；是否触发模型由会话 `reply_mode` 决定。每个 QQ 会话在 `qq_workspaces.json` 保存 `messages` 历史，以及 `reply_mode` / `reply_threshold` / `history_count` / `history_bytes` / `allowed_models` / `show_*` 字段。默认回复模式为 `all`；`/reply read` 只存历史，`/reply at` 仅在 @（含 @全体成员）时发送历史+当前，`/reply all [条数]` 达到阈值或 @ 时发送。历史先按条数、再按 UTF-8 内容长度裁剪，至少保留一条。会话模型列表支持 `allowed_models` 限制，`/model` 和页面都只显示允许模型并分页；`/show` 支持 simple/reply/tools/think/all，`simple` 只允许 `qq_send_reply` 工具主动发送。消息索引 `_msg_index` 用于按 `message_scene.ext` 的 `msg_idx` / `ref_msg_idx` 补齐引用作者 ID。`/stop` 在 QQ 客户端直接就绪，调用本机 `/api/agent/stop` 停止当前会话轮次，停止后不发送最终回答。
+群聊全量消息都进入 QQ 服务，客户端不再按 @ 或作者 bot 标记在进软件前丢弃；是否触发模型由会话 `reply_mode` 决定。每个 QQ 会话在 `.cache/workspaces/qq.json` 保存 `messages` 历史，以及 `reply_mode` / `reply_threshold` / `history_count` / `history_bytes` / `allowed_models` / `show_*` 字段。默认回复模式为 `all`；`/reply read` 只存历史，`/reply at` 仅在 @（含 @全体成员）时发送历史+当前，`/reply all [条数]` 达到阈值或 @ 时发送。历史先按条数、再按 UTF-8 内容长度裁剪，至少保留一条。会话模型列表支持 `allowed_models` 限制，`/model` 和页面都只显示允许模型并分页；`/show` 支持 simple/reply/tools/think/all，`simple` 只允许 `qq_send_reply` 工具主动发送。消息索引 `_msg_index` 用于按 `message_scene.ext` 的 `msg_idx` / `ref_msg_idx` 补齐引用作者 ID。`/stop` 在 QQ 客户端直接就绪，调用本机 `/api/agent/stop` 停止当前会话轮次，停止后不发送最终回答。
 
 QQ 的 `tools` 请求字段使用 MCP 原始工具名。Agent 按服务器投影模型侧名称，再以原名执行。QQ 回合固定注册 `qq_send_reply`，并通过临时回复标识、工作区和会话共同绑定发送回调；`qq_send_file` 仅在存在文件回复通道时注册。模型只提供文件路径，网关事件决定收件人和被回复的消息。普通文件使用类型 4 上传，再以类型 7 回复；同一入站消息的文件和文本回复共享递增序号。达到 5 MiB 时分片，普通文件上限 100 MiB。
 
@@ -542,7 +565,7 @@ MCP 按钮必须一开始就显示正确状态，不能依赖点开 MCP 浮层�
 Agent 侧栏【导入】支持 DSH v4 导出的会话 ZIP（只接受当前 DeepSeek Harness v4，
 旧版或其他格式明确拒绝）。导入按原始 append 事件逐条生成 `history`，用户消息、AI 文本、
 思考、工具调用/结果、上下文注入、图片数量不合并/不去重；无最终回答的轮次保留为停止/未完成。
-媒体复制到 `.cache/dsh_imports/<会话>/media`，历史里只写 `/session-media/<会话>/<文件>`
+媒体复制到 `.cache/sessions/agent/<wid>/<sid>/media`，历史里只写 `/session-media/<会话>/<文件>`
 引用，由未鉴权的本机 GET 路由按需返回，避免会话 JSON 存 base64。`model_history` 按 DSH
 surface 的 append/replace 折叠生成，保留有效上下文；图片在请求前由 `_resolve_dsh_media_messages`
 转 DataURL，不写回会话。`GET /api/sessions?id=` 不回传 `model_history`。目标工作区由
@@ -566,13 +589,13 @@ tool_calls 和 tool 结果写回 `model_history`，缺失的 tool 结果按 DSH 
 `TOOL_NOT_STARTED` / `TOOL_OUTCOME_UNKNOWN` 结果，避免下一轮丢掉中断段；UI 侧没有
 最终回答但已有步骤的轮次也写入 `history` 的 `steps`。客户端已断开时最终回答也会补写
 一条 UI `history`，刷新后仍能看到结果。
-每个模型/工具步骤边界把 `messages` 原子写入 `.cache/agent_runtime/<会话>.json`（仿 DSH
+每个模型/工具步骤边界把 `messages` 原子写入 `.cache/runtime/agent/<会话>.json`（仿 DSH
 checkpoint）；正常结束/错误落盘成功后清理，进程被强杀时下一次请求先与 session 旧
 `model_history` 比对，再决定是否用 checkpoint 恢复。`model_history` 保存后，下一轮不会
 自动重放未完成的模型/工具轮次，但会保留其上下文。会话/工作区 JSON 采用同目录临时文件 +
 `os.replace` 原子写；进程/关机中断后，`GET /api/sessions?id=` 会返回 `interrupted` 摘要，
 前端显示中断提示和【继续执行】入口；已 accepted 但未注入的插话写入
-`.cache/agent_runtime/<会话>.pending.json`，下一轮先恢复再处理新消息。
+`.cache/runtime/agent/<会话>.pending.json`，下一轮先恢复再处理新消息。
 带工具时按
 `tool_calls → tools/call → tool result` 循环，直到模型不再返回工具调用；
 不再使用固定 8 轮上限，用户可随时停止；
@@ -612,8 +635,8 @@ checkpoint）；正常结束/错误落盘成功后清理，进程被强杀时下
 让 DeepSeek 使用自身默认（开启）思考。不能只省略 `reasoning_effort` 来表示关闭。
 工具结果之后只有本地 Ollama/Qwen 会补一条内部续跑 user 提示，避免纯 tool 轮次被判定成
 “no user query found in messages”；OpenAI 兼容 API 不追加重复工具结果的 user 消息，
-以保持 DSH 式的前缀缓存命中。服务器定义保存在 `.cache/mcp_servers.json`；启动时检测
-全部服务器并写入 `.cache/mcp_status.json`。配置缺失时仍会自动补上内置 `dlqq-mcp` 服务器
+以保持 DSH 式的前缀缓存命中。服务器定义保存在 `.cache/config/mcp/servers.json`；启动时检测
+全部服务器并写入 `.cache/detection/mcp.json`。配置缺失时仍会自动补上内置 `dlqq-mcp` 服务器
 （STDIO；`.runtime\java\bin\java.exe -Dfile.encoding=UTF-8 -jar .runtime\dlqq_mcp_server.jar`；
 cwd `.runtime\default_workspace`），可在 MCP 页按普通配置修改。
 每次 `tools/call` 会把会话 ID、Agent ID 和**会话所属工作区**的绝对路径写入 MCP
@@ -621,8 +644,8 @@ cwd `.runtime\default_workspace`），可在 MCP 页按普通配置修改。
 服务端可据此按会话隔离工作区。`mcp_client.MCPClient.call_tool(name, args, meta=...)`
 负责把 `_meta` 放进请求参数。
 
-**会话 / 工作区 / 输入区**：Session 存在 `.cache/session-<id>.json`；Agent 工作区注册表存在
-`.cache/workspaces.json`，默认工作区是 `<工程根目录>\.runtime\default_workspace`，可添加其他
+**会话 / 工作区 / 输入区**：Session 存在 `.cache/sessions/…/<id>/`；Agent 工作区注册表存在
+`.cache/workspaces/agent.json`，默认工作区是 `<工程根目录>\.runtime\default_workspace`，可添加其他
 绝对路径；Agent 左侧是「工作区 → 会话」树，每个工作区下只显示自己的会话，一个工作区可保存
 多个会话。新建 Agent 会话默认使用当前工作区，未指定时使用默认工作区。会话保存时记录
 `workspace_id`；同时保存完整的 `model_history`（含 system、tool_calls、tool 结果和最终回答），
@@ -667,9 +690,9 @@ AbortController，切换会话不中止后台流；同一会话只允许一个�
 发起会话，切换会话不会把内容或计数带到另一个会话。
 输入框左侧【＋】菜单提供
 图片、`.txt`/`.md` 文本文件和指令；模型与思考等级合并为一个按钮；MCP 只占一个按钮和浮层。
-文本文件先经 `POST /api/attachments` 写入 `.cache/attachments/<会话 ID>/`，发送时把缓存绝对路径
-以 `[附件] ...` 行追加到用户消息末尾，会话删除时清理对应目录，并在上传时顺带清理超过 7 天的
-残留目录。附件路径只是字符串：Chat API 没有文件工具，Agent 的文件工具也可能因 `.cache` 不在
+文本文件先经 `POST /api/attachments` 写入 `.cache/sessions/…/<会话 ID>/attachments/`，发送时把缓存绝对路径
+以 `[附件] ...` 行追加到用户消息末尾。附件随会话删除，上传时保留已有附件。
+附件路径只是字符串：Chat API 没有文件工具，Agent 的文件工具也可能因 `.cache` 不在
 工作区内而拒绝访问。输入框下方状态栏显示上下文圆环、本轮/会话缓存命中率和本轮/会话 token。
 模型 `input_modalities` 含 `image` 时【＋】菜单可选图片，最多 4 张、单张 6MB；也支持在
 Chat / Agent 输入框直接粘贴剪贴板图片（`paste` 事件的 `clipboardData.items` / `files`），

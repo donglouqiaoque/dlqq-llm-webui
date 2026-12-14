@@ -95,9 +95,11 @@ def find_root(start):
     return os.path.dirname(start)
 
 
+import cache_layout
+
 ROOT = find_root(HERE)
 DEFAULT_MODEL = os.path.join(ROOT, "model", "chat_demo")
-OPENAI_CONFIG_FILE = os.path.join(ROOT, ".cache", "openai_apis.json")
+OPENAI_CONFIG_FILE = cache_layout.config("openai_apis.json")
 OPENAI_APIS = []
 OPENAI_MODELS = []
 CLI_MODELS = []

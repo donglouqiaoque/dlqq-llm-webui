@@ -86,10 +86,7 @@ def import_dsh_session_archive(zip_bytes, workspace_id="", source_name=""):
         current = load_session(sid) or {}
         if not current.get("dsh_import"):
             current.update(updates)
-            path = _session_path(sid)
-            with SESSION_LOCK:
-                with open(path, "w", encoding="utf-8") as f:
-                    json.dump(current, f, ensure_ascii=False, indent=2)
+            SESSION_STORE.save(current)
         current = load_session(sid) or data
         return {
             "ok": True,

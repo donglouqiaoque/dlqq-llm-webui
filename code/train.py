@@ -22,7 +22,7 @@
         max_vocab=8000 n_layer=8 n_head=8 n_embd=512 block_size=256 batch_size=32 max_iters=60000
 
 jsonl 里会自动找问答字段（input/target、Q/A、question/answer、src/tgt …），
-也可以用 q_field= 和 a_field= 显式指定。切词缓存放 .cache\\。
+也可以用 q_field= 和 a_field= 显式指定。切词缓存放 cache_dir 下的 training 子目录。
 """
 import os, sys, math, time, json, hashlib, random   # 标准库：路径 / 退出 / 数学 / 计时 / JSON / 哈希 / 随机
 import shutil                                     # 清理超过上限的旧 checkpoint
@@ -68,7 +68,7 @@ CONFIG = dict(
     # ---- 大语料相关 ----
     max_vocab   = 8000,      # 词表上限：只保留最常出现的前 N 个字符
     val_frac    = 0.05,      # 从语料尾部切这个比例做验证集
-    cache_dir   = ".cache",          # 切好的二进制缓存（.cache 已纳入版本控制，内容忽略）
+    cache_dir   = ".cache",          # 切词缓存根目录，每组保存到 training/<指纹>/
     prompt      = "",        # 训练结束采样用的开头；留空则自动挑
     # ---- 语料格式 ----
     data_format = "auto",    # auto / txt / jsonl；auto 按扩展名和文件开头判断
@@ -97,6 +97,7 @@ CONFIG = dict(
 # ------------------------------------------------------------------
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common                                                  # noqa: E402
+import cache_layout
 from model import GPT, CHARS_FILE, META_FILE, has_weights, write_json, read_json  # noqa: E402
 import device_utils                                            # noqa: E402
 
@@ -546,20 +547,26 @@ def prepare_data():
     )
     # 指纹取 md5 前 10 位，够区分不同语料/参数组合，又不会让文件名太长
     tag = hashlib.md5(json.dumps(want, sort_keys=True).encode("utf-8")).hexdigest()[:10]
-    bin_path = os.path.join(CONFIG["cache_dir"], f"data-{tag}.bin")
-    meta_path = os.path.join(CONFIG["cache_dir"], f"meta-{tag}.json")
+    bin_path, meta_path = cache_layout.training_paths(CONFIG["cache_dir"], tag)
 
     meta = None                                     # 命中缓存时放 meta
     if os.path.isfile(bin_path) and os.path.isfile(meta_path):
         try:
-            old = json.load(open(meta_path, encoding="utf-8"))
-            # 指纹完全一致且 total 有效，才认为缓存可用
-            if all(old.get(k) == v for k, v in want.items()) and old.get("total"):
+            with open(meta_path, encoding="utf-8") as f:
+                old = json.load(f)
+            # 旧缓存或中断的写入也必须满足 uint16 的实际长度。
+            count = old.get("total")
+            if (type(count) is int and count > 0 and os.path.getsize(bin_path) == count * 2
+                    and all(old.get(k) == v for k, v in want.items())):
                 meta = old
         except Exception:
             meta = None                             # meta 坏了就当没缓存
 
     if meta:
+        try:
+            os.utime(meta_path, None)
+        except OSError:
+            pass  # Read-only caches remain usable even if the access time cannot be recorded.
         print(f"[数据] 复用缓存 {bin_path}（这份语料切过词了，跳过）")
     else:
         if is_dir:
@@ -585,8 +592,7 @@ def prepare_data():
         n_train = int(total * (1 - CONFIG["val_frac"]))   # 尾部留一部分做验证
         meta = dict(want, chars=chars, total=total, n_train=n_train,
                     dropped=dropped, built=time.strftime("%Y-%m-%d %H:%M:%S"))
-        with open(meta_path, "w", encoding="utf-8") as f:
-            json.dump(meta, f, ensure_ascii=False)  # 记下词表和切分点，下次直接复用
+        cache_layout.atomic_json(meta_path, meta, root=CONFIG["cache_dir"])
         print(f"[数据] 编码完成 → {bin_path}"
               f"（{os.path.getsize(bin_path) / 1e6:.1f} MB，以后直接用这份）")
 
