@@ -443,36 +443,45 @@
   </section>
 
   <section id="migration">
-    <div class="muted migrationhelp">
-      把旧版应用里的数据迁移到当前 WebUI。按实际需求勾选要迁移的数据；
-      迁移前会备份当前即将被覆盖的数据；迁移完成后需要重启 WebUI 才会生效。
-      旧版应用根目录应包含 code\train.py 或 code\config\version.json。
-    </div>
+    <div class="muted migrationhelp">从其他工程迁入当前 WebUI。仅支持当前 .cache 结构，请先退出来源程序。迁移完成后后端会自动重启。</div>
     <div class="row">
-      <label>旧版应用根目录</label>
+      <label for="migrationOldPath">来源工程</label>
       <input type="text" id="migrationOldPath" class="migrationpath"
-             placeholder="例如 D:\旧版\dlqq-llm-webui" autocomplete="off" spellcheck="false">
-      <button id="btnMigrationBrowse" type="button">浏览…</button>
+             placeholder="选择包含 code 和 .cache 的工程根目录" autocomplete="off" spellcheck="false">
+      <button id="btnMigrationBrowse" type="button">浏览目录</button>
       <button class="primary" id="btnMigrationScan" type="button">扫描</button>
-      <span class="muted" id="migrationState" role="status"></span>
     </div>
-    <div class="migrationmodes" role="radiogroup" aria-label="同名文件处理方式">
-      <span class="migrationmodestitle">同名文件处理</span>
-      <label><input type="radio" name="migrationConflict" value="overwrite" checked> 覆盖冲突文件</label>
-      <label><input type="radio" name="migrationConflict" value="skip"> 跳过冲突文件</label>
+    <div class="migrationmodes">
+      <span id="migrationState" role="status">请选择来源工程并扫描</span>
+      <label>批量设置
+        <select id="migrationMode" aria-label="批量设置迁移方式">
+          <option value="copy">复制 · 保留来源</option><option value="move">移动 · 成功后删除来源</option>
+        </select>
+      </label>
+      <label>同名冲突
+        <select id="migrationConflict" aria-label="批量设置冲突处理">
+          <option value="skip">跳过</option><option value="overwrite">覆盖</option>
+        </select>
+      </label>
+      <button id="migrationApply" type="button" disabled>应用到所选项</button>
     </div>
     <div class="migrationcats" id="migrationCats" hidden></div>
-    <div class="migrationdefaultopts" id="migrationDefaultOpts" hidden>
-      <label><input type="checkbox" id="migrationKeepDefaultSource" checked>
-        保留旧默认工作区文件</label>
-      <label><input type="checkbox" id="migrationKeepDefaultFailed" checked>
-        保留移动失败的文件</label>
-    </div>
     <div class="row migrationactions">
-      <button class="primary" id="btnMigrationRun" type="button" disabled>开始迁移</button>
-      <span class="muted" id="migrationHint">先选择旧版应用目录并扫描。</span>
+      <span class="muted" id="migrationHint">复制保留来源。移动时默认保留失败或跳过的文件。</span>
+      <button class="primary" id="btnMigrationRun" type="button" disabled>预览迁移</button>
     </div>
-    <div class="migrationresult" id="migrationResult" hidden></div>
+    <dialog class="modal-card" id="migrationReview" aria-labelledby="migrationReviewTitle">
+      <div class="modal-title" id="migrationReviewTitle">确认迁移范围</div>
+      <div id="migrationPreview"></div>
+      <form id="migrationConfirmForm">
+        <label id="migrationPrompt" for="migrationConfirm"></label>
+        <input type="text" autocomplete="off" id="migrationConfirm" required>
+        <div class="modal-actions">
+          <button type="button" id="migrationCancel">取消</button>
+          <button class="primary" type="submit" id="migrationSubmit" disabled>开始迁移</button>
+        </div>
+      </form>
+    </dialog>
   </section>
 
   <section id="tool">

@@ -378,14 +378,7 @@ html[data-theme="light"] .migrationcat {
 html[data-theme="light"] .migrationmodes {
   background:#f6f9fc; border-color:#d8e1eb;
 }
-html[data-theme="light"] .migrationmodes label,
-html[data-theme="light"] .migrationdefaultopts label { color:#334155; }
-html[data-theme="light"] .migrationdefaultopts {
-  background:#f6f9fc; border-color:#d8e1eb;
-}
-html[data-theme="light"] .migrationresult {
-  background:#f6f9fc; border-color:#d8e1eb;
-}
+html[data-theme="light"] .migrationmodes label { color:#334155; }
 html[data-theme="light"] .migrationcatlabel { color:#263246; }
 html[data-theme="light"] .migrationcatstat { color:#647286; }
 html[data-theme="light"] .agent-queue-head { color:#647286; }

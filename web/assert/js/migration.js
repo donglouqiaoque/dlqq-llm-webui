@@ -1,7 +1,8 @@
-/* 数据迁移页：扫描旧版应用目录、勾选分类、二次确认后迁移。
-   后端接口：POST /api/migrate/scan、POST /api/migrate/run。 */
-let MIGRATION_SCAN = null;       // 最近一次扫描结果
-let MIGRATION_RUNNING = false;   // 迁移进行中：禁用路径输入和所有操作按钮
+/* 同一份迁移选项用于预览和执行。后端核对预览摘要，客户端不提交具体文件路径。 */
+let MIGRATION_SCAN = null;
+let MIGRATION_RUNNING = false;
+let MIGRATION_REVIEW = null;
+const migrationPartLabels = { training: '训练切词缓存', logs: '历史日志', detection: '检测结果' };
 
 function migrationFmtBytes(bytes) {
   const n = Number(bytes) || 0;
@@ -11,86 +12,126 @@ function migrationFmtBytes(bytes) {
   return n + ' B';
 }
 
-function migrationCheckedKeys() {
-  return [...document.querySelectorAll('#migrationCats input[data-migcat]:checked')]
-    .map(el => el.dataset.migcat);
+
+function migrationRuleBox(label) {
+  return `<div class="mig-rule">
+    <span>${label}</span>
+    <label>方式<select data-rule="mode">
+      <option value="copy">复制 · 保留来源</option><option value="move">移动 · 成功后删除来源</option>
+    </select></label>
+    <label>冲突<select data-rule="conflict">
+      <option value="skip">跳过</option><option value="overwrite">覆盖</option>
+    </select></label>
+    <label hidden>失败或跳过<select data-rule="failed">
+      <option value="keep">保留源文件</option><option value="delete">删除源文件</option>
+    </select></label>
+  </div>`;
 }
 
-function migrationSyncDefaultOptions() {
-  const box = $('#migrationDefaultOpts');
-  if (!box) return;
-  const enabled = migrationCheckedKeys().includes('agent_default_files');
-  box.hidden = !enabled;
-  const keepSource = $('#migrationKeepDefaultSource');
-  const keepFailed = $('#migrationKeepDefaultFailed');
-  if (keepSource) keepSource.disabled = !enabled;
-  if (keepFailed) {
-    keepFailed.disabled = !enabled || !!(keepSource && keepSource.checked);
+function migrationCard(row) {
+  const isWorkspace = row.key.startsWith('agent_') || row.key === 'qq';
+  const isSession = isWorkspace || row.key === 'chat';
+  const summary = [];
+  if (row.workspaces) summary.push(row.workspaces + ' 个工作区');
+  if (isSession) summary.push(row.sessions + ' 个会话');
+  summary.push(row.count + ' 个文件', migrationFmtBytes(row.bytes));
+  const label = row.key === 'agent_nondefault' ? '非默认工作区' : row.label;
+  const stat = row.error ? esc(row.error) : row.exists ? summary.join(' · ') :
+    row.incomplete ? `已跳过 ${row.incomplete} 组不完整的训练缓存` : '没有可迁移数据';
+  const selected = row.exists && row.default;
+  let extra = '';
+  if (row.key === 'cache') {
+    extra = '<div class="mig-parts">' + Object.entries(row.parts).map(([key, part], index) =>
+      `<label><input type="checkbox" data-part="${key}" ${!index ? 'checked' : ''}>
+      ${migrationPartLabels[key]} · ${migrationFmtBytes(part.bytes)}</label>`).join('') + '</div>';
+    if (row.incomplete) extra += `<small>不完整的 ${row.incomplete} 组训练缓存已排除</small>`;
   }
-}
-
-function migrationConflictMode() {
-  const el = document.querySelector('input[name="migrationConflict"]:checked');
-  return el ? el.value : 'overwrite';
-}
-
-function migrationRefreshButtons() {
-  migrationSyncDefaultOptions();
-  const hasScan = !!MIGRATION_SCAN;
-  const selected = migrationCheckedKeys();
-  const setDisabled = (sel, value) => { const el = $(sel); if (el) el.disabled = value; };
-  setDisabled('#migrationOldPath', MIGRATION_RUNNING);
-  setDisabled('#btnMigrationBrowse', MIGRATION_RUNNING);
-  setDisabled('#btnMigrationScan', MIGRATION_RUNNING);
-  setDisabled('#btnMigrationRun', MIGRATION_RUNNING || !hasScan || !selected.length);
-  if (MIGRATION_RUNNING) return;
-  const hint = $('#migrationHint');
-  if (!hint) return;
-  if (!hasScan) hint.textContent = '先选择旧版应用目录并扫描。';
-  else if (!selected.length) hint.textContent = '至少勾选一个迁移分类。';
-  else hint.textContent =
-    `已选择 ${selected.length} 类，同名文件按「${migrationConflictMode() === 'overwrite' ? '覆盖' : '跳过'}」处理；点击「开始迁移」后需要输入“迁移”确认。`;
-}
-
-function migrationResetScan() {
-  MIGRATION_SCAN = null;
-  const box = $('#migrationCats');
-  if (box) { box.hidden = true; box.innerHTML = ''; }
-  const result = $('#migrationResult');
-  if (result) { result.hidden = true; result.innerHTML = ''; }
-  const state = $('#migrationState');
-  if (state) state.textContent = '';
-  migrationRefreshButtons();
+  if (row.source) {
+    extra += `<div class="mig-path">来源　${esc(row.source)}<br>目标　${esc(row.target)}</div>`;
+    if (row.shared) extra += '<small>两端共用根目录，文件保持原样。</small>';
+    else if (row.workspace_files) {
+      extra += `<label class="mig-files"><input type="checkbox" data-include-files ${row.key === 'qq' ? 'checked' : ''}>
+        同时迁移工作区文件 · ${row.workspace_files} 个 · ${migrationFmtBytes(row.workspace_bytes)}</label>
+        ${migrationRuleBox('工作区文件')}`;
+    } else if (!row.note) extra += '<small>工作区内没有可迁移文件。</small>';
+  }
+  if (row.key === 'agent_nondefault') extra += '<small>保留原路径和名称，不访问项目目录中的实际文件。</small>';
+  if (row.key === 'config') extra += '<small>包含 API、Ollama、MCP、QQ、RAG 和缓存策略。自动清理策略从下次普通启动起生效。</small>';
+  if (row.note) extra += `<small>${esc(row.note)}</small>`;
+  return `<div class="migrationcat${row.exists ? '' : ' disabled'}" data-key="${row.key}">
+    <label class="mig-head"><input type="checkbox" data-migcat ${selected ? 'checked' : ''} ${row.exists ? '' : 'disabled'}>
+      <b class="migrationcatlabel">${esc(label)}</b><span class="migrationcatstat">${stat}</span></label>
+    <div class="mig-content" ${selected ? '' : 'hidden'}>
+      ${migrationRuleBox(isWorkspace ? '会话与登记信息' : isSession ? '会话及附件' : '文件')}
+      ${extra}
+    </div>
+  </div>`;
 }
 
 function migrationRenderCategories(scan) {
   const box = $('#migrationCats');
-  if (!box) return;
-  if (!scan || !Array.isArray(scan.categories)) {
-    box.hidden = true;
-    box.innerHTML = '';
-    migrationRefreshButtons();
-    return;
-  }
-  box.hidden = false;
-  box.innerHTML = scan.categories.map((cat, index) => {
-    const exists = !!cat.exists;
-    const checked = exists && !!cat.default;
-    const tag = cat.large ? '<span class="migrationtag">体积大，可选</span>' : '';
-    const count = Number(cat.count) || 0;
-    const stat = exists
-      ? `<span class="migrationcatstat">${count} 个文件 · ${migrationFmtBytes(cat.bytes)}</span>`
-      : '<span class="migrationcatmissing">旧版目录中未找到</span>';
-    return `<label class="migrationcat${exists ? '' : ' disabled'}">
-      <input type="checkbox" data-migcat="${esc(String(cat.key || ''))}"
-             ${checked ? 'checked' : ''} ${exists ? '' : 'disabled'}>
-      <span class="migrationcatbody">
-        <span class="migrationcatlabel">${esc(String(cat.label || cat.key || ''))}${tag}</span>
-        <span class="migrationcatpath">${esc(String(cat.path || ''))}</span>
-      </span>
-      ${stat}
-    </label>`;
+  box.hidden = !scan;
+  if (!scan) { box.replaceChildren(); return; }
+  box.innerHTML = scan.categories.map(row => {
+    if (row.key === 'agent_nondefault') return '<div class="mig-agent"><strong>Agent</strong>' + migrationCard(row);
+    if (row.key === 'agent_default') return migrationCard(row) + '</div>';
+    return migrationCard(row);
   }).join('');
+}
+
+function migrationSettings(box) {
+  const mode = box.querySelector('[data-rule="mode"]').value;
+  return { mode, conflict: box.querySelector('[data-rule="conflict"]').value,
+    failed: mode === 'move' ? box.querySelector('[data-rule="failed"]').value : 'keep' };
+}
+
+function migrationOptions() {
+  const options = {};
+  for (const card of document.querySelectorAll('#migrationCats [data-key]')) {
+    if (!card.querySelector('[data-migcat]').checked) continue;
+    const key = card.dataset.key;
+    const rules = card.querySelectorAll('.mig-rule');
+    const policy = migrationSettings(rules[0]);
+    if (card.querySelector('[data-include-files]')?.checked) policy.files = migrationSettings(rules[1]);
+    if (key === 'cache') {
+      policy.include = [...card.querySelectorAll('[data-part]:checked')].map(el => el.dataset.part);
+    }
+    options[key] = policy;
+  }
+  return options;
+}
+
+function migrationRefreshButtons() {
+  const busy = MIGRATION_RUNNING;
+  for (const el of document.querySelectorAll('#migration > .row input, #migration > .row button, #migration .migrationmodes select')) {
+    el.disabled = busy;
+  }
+  $('#migrationCats').inert = busy;
+  for (const card of document.querySelectorAll('#migrationCats [data-key]')) {
+    card.querySelector('.mig-content').hidden = !card.querySelector('[data-migcat]').checked;
+    card.querySelectorAll('.mig-rule').forEach((rule, i) => {
+      if (i) rule.hidden = !card.querySelector('[data-include-files]').checked;
+      const move = rule.querySelector('[data-rule="mode"]').value === 'move';
+      const failed = rule.querySelector('[data-rule="failed"]');
+      failed.parentElement.hidden = !move;
+      if (!move) failed.value = 'keep';
+      rule.classList.toggle('mig-danger', move && failed.value === 'delete');
+    });
+  }
+  const options = migrationOptions();
+  const count = Object.keys(options).length;
+  const ready = MIGRATION_SCAN && count && options.cache?.include.length !== 0;
+  $('#btnMigrationRun').disabled = busy || !ready;
+  $('#migrationApply').disabled = busy || !count;
+  if (!busy) $('#migrationHint').textContent = options.cache?.include.length === 0
+    ? '请选择训练缓存、历史日志或检测结果。'
+    : '会话包含附件、媒体和恢复记录。只处理选中的数据，迁移前请退出来源程序。';
+}
+
+function migrationResetScan() {
+  MIGRATION_SCAN = null;
+  migrationRenderCategories(null);
+  $('#migrationState').textContent = '请扫描来源工程';
   migrationRefreshButtons();
 }
 
@@ -118,43 +159,33 @@ async function migrationBrowse() {
   }
 }
 
+
+async function migrationRequest(action, data) {
+  const response = await api('migrate/' + action, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data),
+  });
+  if (!response.ok) throw new Error(response.error || '迁移操作失败');
+  return response;
+}
+
 async function migrationScan() {
   if (MIGRATION_RUNNING) return;
-  const path = ($('#migrationOldPath').value || '').trim();
-  if (!path) return toast('请先选择旧版应用根目录');
-  const state = $('#migrationState');
-  const result = $('#migrationResult');
-  if (result) { result.hidden = true; result.innerHTML = ''; }
-  MIGRATION_SCAN = null;
-  $('#btnMigrationScan').disabled = true;
-  $('#btnMigrationRun').disabled = true;
-  state.textContent = '正在扫描…';
+  const path = $('#migrationOldPath').value.trim();
+  if (!path) return toast('请选择来源工程根目录');
+  migrationResetScan();
+  MIGRATION_RUNNING = true;
+  migrationRefreshButtons();
+  $('#migrationState').textContent = '正在扫描…';
   try {
-    const r = await api('migrate/scan', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ path }),
-    });
-    if (!r.ok) throw new Error(r.error || '扫描失败');
-    MIGRATION_SCAN = r;
-    migrationRenderCategories(r);
-    const categories = Array.isArray(r.categories) ? r.categories : [];
-    const available = categories.filter(cat => cat.exists);
-    const files = available.reduce((sum, cat) => sum + (Number(cat.count) || 0), 0);
-    const bytes = available.reduce((sum, cat) => sum + (Number(cat.bytes) || 0), 0);
-    state.textContent = available.length
-      ? `扫描完成：可迁移 ${available.length} 类，共 ${files} 个文件，${migrationFmtBytes(bytes)}`
-      : '扫描完成：没有找到可迁移数据';
-    if (!available.length) {
-      $('#migrationHint').textContent =
-        '旧版目录里没有白名单内的数据，请确认选择的是旧版应用根目录。';
-    }
-  } catch (e) {
-    MIGRATION_SCAN = null;
-    migrationRenderCategories(null);
-    state.textContent = '扫描失败';
-    toast(e.message || '扫描失败');
+    const report = await migrationRequest('scan', {path});
+    MIGRATION_SCAN = report;
+    migrationRenderCategories(report);
+    const bytes = report.categories.reduce((sum, row) => sum + row.bytes, 0);
+    $('#migrationState').textContent = `${report.version} · 存储版本 ${report.schema} · ${migrationFmtBytes(bytes)}`;
+  } catch (error) {
+    $('#migrationState').textContent = error.message;
   } finally {
-    $('#btnMigrationScan').disabled = false;
+    MIGRATION_RUNNING = false;
     migrationRefreshButtons();
   }
 }
@@ -180,129 +211,100 @@ function migrationShowRestart() {
   if (card) card.focus();
 }
 
-function migrationRenderResult(r) {
-  const box = $('#migrationResult');
-  if (!box) return;
-  const categories = (Array.isArray(r.categories) ? r.categories : []).map(cat => {
-    const skipped = Number(cat.skipped)
-      ? ` · 跳过 ${cat.skipped} 个已存在文件` : '';
-    const note = cat.note
-      ? `<div class="migrationsumnote">${esc(String(cat.note))}</div>` : '';
-    const label = esc(String(cat.label || cat.key || ''));
-    const stat = `${Number(cat.files) || 0} 个文件 · ` +
-                 `${migrationFmtBytes(cat.bytes)}${skipped}`;
-    return `<div class="migrationsum">
-      <span class="migrationsumlabel">${label}</span>
-      <span class="migrationsumstat">${stat}</span>
-      ${note}
-    </div>`;
-  }).join('');
-  const backup = r.backup_dir
-    ? `<div class="migrationbackup">迁移前备份目录：<code>${esc(String(r.backup_dir))}</code></div>`
-    : '<div class="migrationbackup">当前没有需要覆盖的数据，未生成备份。</div>';
-  const defaultInfo = r.default_workspace
-    ? `<div class="migrationbackup">默认工作区：<code>${esc(String(r.default_workspace.source || ''))}</code>` +
-      ` → <code>${esc(String(r.default_workspace.target || ''))}</code></div>`
-    : '';
-  const summary = `迁移完成：共 ${Number(r.total_files) || 0} 个文件，` +
-                  `${migrationFmtBytes(r.total_bytes)}。`;
-  box.innerHTML = `
-    <div class="migrationok">${summary}</div>
-    ${defaultInfo}
-    ${backup}
-    <div class="migrationrestart">${r.restarting
-      ? '后端正在自动重启。请等待服务器重启完成，再手动刷新页面或重新打开浏览器。'
-      : '请重启 WebUI 后使用迁移后的数据。'}</div>
-    <div class="migrationstats">${categories}</div>`;
-  box.hidden = false;
+function migrationDescribe(rule) {
+  return [rule.mode === 'move' ? '移动' : '复制', rule.conflict === 'skip' ? '跳过冲突' : '覆盖冲突',
+    rule.mode === 'move' ? (rule.failed === 'delete' ? '删除失败和跳过的源文件' : '保留失败和跳过的源文件') : '保留来源'].join(' · ');
 }
 
-async function migrationRun() {
-  if (MIGRATION_RUNNING) return;
-  const scan = MIGRATION_SCAN;
-  if (!scan) return toast('请先扫描旧版应用目录');
-  const categories = migrationCheckedKeys();
-  if (!categories.length) return toast('至少选择一个迁移分类');
-  const path = ($('#migrationOldPath').value || '').trim() || scan.old_root || '';
-  const conflict = migrationConflictMode();
-  const keepDefaultSource = !!($('#migrationKeepDefaultSource') || {}).checked;
-  const keepDefaultFailed = !!($('#migrationKeepDefaultFailed') || {}).checked;
-  const hasLarge = categories.includes('model') || categories.includes('res')
-    || categories.includes('cache');
-  const message = '将把旧版应用的所选数据迁移到当前 WebUI 目录；'
-    + `同名文件将按「${conflict === 'overwrite' ? '覆盖' : '跳过'}」处理。`
-    + '迁移前会备份当前将被覆盖的数据'
-    + (hasLarge ? '，模型/语料/缓存体积大且不参与备份' : '')
-    + '。迁移完成后需要重启 WebUI。请输入“迁移”确认。';
-  const answer = await askText({
-    title: '确认数据迁移',
-    message,
-    placeholder: '输入“迁移”以开始',
-    confirmText: '开始迁移',
-  });
-  if (answer === null) return;
-  if (answer.trim() !== '迁移') return toast('未输入“迁移”，已取消迁移');
-
-  const state = $('#migrationState');
-  const result = $('#migrationResult');
-  if (result) { result.hidden = true; result.innerHTML = ''; }
-  if (state) state.textContent = '迁移中…';
-  $('#migrationHint').textContent =
-    '正在复制数据，大批量文件可能需要较长时间，请勿关闭页面。';
+async function migrationPreview() {
+  if (MIGRATION_RUNNING || !MIGRATION_SCAN) return;
+  const request = { path: MIGRATION_SCAN.old_root, options: migrationOptions() };
   MIGRATION_RUNNING = true;
   migrationRefreshButtons();
-  let hintText = '';
+  $('#migrationHint').textContent = '正在核对文件、冲突和磁盘空间…';
   try {
-    const r = await api('migrate/run', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        path, categories,
-        overwrite: conflict === 'overwrite',
-        keep_default_source: keepDefaultSource,
-        keep_default_failed: keepDefaultFailed,
-      }),
-    });
-    if (!r.ok) throw new Error(r.error || '迁移失败');
-    if (state) state.textContent = '迁移完成';
-    migrationRenderResult(r);
-    if (r.restarting) {
-      hintText = '迁移完成，后端正在重启；请重新打开浏览器或刷新网页。';
-      migrationShowRestart();
-    } else {
-      hintText = '迁移已完成。';
-    }
+    const report = await migrationRequest('preview', request);
+    const rules = Object.values(request.options).flatMap(o => o.files ? [o, o.files] : [o]);
+    const discard = rules.some(rule => rule.failed === 'delete');
+    const move = rules.some(rule => rule.mode === 'move');
+    const confirm = discard ? '删除' : move ? '移动' : '迁移';
+    const rows = report.categories.map(row => {
+      const opt = request.options[row.key];
+      const places = opt.files ? `<div class="mig-path">${esc(row.source)} → ${esc(row.target)}</div>
+        工作区文件 · ${migrationDescribe(opt.files)}<br>` : '';
+      return `<div class="mig-preview-row"><b>${esc(row.label)}</b> · ${migrationDescribe(opt)}<br>
+        ${places}预计复制 ${migrationFmtBytes(row.copy_bytes)} · 冲突 ${row.conflicts} 组 · 跳过 ${row.skipped} 组
+        ${row.remove ? ' · 成功后删除来源 ' + row.remove + ' 个' : ''}
+        ${row.discard ? ' · 即使跳过也删除来源 ' + row.discard + ' 个' : ''}</div>`;
+    }).join('');
+    $('#migrationPreview').innerHTML = `<div class="mig-path">来源　${esc(request.path)}</div>${rows}
+      <p>覆盖前会备份当前数据，模型、语料和缓存除外。请确保来源程序已退出，迁移完成后当前后端将自动重启。</p>
+      ${move ? '<p class="mig-warning">移动会删除已成功迁入的源文件，并更新来源工程的关联记录。源文件无法通过目标备份恢复。</p>' : ''}
+      ${discard ? '<p class="mig-warning">已选择删除失败或跳过的源文件。这些文件可能没有其他副本，删除后无法恢复。</p>' : ''}`;
+    MIGRATION_REVIEW = { ...request, revision: report.revision, confirm };
+    $('#migrationPrompt').textContent = `输入“${confirm}”确认以上操作`;
+    $('#migrationConfirm').value = '';
+    $('#migrationSubmit').disabled = true;
+    $('#migrationSubmit').className = move ? 'danger' : 'primary';
+    $('#migrationReview').showModal();
+    $('#migrationConfirm').focus();
   } catch (e) {
-    if (state) state.textContent = '迁移失败';
-    hintText = '迁移失败：' + (e.message || '未知错误');
-    toast(e.message || '迁移失败');
+    $('#migrationState').textContent = e.message;
   } finally {
     MIGRATION_RUNNING = false;
     migrationRefreshButtons();
-    if (hintText) $('#migrationHint').textContent = hintText;
   }
 }
 
-if ($('#migrationOldPath')) {
-  $('#migrationOldPath').addEventListener('input', () => {
-    if (MIGRATION_RUNNING || !MIGRATION_SCAN) return;
-    migrationResetScan();
-  });
-  $('#migrationOldPath').addEventListener('keydown', e => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      migrationScan();
-    }
-  });
-  $('#btnMigrationBrowse').onclick = migrationBrowse;
-  $('#btnMigrationScan').onclick = migrationScan;
-  $('#btnMigrationRun').onclick = migrationRun;
-  $('#migrationCats').addEventListener('change', migrationRefreshButtons);
-  document.querySelectorAll('input[name="migrationConflict"]').forEach(el => {
-    el.addEventListener('change', migrationRefreshButtons);
-  });
-  ['#migrationKeepDefaultSource', '#migrationKeepDefaultFailed'].forEach(sel => {
-    const el = $(sel);
-    if (el) el.addEventListener('change', migrationRefreshButtons);
-  });
+async function migrationRun(event) {
+  event.preventDefault();
+  const request = MIGRATION_REVIEW;
+  if (!request || MIGRATION_RUNNING || $('#migrationConfirm').value.trim() !== request.confirm) return;
+  $('#migrationReview').close();
+  MIGRATION_REVIEW = null;
+  MIGRATION_RUNNING = true;
   migrationRefreshButtons();
+  $('#migrationState').textContent = '正在迁移…';
+  $('#migrationHint').textContent = '正在备份、复制并校验，请勿关闭程序。';
+  try {
+    const r = await migrationRequest('run', request);
+    const summary = `已写入 ${r.total_files} 个文件（${migrationFmtBytes(r.total_bytes)}），删除来源 ${r.total_deleted} 个。`;
+    const lines = r.categories.map(row =>
+      `${row.label}　写入 ${row.written} · 跳过 ${row.skipped} 组 · 失败 ${row.failed} 组 · 已删除 ${row.deleted} · 删除失败 ${row.delete_failed}`);
+    if (r.backup_dir) lines.push('备份目录　' + r.backup_dir);
+    if (r.issue_count) lines.push(`共 ${r.issue_count} 个问题`, ...r.issues);
+    $('#restartTitle').textContent = r.issue_count ? '迁移存在未完成项，后端正在重启' : '迁移完成，后端正在重启';
+    $('#restartDesc').textContent = [summary, ...lines, '请等后端重启后刷新页面。'].join('\n');
+    $('#migrationState').textContent = summary;
+    migrationShowRestart();
+  } catch (error) {
+    MIGRATION_RUNNING = false;
+    migrationResetScan();
+    $('#migrationState').textContent = '迁移未完成，请重新扫描';
+    $('#migrationHint').textContent = error.message;
+  }
 }
+
+$('#migrationOldPath').addEventListener('input', migrationResetScan);
+$('#migrationOldPath').addEventListener('keydown', e => { if (e.key === 'Enter') migrationScan(); });
+$('#btnMigrationBrowse').onclick = migrationBrowse;
+$('#btnMigrationScan').onclick = migrationScan;
+$('#btnMigrationRun').onclick = migrationPreview;
+$('#migrationCats').addEventListener('change', migrationRefreshButtons);
+$('#migrationApply').onclick = () => {
+  for (const card of document.querySelectorAll('#migrationCats [data-key]')) {
+    if (!card.querySelector('[data-migcat]').checked) continue;
+    for (const rule of card.querySelectorAll('.mig-rule:not([hidden])')) {
+      rule.querySelector('[data-rule="mode"]').value = $('#migrationMode').value;
+      rule.querySelector('[data-rule="conflict"]').value = $('#migrationConflict').value;
+      rule.querySelector('[data-rule="failed"]').value = 'keep';
+    }
+  }
+  migrationRefreshButtons();
+};
+$('#migrationCancel').onclick = () => $('#migrationReview').close();
+$('#migrationConfirm').oninput = event => {
+  $('#migrationSubmit').disabled = event.target.value.trim() !== MIGRATION_REVIEW?.confirm;
+};
+$('#migrationConfirmForm').onsubmit = migrationRun;
+migrationRefreshButtons();

@@ -173,7 +173,8 @@ code/                   all Python
     webui_agent.py      model config, context estimation, usage, compaction, injection
     webui_dsh.py        DSH v4 session ZIP import
     qq_service.py       QQ service config, Agent calls and runtime logs
-    webui_migration.py  legacy application data scan, backup and migration
+    webui_migration.py  current-layout inventory, preview, session and workspace mapping
+    migration_transfer.py file group staging, verification, rollback and cleanup
     webui_runtime.py    child processes, training logs, environment probing
   dsh_session_import.py DSH v4 ZIP parser: display history, folded surface model history, media map
   env_install.py        install training / chat deps into the project Python
@@ -211,7 +212,7 @@ web/                    frontend, served by webui.py (no separate web server)
       settings.js       chat backend, environment/config/signature pages, training binding
       cache.js          cache management page
       rag.js            RAGFlow config, workflow, dataset list/retrieval tests and flow logs
-      migration.js      legacy application data migration page
+      migration.js      cross-project migration, preview and confirmation
       qq.js             QQ bot config, start/stop, chat and runtime logs
       theme.js          theme switching, system-theme listener and terminal colors
       main.js           chat UI, training controls, startup initialization, SSE sync
@@ -324,8 +325,9 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | GET | `/api/configs` | config list with parsed key/values |
 | GET | `/api/models` | standard model directories under `model\` (with signed flag) |
 | GET | `/api/version` | current `project_name` / `version` / `formal` / `channel`; alpha/beta/rc/preview/dev suffixes are preview builds |
-| POST | `/api/migrate/scan` | scan a legacy application root and return statistics for models, corpora, properties, chat sessions, attachments, Agent non-default/default workspaces, default-workspace files, QQ, training cache and config; also returns old/new default workspace paths and the old QQ root |
-| POST | `/api/migrate/run` | migrate selected categories; `overwrite` selects overwrite/skip for same-name files; `keep_default_source` / `keep_default_failed` control whether default-workspace files keep the old directory and failed files; the default workspace path is remapped and non-default workspaces copy sessions/registry only; back up current overwritten data to `.runtime\migration-backups\<timestamp>\`; models/corpora/cache are not backed up; return `restarting=true` and automatically restart the backend after the response is sent |
+| POST | `/api/migrate/scan` | validate source project `path`, app version and schema 2, then return category statistics and workspace paths |
+| POST | `/api/migrate/preview` | take `path` and `options`, check space and return conflicts, skips, writes, deletions and `revision` |
+| POST | `/api/migrate/run` | add `revision` and `confirm` (迁移, 移动 or 删除) to the same parameters. Revalidate and run, return category results, backup location and `restarting=true`, then restart |
 | GET | `/api/chat/configs` | chat dropdown: local configs + chat models from OpenAI-compatible APIs and CLI (with backend tag) |
 | GET | `/api/service/configs` | service-page dropdown: local configs + chat / embedding models from OpenAI-compatible APIs and CLI |
 | GET | `/api/mcp/configs` | MCP server definitions (STDIO / HTTP) + last detection result |
@@ -441,7 +443,19 @@ detection results in `detection/`, and workspace registries in `workspaces/{agen
 Training preserves fingerprints when moving `data.bin` and `meta.json` pairs and checks the
 fingerprint inputs and uint16 file length before reuse. Single-file writes through
 `cache_layout.atomic_json` use `temp/` on the same volume. Logs use `logs/` by
-category. Live CLI and QQ logs remain in memory. Data migration reads both flat and split layouts.
+category. Live CLI and QQ logs remain in memory. Cross-project migration only supports the
+current layout and rejects 0.1.0 sources. In-place upgrades are independent. Automatic cleanup
+skips the migration restart.
+
+Migration `options` contains only selected `model/res/properties/chat/agent_nondefault/agent_default/qq/cache/config`
+entries. Each takes `mode=copy|move`, `conflict=skip|overwrite` and `failed=keep|delete`, defaulting
+to copy, skip and keep. Only moves allow explicit deletion of failed or skipped source files.
+Clean only unchanged regular files in the snapshot. Check paths and conflicts before group commit.
+Sessions travel with attachments, media and sidecars. Never transfer non-default workspace files.
+Only the default workspace and QQ allow a separate `files` policy. Leave shared QQ roots untouched.
+`cache.include` accepts `training/logs/detection`. Settings use an allowlist. Exclude drafts, temporary
+files, restart state and backups. Back up affected targets under `.cache/backups/migration/` except
+models, corpora and caches. Migration is mutually exclusive with other POST writes.
 
 Sessions use `sessions/chat/<sid>/`, `sessions/agent/<wid>/<sid>/` and `sessions/qq/<wid>/<sid>/`.
 Lists read only `metadata.json`. Full loads merge `history.json`, `context.json` and `queue.json`.

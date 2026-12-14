@@ -292,6 +292,8 @@ def _chat_send_injections(handler, body):
 
 CHAT_CONTEXT_STATE = {}
 CHAT_CONTEXT_LOCK = threading.Lock()
+POST_STATE_LOCK = threading.Lock()
+ACTIVE_POSTS = set()
 CHAT_TIME_INTERVAL = 600
 CHAT_SYSTEM_PROMPT = (
     "你是运行在「鸫楼桥鹊AI大模型WebUI」上的对话模型。"
@@ -977,6 +979,24 @@ class Handler(BaseHTTPRequestHandler):
         path = u.path
         if not self._auth(qs):
             return
+        exclusive = path == "/api/migrate/run"
+        with POST_STATE_LOCK:
+            if webui_migration.MIGRATING.is_set() or STATE.get("migration_restart"):
+                return self._err(409, "正在迁移数据，请稍后再操作")
+            if exclusive:
+                if ACTIVE_POSTS:
+                    return self._err(409, "还有请求正在处理，请等待对话或写入结束再迁移")
+                webui_migration.MIGRATING.set()
+            ACTIVE_POSTS.add(self)
+        try:
+            self._dispatch_post(path, qs)
+        finally:
+            with POST_STATE_LOCK:
+                ACTIVE_POSTS.discard(self)
+                if exclusive:
+                    webui_migration.MIGRATING.clear()
+
+    def _dispatch_post(self, path, qs):
         if path == "/api/sessions/import-dsh":
             self._import_dsh(qs)
             return
@@ -1250,39 +1270,29 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/qq/logs/clear":
                 qq_service.QQ.clear_logs()
                 self._json({"ok": True})
-            elif path == "/api/migrate/scan":
+            elif path in ("/api/migrate/scan", "/api/migrate/preview"):
                 try:
-                    data = webui_migration.scan_migration(body.get("path"))
+                    if path.endswith("/scan"):
+                        data = webui_migration.scan_migration(body.get("path"))
+                    else:
+                        data = webui_migration.preview_migration(body.get("path"), body.get("options"))
                 except (ValueError, OSError) as e:
                     return self._err(400, str(e))
                 self._json({"ok": True, **data})
             elif path == "/api/migrate/run":
-                overwrite = body.get("overwrite", True)
-                if isinstance(overwrite, str):
-                    overwrite = overwrite.strip().lower() not in (
-                        "", "0", "false", "no", "off")
                 try:
-                    keep_default_source = body.get("keep_default_source", True)
-                    if isinstance(keep_default_source, str):
-                        keep_default_source = keep_default_source.strip().lower() not in (
-                            "", "0", "false", "no", "off")
-                    keep_default_failed = body.get("keep_default_failed", True)
-                    if isinstance(keep_default_failed, str):
-                        keep_default_failed = keep_default_failed.strip().lower() not in (
-                            "", "0", "false", "no", "off")
                     data = webui_migration.run_migration(
-                        body.get("path"), body.get("categories"),
-                        overwrite=bool(overwrite),
-                        keep_default_source=bool(keep_default_source),
-                        keep_default_failed=bool(keep_default_failed))
+                        body.get("path"), body.get("options"),
+                        body.get("revision"), body.get("confirm"))
                 except (ValueError, OSError) as e:
                     return self._err(400, str(e))
-                self._json({"ok": True, "restarting": True, **data})
+                STATE["migration_restart"] = True
                 try:
+                    self._json({"ok": True, "restarting": True, **data})
+                finally:
+                    # 客户端断开也必须重新加载已迁入的配置和工作区。
                     from webui_main import schedule_restart
                     schedule_restart()
-                except Exception:
-                    traceback.print_exc()
             elif path == "/api/sign":
                 self._sign(body)
             else:

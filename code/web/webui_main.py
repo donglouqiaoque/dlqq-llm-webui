@@ -204,7 +204,9 @@ def main():
     os.makedirs(LOG_DIR, exist_ok=True)
     webui_runtime.migrate_log_layout()
     try:
-        webui_cache.manage(startup=True)
+        # 迁移重启时不立刻应用刚导入的清理策略，以免清掉新迁入的数据。
+        if not restart_state:
+            webui_cache.manage(startup=True)
     except (OSError, ValueError) as exc:
         print(f"[缓存] 已跳过本次自动清理：{exc}", flush=True)
     mcp_start_all()

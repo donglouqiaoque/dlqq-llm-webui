@@ -75,7 +75,7 @@ new port, and an empty Enter exits. The WebUI has fifteen tabs.
 | Environment | inspect the project Python and accelerators, install / update torch / numpy / transformers; show the last RAGFlow status from startup or the RAG tab |
 | Config | edit `properties\*.properties` in a form; comments and key order are preserved |
 | Cache management | see disk usage, preview cleanup, and manage training data, logs, temporary files and detection results |
-| Data migration | scan an old application root and choose models, corpora, properties, chat/Agent/QQ sessions, default/non-default workspaces, attachments, cache and config using the current directory layout; choose overwrite or skip for same-name files; the default workspace is rewritten to the current project path; the backend restarts automatically afterwards and the page locks with a refresh/reopen prompt |
+| Data migration | copy or move selected categories from another project using the current layout. Preview conflicts and source cleanup before running |
 | Signature | compute or verify SHA-256 for the standard weight file in every `model\<name>\` |
 | MCP | configure STDIO / HTTP MCP servers and inspect their tool lists |
 | RAG | configure a RAGFlow address, port and API key environment variable; test the connection and load datasets; use the Workflow tab to control retrieval and the Logs tab to inspect each retrieval flow |
@@ -328,13 +328,8 @@ Use the **Chat** tab:
 - the header shows the current version and whether it is a **stable** or **preview** build;
 - the header theme menu offers **Follow system / Dark / Light**; the choice is stored locally
   and follows the OS theme when set to system;
-- a **Data migration** tab chooses models, corpora, properties, chat sessions, attachments and
-  imported media, Agent non-default/default workspaces, the QQ root, training cache and config
-  using the current directory layout. One overwrite/skip choice applies to same-name files.
-  Non-default workspaces copy sessions and the workspace registry only, never their files.
-  Default-workspace files are optional and the old default path is rewritten to the current
-  project's `.runtime/default_workspace`. Current overwritten data is backed up first; the backend
-  restarts automatically afterwards and the page locks with a refresh/reopen prompt;
+- The **Data migration** tab lets you choose copy or move, conflict handling and retention by
+  category. Sessions travel with attachments and recovery records. Refresh after the backend restarts.
 - API models (including Ollama) combine the model and thinking level into one composer button
   based on detected metadata; local models do not show a thinking level. The first thinking
   option, `Default`, sends no thinking parameter and lets the provider use its own default; only
@@ -826,7 +821,8 @@ schema 2 in `.cache/version.json`. Exit the old version and back up important da
 sharing the directory between versions. Converted session JSON files are kept under
 `backups/legacy/`. Unreadable legacy sessions stay in place. Training files move under their
 existing fingerprints. Training checks the tokenisation settings, corpus fingerprint and binary
-length before reuse. Data migration reads both layouts when moving to another installation.
+length before reuse. Cross-project migration requires the current directory layout and rejects
+0.1.0 sources and installations without a storage version marker.
 
 | Directory under `.cache` | Contents |
 |---|---|
@@ -848,6 +844,39 @@ Manual cleanup asks you to confirm the file count and estimated space savings. C
 preserves sessions, attachments, settings, workspaces, recovery data and backups. The integrity
 check reports incomplete training pairs, drafts, media folders missing session metadata and
 unconverted legacy sessions. **Keep the `.cache` directory intact.**
+
+### Moving data between installations
+
+1. Exit the source WebUI. Stop training, environment installation, the bridge and the QQ bot in the
+   target installation and wait for active conversations to finish.
+2. Open Data migration in the target. Scan the source project root containing `code/config/version.json`
+   and `.cache/version.json` (schema 2). Select the project directory itself.
+3. Select categories and set the transfer method and conflict rules in bulk or individually.
+   Copy and skip conflicts are the defaults.
+4. Preview the source, workspace paths, conflicts and deletions. Type the requested confirmation
+   word, review the result and refresh after restart. Automatic cleanup skips the migration restart.
+
+| Choice | Effect |
+|---|---|
+| Copy | Keep source data in place |
+| Move | Clean up transferred source files after writing the target and update relevant registrations |
+| Skip / overwrite | Keep the target or replace it with the source. Sessions are grouped by ID and training pairs by fingerprint |
+| Keep failed or skipped files | Default for moves. Files that did not transfer stay at the source |
+| Delete failed or skipped files | Available only for moves. Typing “删除” explicitly authorises removal even after a copy failure or skipped conflict. The only copy may be lost. Locked or changed files are retained and reported |
+
+Models, corpora, properties, chat, Agent, QQ, caches and settings are independently selectable.
+Sessions carry history, context, queue, attachments, media and recovery files. Non-default Agent
+workspaces transfer registration and sessions only, keeping the original path and name. The default
+maps to the target’s `.runtime/default_workspace`. QQ uses each installation’s `.cache/workspaces/qq.json`.
+Shared QQ roots are left untouched. Default and QQ workspace files have separate transfer options.
+QQ file transfer requires a `.dlqq-qqbot` marker at the source and at any non-empty destination.
+
+Cache options cover training pairs, historical logs and detection results. Training fingerprints
+are preserved, so a new corpus path can trigger tokenisation. Settings cover API, Ollama, MCP, QQ,
+RAG and retention policy. Temporary files, drafts, backups and restart state stay out of migration.
+Overwrites are backed up under the target’s `.cache/backups/migration/`, except models, corpora and
+caches. Completed groups can remain after an interruption. Back up important source files before
+moving them. Target backups cannot restore deleted source files.
 
 ## Directory layout
 ```
@@ -873,6 +902,8 @@ code\                   all Python
     webui_server.py     HTTP Handler and all API/SSE routes
     webui_state.py      shared paths, locks, runtime state, and SSE Hub
     webui_sessions.py   sessions, workspaces, attachments, history, DSH media helpers
+    webui_migration.py  scan, preview, workspace mapping and migration
+    migration_transfer.py stage, verify, roll back file groups and clean up source files
     session_store.py    split session storage, upgrades and recovery
     webui_cache.py      inventory, cleanup previews and retention policies
     webui_mcp.py        MCP config, status, reconnect, and health monitoring
@@ -914,6 +945,7 @@ web\                    frontend served by webui.py
       agent-chat.js     Agent new chat, compaction, send, thinking, and usage state
       settings.js       chat backend, environment/config/signature pages, training binding
       cache.js          cache management page
+      migration.js      data migration and preview
       rag.js            RAGFlow config, workflow, retrieval tests and flow logs
       qq.js             QQ bot config, start/stop, chat and runtime logs
       theme.js          theme switching, system-theme listener and terminal colors

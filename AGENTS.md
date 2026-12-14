@@ -142,7 +142,8 @@ code/                   所有 Python
     webui_agent.py      模型配置、上下文估算、usage、压缩与注入辅助
     webui_dsh.py        DSH v4 会话 ZIP 导入
     qq_service.py       QQ 服务配置、Agent 调用和运行日志
-    webui_migration.py  旧版应用数据扫描、备份和迁移
+    webui_migration.py  当前结构的迁移分类、预览、工作区及会话映射
+    migration_transfer.py 文件组暂存、校验、回滚和清理
     webui_runtime.py    子进程、训练日志和环境探测
   dsh_session_import.py DSH v4 会话 ZIP 解析（展示历史 / surface 模型历史 / 媒体映射）
   env_install.py        用项目 Python 安装训练 / 对话依赖
@@ -180,7 +181,7 @@ web/                    前端（被 webui.py 托管，不需要单独服务器�
       settings.js       对话后端、环境/配置/签名页和训练启动绑定
       cache.js          缓存管理页
       rag.js            RAGFlow 配置、工作流、知识库/检索测试和流程日志
-      migration.js      旧版应用数据迁移页
+      migration.js      跨工程迁移、预览和危险操作确认
       qq.js             QQ 机器人配置、启停、会话和运行日志
       theme.js          主题切换、系统主题监听和终端配色
       main.js           Chat 界面、训练控制、启动初始化和 SSE 同步
@@ -279,8 +280,9 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | GET | `/api/configs` | 配置列表 + 解析后的键值 |
 | GET | `/api/models` | `model\` 下的标准模型目录清单（含是否已签名） |
 | GET | `/api/version` | 当前 `project_name` / `version` / `formal` / `channel`；版本后缀含 alpha/beta/rc/preview/dev 时标为预览版 |
-| POST | `/api/migrate/scan` | 扫描旧版应用根目录，返回模型、语料、properties、对话会话、附件、Agent 非默认/默认工作区、默认工作区文件、QQ、训练缓存和配置的统计；返回旧/新默认工作区路径和旧 QQ 根目录 |
-| POST | `/api/migrate/run` | 按分类迁移；`overwrite` 决定同名文件覆盖或跳过；`keep_default_source` / `keep_default_failed` 控制默认工作区文件是否保留旧目录和失败文件；默认工作区路径重映射，非默认工作区只复制会话和注册表；备份当前将被覆盖的数据到 `.runtime\migration-backups\<时间戳>\`，模型/语料/缓存不备份；成功后返回 `restarting=true` 并在响应发送后自动重启后端 |
+| POST | `/api/migrate/scan` | 校验来源工程 `path`、应用版本与 schema 2，返回分类统计及工作区路径 |
+| POST | `/api/migrate/preview` | 接收 `path`、`options`，预检空间并返回冲突、跳过、写入和删除范围及 `revision` |
+| POST | `/api/migrate/run` | 在相同参数上增加 `revision` 和 `confirm`（迁移、移动或删除），重新核对后执行。返回分项结果、备份路径和 `restarting=true`，响应后重启 |
 | GET | `/api/chat/configs` | 对话下拉用：本地配置 + OpenAI 兼容 API + CLI 的对话模型（带 backend 标记） |
 | GET | `/api/service/configs` | 服务页下拉用：本地配置 + OpenAI 兼容 API + CLI 的对话 / 嵌入模型 |
 | GET | `/api/mcp/configs` | MCP 服务器配置列表（STDIO / HTTP）+ 上次检测结果 |
@@ -391,7 +393,16 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 配置在 `config/{api,mcp,qq,rag}/`，配置备份在 `config/backups/`，检测结果在 `detection/`，
 工作区注册表在 `workspaces/{agent,qq}.json`。训练沿用原指纹，按组移动 `data.bin` 和 `meta.json`。
 复用前核对指纹参数和 uint16 文件长度。单文件原子写入使用 `cache_layout.atomic_json`，临时文件放在同卷的 `temp/`。
-分类日志在 `logs/`。CLI 和 QQ 实时日志仍在内存中。数据迁移兼容旧版平铺和新版分目录结构。
+分类日志在 `logs/`。CLI 和 QQ 实时日志仍在内存中。跨工程迁移仅支持当前布局，拒绝 0.1.0 系列。
+原地启动升级独立处理，迁移重启时跳过自动清理。
+
+迁移接口的 `options` 只含勾选的 `model/res/properties/chat/agent_nondefault/agent_default/qq/cache/config`。
+每项按 `mode=copy|move`、`conflict=skip|overwrite`、`failed=keep|delete` 控制，默认复制、跳过、保留。
+仅移动允许显式删除失败或跳过的源文件。只清理快照中未变化的普通文件，组提交前检查路径和冲突。
+会话、附件、媒体与 sidecar 成组迁移。非默认工作区严禁迁移项目文件。
+仅默认工作区和 QQ 可传独立的 `files` 子策略，QQ 共用根目录时保持文件不变。
+`cache.include` 可选 `training/logs/detection`。配置按白名单处理，排除草稿、临时文件、重启状态和备份。
+覆盖前按需备份到 `.cache/backups/migration/`（模型、语料和缓存除外）。迁移与其他 POST 写入互斥。
 
 会话使用 `sessions/chat/<sid>/`、`sessions/agent/<wid>/<sid>/`、`sessions/qq/<wid>/<sid>/`。
 列表只读 `metadata.json`，加载时合并 `history.json`、`context.json` 和 `queue.json`。

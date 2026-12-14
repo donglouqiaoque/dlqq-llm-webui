@@ -1291,58 +1291,51 @@
     .composerbar button { padding:5px 8px; }
     .conversation-rail { display:none; }
   }
-  /* ---- 数据迁移页：旧版目录 + 分类列表 + 结果 ---- */
-  .migrationhelp { margin:0 0 12px; line-height:1.6; }
-  .migrationmodes { display:flex; align-items:center; gap:18px; flex-wrap:wrap;
-                    margin:0 0 10px; padding:9px 12px; border:1px solid var(--line);
-                    border-radius:9px; background:#0c1016; }
-  .migrationmodestitle { color:#9fb8d8; font-size:12px; font-weight:600; }
-  .migrationmodes label { display:inline-flex; align-items:center; gap:6px;
-                          color:#dbe3f0; font-size:12px; cursor:pointer; }
-  .migrationmodes input { accent-color:var(--accent); margin:0; }
-  .migrationdefaultopts { display:flex; align-items:center; gap:18px; flex-wrap:wrap;
-                          margin:0 0 10px; padding:9px 12px; border:1px solid #33465e;
-                          border-radius:9px; background:#0d1520; }
-  .migrationdefaultopts[hidden] { display:none !important; }
-  .migrationdefaultopts label { display:inline-flex; align-items:center; gap:6px;
-                               color:#c9d8ea; font-size:12px; cursor:pointer; }
-  .migrationdefaultopts input { accent-color:var(--accent); margin:0; }
-  .migrationdefaultopts input:disabled { opacity:.5; }
-  .migrationpath { flex:1 1 420px; min-width:240px; max-width:none;
-                   font-family:Consolas, "Courier New", monospace; font-size:12.5px; }
-  .migrationcats { flex:1; min-height:0; overflow:auto; display:flex;
-                   flex-direction:column; gap:8px; margin:2px 0 10px; }
-  .migrationcats[hidden] { display:none !important; }
-  .migrationcat { display:flex; align-items:center; gap:12px; padding:10px 14px;
-                  border:1px solid var(--line); border-radius:10px; background:#0c1016;
-                  cursor:pointer; }
-  .migrationcat:hover { border-color:#33415a; }
-  .migrationcat.disabled { opacity:.55; cursor:not-allowed; }
-  .migrationcat input[type=checkbox] { flex:0 0 auto; width:15px; height:15px; margin:0;
-                                        accent-color:var(--accent); }
-  .migrationcatbody { flex:1 1 auto; min-width:0; display:flex;
-                      flex-direction:column; gap:2px; }
-  .migrationcatlabel { color:#dbe3f0; font-size:13px; }
-  .migrationtag { margin-left:8px; padding:0 6px; border:1px solid #5f5570;
-                  border-radius:999px; color:#d9c28c; background:rgba(120,90,30,.14);
-                  font-size:10.5px; white-space:nowrap; }
-  .migrationcatpath { color:var(--muted); font:11px/1.5 Consolas, "Courier New", monospace;
-                      overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .migrationcatstat { flex:0 0 auto; color:#9fb8d8; font-size:12px; white-space:nowrap; }
-  .migrationcatmissing { flex:0 0 auto; color:var(--warn); font-size:12px; white-space:nowrap; }
-  .migrationactions { flex:0 0 auto; margin-top:0; }
-  .migrationresult { flex:0 0 auto; margin-top:10px; padding:12px 14px;
-                     border:1px solid #2c3d55; border-radius:10px; background:#0d1420;
-                     display:flex; flex-direction:column; gap:6px; }
-  .migrationresult[hidden] { display:none !important; }
-  .migrationok { color:var(--ok); font-size:13px; font-weight:600; }
-  .migrationbackup { color:#9fb8d8; font-size:12px; word-break:break-all; }
-  .migrationbackup code { color:#cfd6e4; font-family:Consolas, "Courier New", monospace; }
-  .migrationrestart { color:var(--warn); font-size:12px; }
-  .migrationstats { display:flex; flex-direction:column; gap:2px; margin-top:2px;
-                    border-top:1px dashed var(--line); padding-top:6px; }
-  .migrationsum { display:flex; align-items:baseline; gap:12px; font-size:12px; flex-wrap:wrap; }
-  .migrationsumlabel { flex:0 0 150px; color:#dbe3f0; }
-  .migrationsumstat { color:var(--muted); }
-  .migrationsumnote { flex:1 1 100%; color:var(--warn); font-size:11px;
-                      line-height:1.5; }
+  /* 数据迁移 */
+  .migrationhelp { margin-bottom:12px; line-height:1.6; }
+  .migrationpath { flex:1 1 320px; min-width:160px; max-width:none; font:13px Consolas,monospace; }
+  .migrationmodes, .mig-rule, .mig-head, .mig-parts, .mig-agent {
+    display:flex; gap:10px; align-items:center; flex-wrap:wrap;
+  }
+  .migrationmodes, .migrationcat, .mig-agent {
+    padding:12px 14px; border:1px solid var(--line); background:var(--bg); border-radius:10px;
+  }
+  .migrationmodes, .mig-rule, .migrationcat small, .mig-path, .mig-parts, .mig-files {
+    color:var(--muted); font-size:12px; line-height:1.6;
+  }
+  #migration [hidden] { display:none !important; }
+  #migrationState { flex:1 1 180px; overflow-wrap:anywhere; }
+  #migration label { cursor:pointer; }
+  #migration input[type=checkbox] { margin:0; accent-color:var(--accent); }
+  #migration select { font-size:12px; padding:5px 8px; margin-left:7px; max-width:100%; }
+  .migrationcats { flex:1; min-height:0; overflow:auto; display:flex; flex-direction:column;
+                   gap:9px; margin:12px 0; padding-right:4px; }
+  .migrationcat, .mig-agent { flex:none; }
+  .mig-agent { align-items:stretch; flex-direction:column; font-size:13px; }
+  .mig-agent .migrationcat { background:var(--panel); }
+  .migrationcat.disabled { opacity:.6; }
+  .migrationcat.disabled label { cursor:default; }
+  .migrationcat:has([data-migcat]:checked) { border-color:color-mix(in srgb,var(--accent) 45%,var(--line)); }
+  .migrationcatlabel { font-size:14px; color:var(--fg); }
+  .migrationcatstat { margin-left:auto; color:var(--muted); font-size:12px; overflow-wrap:anywhere;
+                      font-variant-numeric:tabular-nums; }
+  .mig-content { margin:10px 0 0 23px; display:grid; gap:8px; }
+  .mig-rule { padding-top:8px; border-top:1px solid var(--line); gap:8px 16px; }
+  .mig-rule > span { min-width:90px; color:var(--fg); }
+  .mig-files, .mig-parts label { display:inline-flex; align-items:center; gap:7px; color:var(--fg); }
+  .mig-rule.mig-danger label:last-child, .mig-warning { color:var(--warn); font-weight:600; }
+  .mig-path { overflow-wrap:anywhere; font-family:Consolas,monospace; }
+  .migrationactions { margin:0; }
+  #migrationHint { flex:1 1 240px; overflow-wrap:anywhere; }
+  #migrationReview { width:min(680px,94vw); background:var(--panel); color:var(--fg);
+                     max-height:90vh; box-sizing:border-box; line-height:1.65; font-size:13px; }
+  #migrationReview::backdrop { background:rgba(0,0,0,.6); }
+  #migrationPreview { max-height:50vh; overflow:auto; padding-right:8px; margin:10px 0; }
+  .mig-preview-row { border-bottom:1px solid var(--line); padding:9px 0; }
+  #migrationConfirm { margin-top:6px; }
+  #restartDesc { text-align:left; white-space:pre-wrap; overflow-wrap:anywhere; max-height:60vh; overflow:auto; }
+  @media (max-width:700px) {
+    .mig-content { margin-left:0; min-width:0; }
+    .mig-rule > span, .migrationcatstat { width:100%; }
+    .mig-rule label { display:flex; flex:1 1 220px; align-items:center; justify-content:space-between; }
+  }
