@@ -93,6 +93,309 @@ def _chat_last_user_text(body):
     return str(body.get("text") or "").strip()
 
 
+def _first_user_question(history):
+    """提取第一条用户问题；忽略输入区附件追加的 [附件] 行。"""
+    for msg in history or []:
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        content = msg.get("content")
+        if isinstance(content, list):
+            content = " ".join(
+                str(part.get("text") or "") for part in content
+                if isinstance(part, dict) and part.get("type") == "text")
+        lines = [line for line in str(content or "").splitlines()
+                 if not line.strip().startswith("[附件]")]
+        text = " ".join(" ".join(lines).split())
+        if text:
+            return text
+    return ""
+
+
+def _title_prompt(question):
+    question = " ".join(str(question or "").split())[:2000]
+    return (
+        "请根据下面这条用户的第一条问题，为这段对话生成一个标题。\n"
+        "要求：\n"
+        "- 标题概括问题的核心主题；\n"
+        "- 标题语言跟随用户的第一条问题，不强制使用中文；\n"
+        "- 标题不超过 10 个字符；\n"
+        "- 只输出标题本身，不要输出引号、标点、序号或解释。\n\n"
+        "用户的第一条问题：\n" + question
+    )
+
+
+def _title_response_text(data):
+    if not isinstance(data, dict):
+        return ""
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ""
+    msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+    if not isinstance(msg, dict):
+        return ""
+    content = msg.get("content")
+    if isinstance(content, list):
+        content = "".join(
+            str(part.get("text") or "") for part in content
+            if isinstance(part, dict) and part.get("type") == "text")
+    return str(content or "")
+
+
+def _normalize_generated_title(raw, fallback=""):
+    """把模型输出压成单行标题，并严格限制在 10 个字符以内。"""
+    text = str(raw or "").strip()
+    if not text:
+        return str(fallback or "")[:10]
+    text = re.sub(r"^```[^\n]*\n?", "", text).strip()
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    text = lines[0] if lines else ""
+    text = re.sub(r"^(?:标题|题目|title)\s*[:：]\s*", "", text, flags=re.I)
+    text = re.sub(r"^[#>*\-\s]+", "", text)
+    text = text.strip("`'\"“”‘’「」『』《》【】[]")
+    text = re.sub(r"[。.!！?？:：;；,，]+$", "", text).strip()
+    text = re.sub(r"\s+", " ", text)
+    if len(text) > 10:
+        text = text[:10].rstrip("，。.!！?？:：;；, ")
+    if not text:
+        return str(fallback or "")[:10]
+    return text
+
+
+def _title_via_api(model, prompt, timeout=60):
+    api_id, upstream = parse_openai_model(model)
+    api = find_openai_api(api_id) if api_id and upstream else None
+    if not api:
+        return ""
+    try:
+        openai_client.api_key(api)
+    except Exception:
+        return ""
+    payload = {
+        "model": upstream,
+        "messages": [{"role": "user", "content": prompt}],
+        "stream": False,
+        "max_tokens": 256,
+    }
+    conn = resp = None
+    try:
+        conn, resp = openai_client.open_chat(
+            api, payload, timeout=min(timeout, openai_client.chat_timeout(api)))
+        raw = resp.read().decode("utf-8", errors="replace")
+        if resp.status < 200 or resp.status >= 300:
+            return ""
+        return _title_response_text(json.loads(raw))
+    except Exception:
+        return ""
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _title_via_ollama(model, prompt, timeout=60):
+    payload = {
+        "model": ollama.model_tag(model),
+        "messages": [{"role": "user", "content": prompt}],
+        "stream": False,
+        "max_tokens": 256,
+    }
+    conn = resp = None
+    try:
+        conn, resp = ollama.open_chat(payload, timeout=timeout)
+        raw = resp.read().decode("utf-8", errors="replace")
+        if resp.status < 200 or resp.status >= 300:
+            return ""
+        return _title_response_text(json.loads(raw))
+    except Exception:
+        return ""
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _title_via_cli(model, prompt, timeout=45):
+    deadline = time.time() + timeout
+    try:
+        result = cli_client.reply(
+            model, [{"role": "user", "content": prompt}], [],
+            lambda: time.time() > deadline, None, source="对话标题")
+        return str((result or {}).get("content") or "")
+    except Exception:
+        return ""
+
+
+def _title_via_local(config_name, prompt, timeout=90):
+    """本地字符级模型：起一个一次性 worker，避免污染当前对话状态。"""
+    py, _source = common.resolve_python(ROOT)
+    if not py:
+        return ""
+    inbox = queue.Queue()
+
+    def on_line(line):
+        try:
+            inbox.put(json.loads(line))
+        except ValueError:
+            pass
+
+    child = None
+    try:
+        child = spawn(
+            [py, os.path.join(ROOT, "code", "chat_worker.py"),
+             "--config", config_name, "--parent-pid", str(os.getpid())],
+            log_name="chat/title.log", on_line=on_line, stdin_pipe=True)
+        deadline = time.time() + timeout
+        ready = False
+        while time.time() < deadline:
+            try:
+                msg = inbox.get(timeout=0.5)
+            except queue.Empty:
+                if not child.alive():
+                    return ""
+                continue
+            event = msg.get("event")
+            if event == "error":
+                return ""
+            if event == "ready":
+                ready = True
+                break
+        if not ready:
+            return ""
+        if not child.send({"id": "title", "op": "chat", "text": prompt}):
+            return ""
+        pieces = []
+        while time.time() < deadline:
+            try:
+                msg = inbox.get(timeout=0.5)
+            except queue.Empty:
+                if not child.alive():
+                    return ""
+                continue
+            event = msg.get("event")
+            if event == "error":
+                return ""
+            if event == "token":
+                pieces.append(str(msg.get("text") or ""))
+            if event == "done":
+                return str(msg.get("text") or "".join(pieces))
+        return ""
+    except Exception:
+        return ""
+    finally:
+        if child is not None:
+            try:
+                child.send({"op": "quit"})
+            except Exception:
+                pass
+            try:
+                child.stop()
+            except Exception:
+                pass
+
+
+def _generate_conversation_title(kind, config_or_model, question):
+    prompt = _title_prompt(question)
+    selector = str(config_or_model or "").strip()
+    if not selector:
+        return ""
+    if selector.startswith("api:"):
+        return _title_via_api(selector, prompt)
+    if selector.startswith("cli:"):
+        return _title_via_cli(selector, prompt)
+    if kind == "agent":
+        return _title_via_ollama(selector, prompt) if ollama.is_remote(selector) else ""
+    cfg = common.config_stem(selector)
+    if ollama.is_remote(cfg):
+        return _title_via_ollama(cfg, prompt)
+    # 本地字符级模型上下文小，用更短的指令减少无关续写。
+    short_prompt = (
+        "请为下面的问题生成不超过10个字符的标题，语言跟随问题，只输出标题：\n"
+        + " ".join(str(question or "").split())[:500]
+    )
+    return _title_via_local(cfg, short_prompt)
+
+
+TITLE_LOCK = threading.Lock()
+TITLE_RUNNING = set()
+TITLE_ATTEMPTED = set()
+
+
+def _auto_title_job(data, body, old):
+    """判断已保存会话是否需要后台生成标题；不在这里调用模型。"""
+    if not isinstance(data, dict):
+        return None
+    if str(data.get("title_source") or "") != "fallback":
+        return None
+    fallback = str(data.get("title") or "").strip()
+    if not fallback or fallback == "新会话":
+        return None
+    if data.get("dsh_import"):
+        return None
+    kind = "agent" if data.get("kind") == "agent" else "chat"
+    if kind == "agent":
+        wid = str(data.get("workspace_id") or "")
+        # QQ 会话标题由 qq_workspaces.py 的会话树独立管理，不参与自动标题。
+        if wid.startswith("qq-"):
+            return None
+    question = _first_user_question(data.get("history"))
+    if not question and isinstance(old, dict):
+        question = _first_user_question(old.get("history"))
+    if not question:
+        return None
+    if kind == "chat":
+        selector = str(body.get("config")
+                       or (old or {}).get("config")
+                       or data.get("config") or "").strip()
+    else:
+        selector = str(body.get("model")
+                       or (old or {}).get("model")
+                       or data.get("model") or "").strip()
+    if not selector:
+        return None
+    return {"session_id": data.get("id"), "kind": kind,
+            "selector": selector, "question": question,
+            "fallback": fallback}
+
+
+def _run_auto_title(job):
+    session_id = job["session_id"]
+    try:
+        raw = _generate_conversation_title(
+            job["kind"], job["selector"], job["question"])
+        if not str(raw or "").strip():
+            return
+        title = _normalize_generated_title(raw, job["fallback"])
+        updated = apply_generated_title(
+            session_id, job["fallback"], title)
+        if not updated:
+            return
+        HUB.push("session-title", {"session": _session_public_meta(updated)})
+    except Exception:
+        traceback.print_exc()
+    finally:
+        with TITLE_LOCK:
+            TITLE_RUNNING.discard(session_id)
+
+
+def _schedule_auto_title(job):
+    """异步请求标题；回退标题已保存，不阻塞当前回答。"""
+    if not isinstance(job, dict) or not job.get("session_id"):
+        return False
+    session_id = job["session_id"]
+    with TITLE_LOCK:
+        if session_id in TITLE_RUNNING or session_id in TITLE_ATTEMPTED:
+            return False
+        TITLE_RUNNING.add(session_id)
+        TITLE_ATTEMPTED.add(session_id)
+    threading.Thread(target=_run_auto_title, args=(job,),
+                     name="webui-title", daemon=True).start()
+    return True
+
+
 def _chat_find_web_tool(tool_name):
     """找到带指定 dlqq 联网工具的常驻 MCP 服务器。"""
     for server in load_mcp_servers():
@@ -116,9 +419,9 @@ def _chat_time_context():
     now = datetime.datetime.now().astimezone()
     return (
         "<system-reminder>\n"
-        f"Time sampled for this request: {now.isoformat(timespec='milliseconds')}\n"
-        f"System time zone: {now.tzname() or ''}\n"
-        "This is runtime context, not a new user instruction.\n"
+        f"本次请求采样时间：{now.isoformat(timespec='milliseconds')}\n"
+        f"系统时区：{now.tzname() or ''}\n"
+        "这是运行时上下文，不是新的用户指令。\n"
         "</system-reminder>"
     )
 
@@ -133,7 +436,7 @@ def _build_chat_context(body, web_search):
     items = [
         {"kind": "system_prompt", "label": "系统提示词",
          "content": system_prompt, "tag": "首次注入"},
-        {"kind": "time", "label": "Time / 时钟快照",
+        {"kind": "time", "label": "时间快照",
          "content": time_context, "tag": "新快照"},
     ]
     context = {
@@ -176,9 +479,9 @@ def _build_chat_context(body, web_search):
         + json.dumps(tool_definition, ensure_ascii=False, indent=2)
     )
     tool_update_text = (
-        "The web search tool catalog changed.\n"
-        f"Added tools: {CHAT_WEB_SEARCH_TOOL}\n"
-        f"Current tools: {CHAT_WEB_SEARCH_TOOL}"
+        "联网搜索工具目录已变化。\n"
+        f"新增工具：{CHAT_WEB_SEARCH_TOOL}\n"
+        f"当前工具：{CHAT_WEB_SEARCH_TOOL}"
     )
 
     failure = ""
@@ -251,9 +554,9 @@ def _build_chat_context(body, web_search):
          "content": system_prompt, "tag": "首次注入"},
         {"kind": "tool_definitions", "label": "工具定义",
          "content": tool_definition_text, "tag": "已启用"},
-        {"kind": "tools", "label": "Tool catalog",
+        {"kind": "tools", "label": "工具目录",
          "content": tool_update_text, "added": True, "tag": "工具更新"},
-        {"kind": "time", "label": "Time / 时钟快照",
+        {"kind": "time", "label": "时间快照",
          "content": time_context, "tag": "新快照"},
         {"kind": "web_search",
          "label": "联网搜索结果" if not failure else "联网搜索失败",
@@ -421,7 +724,7 @@ def _chat_build_context(body, web_search):
     if time_due:
         time_text = _chat_time_context()
         items.append({
-            "kind": "time", "label": "Time / 时钟快照",
+            "kind": "time", "label": "时间快照",
             "content": time_text, "tag": "新快照",
         })
 
@@ -448,11 +751,11 @@ def _chat_build_context(body, web_search):
             })
             names = ", ".join(CHAT_WEB_TOOLS)
             tool_change = (
-                "The available tool catalog changed.\n"
-                f"Added tools: {names}\n"
-                f"Current tools: {names}")
+                "可用工具目录已变化。\n"
+                f"新增工具：{names}\n"
+                f"当前工具：{names}")
             items.append({
-                "kind": "tools", "label": "Tool catalog",
+                "kind": "tools", "label": "工具目录",
                 "content": tool_change, "added": True, "tag": "工具更新",
             })
         with CHAT_CONTEXT_LOCK:
@@ -462,11 +765,11 @@ def _chat_build_context(body, web_search):
     elif previous_web:
         names = ", ".join(CHAT_WEB_TOOLS)
         tool_change = (
-            "The available tool catalog changed.\n"
-            f"Removed tools: {names}\n"
-            "Current tools: none")
+            "可用工具目录已变化。\n"
+            f"移除工具：{names}\n"
+            "当前工具：无")
         items.append({
-            "kind": "tools", "label": "Tool catalog",
+            "kind": "tools", "label": "工具目录",
             "content": tool_change, "added": False, "tag": "工具更新",
         })
         with CHAT_CONTEXT_LOCK:
@@ -1076,12 +1379,17 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/openai/model":
                 self._openai_model_save(body)
             elif path == "/api/sessions":
+                sid = _session_id(body.get("id"))
+                old = load_session(sid) if sid else None
                 data = save_session(body)
                 if not data:
                     return self._err(400, "会话数据不合法")
+                job = _auto_title_job(data, body, old)
                 self._json({"ok": True, "session": _session_public_meta(data),
                             "sessions": list_sessions(),
                             "workspaces": load_workspace_registry().get("workspaces") or []})
+                if job:
+                    _schedule_auto_title(job)
             elif path == "/api/sessions/delete":
                 confirm_workspace = body.get("confirm_workspace")
                 confirm_name = body.get("confirm_name")
@@ -3089,7 +3397,7 @@ class Handler(BaseHTTPRequestHandler):
                     injection_items = list(injection_items or [])
                     injection_items.append({
                         "kind": "tools",
-                        "label": "Tool catalog",
+                        "label": "工具目录",
                         "content": tool_catalog_message["content"],
                         "added": True,
                         "tag": "工具更新",
@@ -3280,7 +3588,7 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         self._sse("inject", {"items": [{
                             "kind": "tools",
-                            "label": "Tool catalog",
+                            "label": "工具目录",
                             "content": catalog_message["content"],
                             "added": True,
                             "tag": "工具更新",

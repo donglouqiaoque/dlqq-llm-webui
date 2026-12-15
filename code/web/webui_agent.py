@@ -629,7 +629,7 @@ def _render_instruction_message(files, update=False, removed=None):
         if not update:
             return None
         body = "当前工作区没有生效的 AGENTS.md / CLAUDE.md；之前的指令快照不再适用。"
-        intro = "Workspace instructions changed."
+        intro = "工作区指令已更新。"
     else:
         parts = []
         for item in files:
@@ -640,9 +640,8 @@ def _render_instruction_message(files, update=False, removed=None):
         body = "\n\n".join(parts)
         if len(body) > 32768:
             body = body[:32768] + "\n\n[工作区指令已截断]"
-        intro = ("Workspace instructions changed. This replaces all earlier "
-                 "workspace instruction snapshots." if update else
-                 "Workspace instructions for this session:")
+        intro = ("工作区指令已变化，以下内容替换此前全部工作区指令快照。"
+                 if update else "本会话生效的工作区指令：")
     body = re.sub(r"</system-reminder\s*>", "<\\/system-reminder>", body,
                   flags=re.IGNORECASE)
     return {
@@ -665,10 +664,9 @@ def _render_runtime_context_message(sections, update=False):
     body = "\n\n".join(str(item.get("text") or "") for item in sections or [])
     if not body:
         return None
-    intro = ("The following information describes your current session. "
-             "It replaces earlier versions of this context, including any "
-             "retained in conversation summaries." if update else
-             "The following information describes your current session:")
+    intro = ("以下信息描述当前会话。它替换此前的上下文，"
+             "包括任何摘要中保留的旧内容。" if update else
+             "以下信息描述当前会话：")
     # 防止内容里的 </system-reminder> 提前结束框架。
     body = re.sub(r"</system-reminder\s*>", "<\\/system-reminder>", body,
                   flags=re.IGNORECASE)
@@ -681,10 +679,10 @@ def _render_tool_catalog_message(added, removed, current):
     def names(values):
         return ", ".join(values) if values else "（无）"
     body = (
-        "The available tool catalog changed.\n\n"
-        f"Added tools: {names(added)}\n"
-        f"Removed tools: {names(removed)}\n"
-        f"Current tools: {names(current)}"
+        "可用工具目录已变化。\n\n"
+        f"新增工具：{names(added)}\n"
+        f"移除工具：{names(removed)}\n"
+        f"当前工具：{names(current)}"
     )
     body = re.sub(r"</system-reminder\s*>", "<\\/system-reminder>", body,
                   flags=re.IGNORECASE)
@@ -699,8 +697,8 @@ def _render_model_switch_message(previous_label, current_label):
     return {
         "role": "user",
         "content": (
-            "[model changed: assistant turns above this point were generated "
-            f"by {previous}; the session continues with {current}]"
+            f"[模型已切换：此前的助手轮次由 {previous} 生成；"
+            f"会话接下来使用 {current}]"
         ),
     }
 
@@ -711,10 +709,10 @@ def _agent_time_message(workspace_path):
         "role": "user",
         "content": (
             "<system-reminder>\n"
-            f"Time sampled for this step: {now.isoformat(timespec='milliseconds')}\n"
-            f"System time zone: {now.tzname() or ''}\n"
-            f"Current workspace: {workspace_path or '未设置'}\n"
-            "This is runtime context, not a new user instruction.\n"
+            f"本次步骤采样时间：{now.isoformat(timespec='milliseconds')}\n"
+            f"系统时区：{now.tzname() or ''}\n"
+            f"当前工作区：{workspace_path or '未设置'}\n"
+            "这是运行时上下文，不是新的用户指令。\n"
             "</system-reminder>"
         ),
     }
@@ -810,7 +808,7 @@ def _agent_injection_items(workspace, workspace_path, instruction_files=None,
         })
     if time_snapshot:
         items.append({
-            "kind": "time", "label": "Time / 时钟快照",
+            "kind": "time", "label": "时间快照",
             "content": _clip_injection_text(time_snapshot),
             "added": True, "tag": "首次注入" if first_request else "新快照",
             "note": "每 10 分钟最多追加一次；工具续跑步骤也可以追加",
@@ -1156,45 +1154,37 @@ def _summary_history(api, upstream, old_messages, max_output=65536,
     instruction = {
         "role": "user",
         "content": (
-            "You are now acting as a compaction engine for this AI coding assistant. "
-            "Condense the conversation ABOVE into a structured checkpoint that lets "
-            "another model resume the work with no loss of essential context.\n\n"
-            "Output EXACTLY the Markdown structure below: keep every section, in order. "
-            "Use terse bullets, not prose paragraphs. Write \"(none)\" for an empty "
-            "section — never drop a section.\n\n"
-            "## Primary Request and Intent\n"
-            "- [the user's original and evolving goals; quote verbatim where the "
-            "exact wording matters]\n\n"
-            "## Key Technical Concepts\n"
-            "- [technologies, frameworks, patterns, and conventions in play]\n\n"
-            "## Files and Code\n"
-            "- [exact path: why it matters, key changes or snippets]\n\n"
-            "## Errors and Fixes\n"
-            "- [error: how it was resolved, plus any related user feedback]\n\n"
-            "## Pending Jobs\n"
-            "- [explicitly requested work not yet completed]\n\n"
-            "## Current Work\n"
-            "- [precisely what was in progress at this checkpoint]\n\n"
-            "## Next Step\n"
-            "- [the single next action, directly in line with the most recent "
-            "request, or \"(none)\"]\n\n"
-            "## Critical Context\n"
-            "- [decisions and their rationale, constraints, user preferences, open "
-            "questions, data needed to continue]\n\n"
-            "Rules:\n"
-            "- Write concise English engineering prose. Preserve exact file paths, "
-            "commands, error strings, identifiers, numeric values, function "
-            "signatures, and syntax fragments.\n"
-            "- Capture user feedback and explicit instructions faithfully, "
-            "especially corrections.\n"
-            "- Do NOT mention this summarization request or that the context was "
-            "compacted.\n"
-            "- Output only the checkpoint text: do not call any tool or take any "
-            "other action.\n"
-            "- If the conversation already contains a <compacted-summary> block, it "
-            "is a PRIOR checkpoint. Do not copy it forward verbatim: preserve "
-            "still-true facts, drop stale ones, and merge newer information into a "
-            "single consolidated summary under the same structure."
+            "你现在是上下文压缩引擎。请把上面的对话压缩成结构化检查点，"
+            "让另一个模型能无损接续工作。\n\n"
+            "请按以下 Markdown 结构输出，保持全部章节和顺序。"
+            "使用简洁条目，不写长段落。空章节写“（无）”，不得省略任何章节。"
+            "默认使用中文结构；如果对话主要不是中文，可将章节标题翻译为对话语言，"
+            "保持结构和顺序不变。\n\n"
+            "## 主要请求与意图\n"
+            "- [用户最初及演进的目标；关键措辞逐字保留]\n\n"
+            "## 关键技术概念\n"
+            "- [涉及的技术、框架、模式和约定]\n\n"
+            "## 文件与代码\n"
+            "- [精确路径：为何重要、关键改动或代码片段]\n\n"
+            "## 错误与修复\n"
+            "- [错误：如何解决，以及相关的用户反馈]\n\n"
+            "## 待办任务\n"
+            "- [用户明确要求但尚未完成的工作]\n\n"
+            "## 当前工作\n"
+            "- [检查点时正在进行的精确工作]\n\n"
+            "## 下一步\n"
+            "- [紧扣最近请求的下一步行动；如果没有就写“（无）”]\n\n"
+            "## 关键上下文\n"
+            "- [决策及其理由、约束、用户偏好、开放问题、续接所需数据]\n\n"
+            "规则：\n"
+            "- 输出语言跟随对话中的主要语言，不强制使用中文；文件路径、命令、报错原文、"
+            "标识符、数值、函数签名和语法片段保持原样，不要翻译。\n"
+            "- 忠实记录用户反馈和明确指令，尤其是纠正。\n"
+            "- 不要提及本次摘要请求，也不要提及上下文已被压缩。\n"
+            "- 只输出检查点文本；不要调用任何工具或执行其他操作。\n"
+            "- 如果对话已经包含 <compacted-summary> 块，它是旧检查点。"
+            "不要机械照搬：保留仍然成立的事实，删除过时信息，"
+            "将新信息合并到同一结构中。"
         ),
     }
     payload_messages = list(prefix or []) + old + [instruction]
@@ -1351,11 +1341,9 @@ def compact_for_context(api, upstream, messages, context, output, tools=None,
     out = list(prefix) + [{
         "role": "user",
         "content": (
-            "This is an automatically generated checkpoint condensing an earlier "
-            "span of the conversation to free up context. Treat the captured context "
-            "as established background and build on it without restating it. "
-            "Continue the task directly from the messages that follow, without "
-            "acknowledging this checkpoint.\n\n"
+            "这是自动生成的上下文检查点，压缩了更早的一段对话以释放上下文。"
+            "请把其中的内容当作已确认的背景，在此基础上继续工作，不要重复复述。"
+            "直接从后续消息继续任务，不要提及或确认这个检查点。\n\n"
             "<compacted-summary>\n" + summary + "\n</compacted-summary>"
         ),
     }] + tail

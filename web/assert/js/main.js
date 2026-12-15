@@ -107,7 +107,7 @@ function chatEnsureState(id) {
       id, history: [], contextData: null, usage: null, sessionUsage: null,
       root: null, abort: null, running: false, loaded: false,
       config: '', model: '', contextModel: '', usageModel: '',
-      sessionUsageModel: '', thinking: 'default', title: '',
+      sessionUsageModel: '', thinking: 'default', title: '', titleSource: '',
       webSearch: false,
       historyStart: 0, historyTotal: 0, historyHasMore: false,
       historyOutline: [], historyLoading: false, needsRender: false,
@@ -196,7 +196,9 @@ async function saveChatState(state) {
       }),
     });
     if (r.sessions) mergeSessionList(r.sessions);
-    if (r.session && r.session.title) state.title = r.session.title;
+    if (r.session && r.session.title) {
+      applySessionTitle(state, r.session.title, r.session.title_source);
+    }
     if (CURRENT_CHAT_SESSION === state.id && state.title) {
       $('#chatSessionTitle').textContent = state.title;
     }
@@ -223,7 +225,7 @@ function chatShowState(state) {
   CURRENT_CHAT_SESSION = state.id;
   try { localStorage.setItem('dlqq-chat-session', state.id); } catch (e) {}
   const meta = SESSIONS.find(s => s.id === state.id);
-  if (meta && meta.title) state.title = meta.title;
+  if (meta && meta.title) applySessionTitle(state, meta.title, meta.title_source);
   chatAttachState(state);
   chatSyncState(state);
   if (state.needsRender) {
@@ -688,6 +690,8 @@ async function send() {
   let sawError = false;
   const cards = [];
   try {
+    // 新会话先保存首条问题与回退标题，标题模型请求在后台异步进行。
+    if (!SESSIONS.some(s => s.id === sid)) await saveChatState(state);
     // 本地字符级模型只接收当前一句；附件路径已经拼进 userContent，必须一起给它。
     const localText = typeof userContent === 'string' ? userContent : text;
     const modelHistory = remoteChat

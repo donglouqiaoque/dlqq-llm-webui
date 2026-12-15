@@ -569,6 +569,39 @@ function newSessionId() {
   return [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+function sessionTitleRank(source) {
+  return source === 'manual' ? 3 : source === 'model' ? 2 :
+    source === 'fallback' ? 1 : 0;
+}
+
+function applySessionTitle(state, title, source) {
+  if (!state || !title) return;
+  source = source || '';
+  if (sessionTitleRank(source) < sessionTitleRank(state.titleSource || '')) return;
+  state.title = title;
+  state.titleSource = source;
+  if (state.id === CURRENT_CHAT_SESSION) {
+    const box = $('#chatSessionTitle');
+    if (box) box.textContent = title;
+  }
+  if (state.id === CURRENT_AGENT_SESSION) {
+    const box = $('#agentSessionTitle');
+    if (box) box.textContent = title;
+  }
+}
+
+function applySessionTitleEvent(data) {
+  const s = data && data.session;
+  if (!s || !s.id) return;
+  mergeSessionList([s]);
+  const kind = s.kind === 'agent' ? 'agent' : 'chat';
+  const state = kind === 'chat' ? CHAT_STATES.get(s.id) : AGENT_STATES.get(s.id);
+  if (state) applySessionTitle(state, s.title, s.title_source);
+  fillSessionSelect(kind, kind === 'chat' ? CURRENT_CHAT_SESSION : CURRENT_AGENT_SESSION);
+  if (kind === 'chat') renderChatSessions();
+  else renderAgentWorkspaces();
+}
+
 function fillSessionSelect(kind, preferred) {
   const sel = $('#' + kind + 'Session');
   if (!sel) return;

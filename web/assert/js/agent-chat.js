@@ -10,6 +10,7 @@ function agentNewChat(wid) {
   const state = agentEnsureState(draftId || newSessionId());
   state.loaded = true;
   state.title = '';
+  state.titleSource = '';
   state.history = [];
   state.contextData = null;
   state.usage = null;
@@ -415,6 +416,7 @@ async function agentSend(options) {
   // 回答完再保存，生成中刷新/关闭页面会让会话整个消失。已有会话不重复
   // 预保存，避免大会话在首 token 前多写一次几十 MB 的文件。
   if (!SESSIONS.some(s => s.id === state.id)) {
+    // 首轮预保存立即写入首条问题前 10 个字的回退标题；模型标题在后台异步生成。
     await saveAgentState(state);
   }
   let acc = '';

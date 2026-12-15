@@ -393,7 +393,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | GET | `/api/corpora` | corpus directories under `res\` (file count, size) |
 | GET | `/api/train/status` `train/log` | training state and incremental log |
 | GET | `/api/server/status` | bridge state and port |
-| GET | `/api/events` | SSE: `train-raw` / `server-log` / `server-chat` / `server-embedding` / `env-raw` / `mcp-status` / `qq-log`; `train-raw` and `env-raw` keep `\r` for xterm; `mcp-status` is pushed on MCP disconnect/reconnect/tool-list refresh |
+| GET | `/api/events` | SSE: `train-raw` / `server-log` / `server-chat` / `server-embedding` / `env-raw` / `mcp-status` / `qq-log` / `session-title`; `train-raw` and `env-raw` keep `\r` for xterm; `mcp-status` is pushed on MCP disconnect/reconnect/tool-list refresh; `session-title` pushes updated session metadata after background title generation |
 | POST | `/api/config/save` | line-level value update (keeps comments/order), backs up first |
 | POST | `/api/env/install` | install torch / numpy / transformers into the project Python; `torch_type=cpu|gpu|xpu|auto`; `torch_version` / `numpy_version` / `transformers_version` may be empty; `torch_index` accepts `auto` / `cpu` / `xpu` / any `cuNNN` / `rocmX.Y` / a wheel index URL; Apple MPS uses an empty index and the default PyPI; raw output via `env-raw` |
 | POST | `/api/env/stop` | stop a running dependency install and force-kill the pip process tree; returns `stopped` |
@@ -535,7 +535,14 @@ policy runs first (8192-character threshold, 4096 head + 1024 tail) before decid
 summary is still needed. Chinese/non-ASCII text is estimated conservatively at about one token per
 character; provider `prompt_tokens` smoothly calibrates a `token_scale` used by the next pressure
 estimate (modeled on the DSH token-meter usage baseline), and `max_tokens` is capped to
-`context window − current input − safety margin`. Compaction and overflow-retry summaries are
+`context window − current input − safety margin`. System prompts, context injections, and compaction
+prompt descriptions are written in Chinese, but the model is not required to answer in Chinese;
+output language follows the conversation's main language (shared by Chat API automatic compaction,
+Agent, and QQ). Compaction summaries use Chinese section headings by default (primary request and
+intent, key technical concepts, files and code, errors and fixes, pending jobs, current work, next
+step, and critical context); non-Chinese conversations may translate the headings while keeping the
+structure. File paths, commands, errors, identifiers, and other technical tokens remain verbatim.
+Summaries are
 shown through `inject.items` (`kind=compaction`) as a DSH-style marker: collapsed it shows the
 compacted item count and estimated tokens; expanding renders the summary as Markdown. Manual
 `/compact` shows the same marker. Tool-result pruning and history trimming use the same marker
@@ -551,7 +558,7 @@ context limit. A status bar below the Chat / Agent composer shows an estimated c
 current-turn and session cache hit rates side by side, and current-turn / session input-output
 tokens. All three items stay visible and show “—” when data is unavailable; a config refresh or
 model switch must not clear the current session's statistics. Switching the actual Agent model
-appends a DSH-style `[model changed: ...]` context and shows a model-switch card; thinking-only
+appends a DSH-style `[模型已切换：...]` context and shows a model-switch card; thinking-only
 changes do not. After a model switch the old model's current-turn context/cache/token values are
 cleared and re-estimated against the new window; session token totals remain, but a cross-model
 cache hit rate shows “—”. Ollama exposes no cache-hit fields, so cache hit shows “—” rather than a
@@ -624,7 +631,7 @@ stop permanently. A successful reconnect immediately re-fetches the tool list an
 `mcp-status` event; the MCP tab and Agent tool cache refresh together. A running server's
 `notifications/tools/list_changed` also triggers an immediate tool-list refresh. Removed tools are
 dropped and new tools are selected by default. Each request compares the actual tool catalog with
-`tool_catalog_snapshot` and, when it changes, injects a “The available tool catalog changed”
+`tool_catalog_snapshot` and, when it changes, injects a “可用工具目录已变化”
 context listing added/removed/current tools (modeled on DSH's tool addition/removal records). On the
 first turn there is no historical baseline, so it only saves the snapshot and does not inject a tool
 change. A running Agent turn also re-fetches MCP tool catalogs before every model step; when tools were added
@@ -801,10 +808,17 @@ through `/api/workspaces/pick`, which opens the native directory dialog. Session
 delete, and moving to another
 workspace (`/api/sessions/move`); deletion is irreversible, the front-end dialog requires the
 workspace and session names, and `/api/sessions/delete` validates both again using the complete
-title. Titles auto-generated for new sessions are capped at 10 characters; existing long titles are
-not truncated by automatic saves. The delete dialog displays full names wrapped over multiple
+title. New **Chat and Agent** sessions first save the first 10 characters of the user's first
+question as a temporary title while the conversation's current model generates a title
+asynchronously in the background; the title follows the language of the first question, is not
+forced to Chinese, and is capped at 10 characters when generated. A failed generation keeps the
+temporary title, and a manual rename is not overwritten; existing long titles are not truncated by
+automatic saves. **QQ session
+titles keep their original behavior** (default “Session N”, `/session new [name]`, and rename) and
+are not auto-generated. The delete dialog
+displays full names wrapped over multiple
 lines. Session titles are capped at 10 characters (auto titles use the first 10 characters of the
-first user message, and manual renames follow the same limit); after a move, every MCP call still
+first user message only as fallback, and manual renames follow the same limit); after a move, every MCP call still
 reads the session's current `workspace_id`. Each turn auto-saves; restoring a session restores
 history, model, MCP, tools, and thinking. Opening the Agent tab, refreshing, or reopening
 the browser prefers the latest non-empty Agent session (`savedAgent` → `last_agent_session` →

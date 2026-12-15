@@ -675,7 +675,15 @@ function attachTurnUsage(out, usage) {
 function mergeSessionList(list) {
   if (!Array.isArray(list)) return;
   const byId = new Map((SESSIONS || []).map(s => [s.id, s]));
-  list.forEach(s => { if (s && s.id) byId.set(s.id, s); });
+  list.forEach(s => {
+    if (!s || !s.id) return;
+    const old = byId.get(s.id);
+    if (old && sessionTitleRank(old.title_source || '') >
+               sessionTitleRank(s.title_source || '')) {
+      s = { ...s, title: old.title, title_source: old.title_source };
+    }
+    byId.set(s.id, s);
+  });
   SESSIONS = [...byId.values()].sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
 }
 
@@ -690,7 +698,7 @@ function agentEnsureState(id) {
       workspaceId: '', model: '', server: '', mcpEnabled: true, tools: [],
       mcpServers: {}, mcpInitialized: false, localTools: null,
       contextModel: '', usageModel: '', sessionUsageModel: '',
-      thinking: 'default',
+      thinking: 'default', title: '', titleSource: '',
       historyStart: 0, historyTotal: 0, historyHasMore: false,
       historyOutline: [], historyLoading: false, needsRender: false,
       images: [], files: [], starting: false,
@@ -1148,7 +1156,9 @@ async function saveAgentState(state) {
   if (r) {
     if (r.sessions) mergeSessionList(r.sessions);
     if (r.workspaces) WORKSPACES = r.workspaces;
-    if (r.session && r.session.title) state.title = r.session.title;
+    if (r.session && r.session.title) {
+      applySessionTitle(state, r.session.title, r.session.title_source);
+    }
     if (CURRENT_AGENT_SESSION === state.id && state.title) {
       $('#agentSessionTitle').textContent = state.title;
     }
@@ -1164,7 +1174,7 @@ function agentShowState(state) {
   try { localStorage.setItem('dlqq-agent-session', state.id); } catch (e) {}
   if (state.workspaceId) CURRENT_AGENT_WORKSPACE = state.workspaceId;
   const meta = SESSIONS.find(s => s.id === state.id);
-  if (meta && meta.title) state.title = meta.title;
+  if (meta && meta.title) applySessionTitle(state, meta.title, meta.title_source);
   agentAttachState(state);
   agentSyncState(state);
   if (state.needsRender) {

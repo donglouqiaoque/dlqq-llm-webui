@@ -11,7 +11,7 @@ import cache_layout as layout
 SID = re.compile(r"[0-9a-f]{32}")
 WORKSPACE = re.compile(r"[A-Za-z0-9_-]{1,128}")
 PARTS = ("history.json", "context.json", "queue.json", "metadata.json")
-SUMMARY = ("id", "kind", "workspace_id", "title", "created_at", "updated_at", "model")
+SUMMARY = ("id", "kind", "workspace_id", "title", "title_source", "created_at", "updated_at", "model")
 ASSETS = ("attachments", "media")
 
 

@@ -348,7 +348,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | GET | `/api/corpora` | `res\` 下的语料目录（文件数、体积） |
 | GET | `/api/train/status` `train/log` | 训练状态与增量日志 |
 | GET | `/api/server/status` | 桥接服务状态与端口 |
-| GET | `/api/events` | SSE：`train-raw` / `server-log` / `server-chat` / `server-embedding` / `env-raw` / `mcp-status` / `qq-log`；`train-raw` 与 `env-raw` 保留 `\r`，由 xterm 渲染；`mcp-status` 在 MCP 断连/重连/工具列表刷新时推送 |
+| GET | `/api/events` | SSE：`train-raw` / `server-log` / `server-chat` / `server-embedding` / `env-raw` / `mcp-status` / `qq-log` / `session-title`；`train-raw` 与 `env-raw` 保留 `\r`，由 xterm 渲染；`mcp-status` 在 MCP 断连/重连/工具列表刷新时推送；`session-title` 在后台标题生成完成后推送更新后的会话元数据 |
 | POST | `/api/config/save` | 逐行改 value 保存（保注释与键顺序），先备份 |
 | POST | `/api/env/install` | 用项目 Python 安装 torch / numpy / transformers；`torch_type=cpu|gpu|xpu|auto`，`torch_version` / `numpy_version` / `transformers_version` 可留空；`torch_index` 支持 `auto` / `cpu` / `xpu` / 任意 `cuNNN` / `rocmX.Y` / wheel 索引 URL；Apple MPS 用空 index 走默认 PyPI；原始输出走 `env-raw` |
 | POST | `/api/env/stop` | 停止正在运行的依赖安装，连同 pip 子进程树一起强制结束；返回 `stopped` |
@@ -473,7 +473,8 @@ DSH 工具结果 pruner 的 8192 字符阈值、head 4096 + tail 1024 策略裁�
 摘要失败时退回按工具调用组裁剪，`tool_calls` / `tool_result` 必须成对保留。上下文
 溢出错误会强制压缩并重试一次。中文/非 ASCII 先按约 1 字符/token 保守估算；provider 返回
 `prompt_tokens` 后用实际值平滑校准 `token_scale`（仿 DSH tokenMeter 的 usage 基线），
-并给 `max_tokens` 加上“上下文 − 当前输入 − 安全余量”的上限。压缩/溢出重试生成的摘要通过
+并给 `max_tokens` 加上“上下文 − 当前输入 − 安全余量”的上限。系统提示词、上下文注入和压缩摘要的提示词均使用中文描述，但不强制模型使用中文；输出语言跟随对话中的主要语言（Chat API 自动压缩、Agent 和 QQ 共用同一套摘要提示词）。
+摘要默认使用中文结构（主要请求与意图、关键技术概念、文件与代码、错误与修复、待办任务、当前工作、下一步、关键上下文），非中文对话可翻译章节标题并保持结构；文件路径、命令、报错和标识符保持原样；摘要通过
 `inject.items`（`kind=compaction`）显示为 DSH 风格 marker：折叠显示压缩项数和估算 token，
 展开后 Markdown 渲染摘要；手动 `/compact` 同样显示。工具结果裁剪和历史裁剪也使用该 marker，
 但分别显示“工具结果裁剪 / 历史裁剪”；只有 `prune` 不生成摘要、不清上下文快照、不重注入。
@@ -486,7 +487,7 @@ Agent 的 `max_tokens` 默认 256K（有模型输出字段时用模型值，并�
 占用率圆环、本轮和会话的缓存命中率（并列显示），以及本轮和会话的输入/输出 token；三项固定显示，缺失值显示“—”，
 配置刷新/模型切换不能清空当前会话统计；点击任一项弹出详情，输出上限不再
 默认平铺。Agent 实际请求模型变化时追加一条 DSH 风格
-`[model changed: ...]` 上下文并显示「模型切换」卡片；只改思考档位不追加。切换模型后
+`[模型已切换：...]` 上下文并显示「模型切换」卡片；只改思考档位不追加。切换模型后
 旧模型的当前轮上下文占用、缓存和 token 不继续用：本轮统计清空，按新模型窗口重新估算；
 会话累计 token 保留，但跨模型缓存命中显示“—”。Ollama 不返回缓存命中字段，命中率显示
 “—”，不能伪造 0%。图片按固定视觉 token 估算，不按 base64 字符数计费。流式回答按约 100ms 节流解析
@@ -543,7 +544,7 @@ STDIO 进程，HTTP 每 2 秒做一次 ping 健康检查；发现断连立即在
 SSE `mcp-status` 广播给前端，MCP 页和 Agent 工具缓存同时刷新；运行中收到 MCP
 `notifications/tools/list_changed` 也会立即重拉工具列表。Agent 侧会同步新增/移除的工具，
 新增工具默认勾选。每次请求把实际工具目录与 `tool_catalog_snapshot` 比较，变化时注入一条
-“The available tool catalog changed” 上下文（新增/移除/当前工具），参考 DSH 的 tool
+“可用工具目录已变化”上下文（新增/移除/当前工具），参考 DSH 的 tool
 addition/removal 记录；首轮没有历史基线时只保存快照，不注入工具变更。正在运行的 Agent 轮次还会在每个模型步骤前重新拉取 MCP 工具目录，
 发现新增/移除时立即把更新注入当前 `messages` 并同步本步 `tools` 声明，不等下一轮会话。
 已发出的非幂等工具不会自动重放。
@@ -675,8 +676,11 @@ system prompt 只说明“运行在鸫楼桥鹊 AI Agent 上的模型”身份�
 不包含工具目录/工具定义，工具增删不会改变系统提示词。
 Agent 调用 MCP 工具时以**会话所属工作区**的绝对路径优先，而不是页面临时选择。
 工作区路径选择通过 `/api/workspaces/pick` 调用本机原生目录窗口。会话支持改名、删除和
-移动工作区（`/api/sessions/move`）；新会话自动生成的标题最多 10 个字，已有超长标题不会在
-自动保存时被截断；删除是不可恢复操作，前端弹窗完整换行显示工作区和会话名称，要求输入完整名称，
+移动工作区（`/api/sessions/move`）；**对话页和 Agent** 的新会话先保存用户第一条问题的前 10 个字符作为临时标题，
+同时由当前对话模型在后台异步生成标题；标题语言跟随第一条问题，不强制使用中文，成功后最多 10 个字符并更新；
+生成失败保留临时标题，手动改名后不再覆盖；已有超长标题不会在自动保存时被截断；**QQ 会话标题保持原有逻辑**
+（默认「会话 N」、`/session new [名称]`、重命名），不自动生成；
+删除是不可恢复操作，前端弹窗完整换行显示工作区和会话名称，要求输入完整名称，
 后端 `/api/sessions/delete` 按完整标题再次校验；移动后每次 MCP 调用仍读取会话当前 `workspace_id`；
 每轮结束自动保存；恢复时恢复历史、模型、MCP、工具和思考选择。打开 Agent 页、刷新或重新打开
 浏览器时优先恢复最后一个非空 Agent 会话（`savedAgent` → `last_agent_session` → 全局最新，空

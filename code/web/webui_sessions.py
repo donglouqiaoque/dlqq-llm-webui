@@ -533,6 +533,7 @@ def list_sessions(kind=None, workspace=None):
             out.append({"id": data.get("id"), "kind": item_kind,
                         "workspace_id": data.get("workspace_id") or "",
                         "title": data.get("title") or "新会话",
+                        "title_source": data.get("title_source") or "",
                         "updated_at": data.get("updated_at") or 0,
                         "model": data.get("model") or "",
                         "empty": data.get("empty", False),
@@ -756,7 +757,7 @@ def merge_session_history(sid, messages, history_start=0):
     return _strip_ui_messages(old[:start]) + clean
 
 
-def save_session(body):
+def _save_session(body):
     sid = _session_id(body.get("id"))
     history = body.get("history")
     if not isinstance(history, list):
@@ -789,11 +790,47 @@ def save_session(body):
     if not sid:
         sid = uuid.uuid4().hex
     title = str(body.get("title") or "").strip()
+    title_source = str(body.get("_title_source") or "").strip()
+    if title_source not in ("model", "fallback", "manual"):
+        title_source = ""
+    # 标题生成期间用户手动改名的，手动标题优先，不能被迟到的模型结果覆盖。
+    if (title_source == "model" and old
+            and old.get("title_source") == "manual" and old.get("title")):
+        title = str(old["title"])
+        title_source = "manual"
+    # 后端首轮保存会带一个按首条消息截取的兜底标题；它不能覆盖模型标题、
+    # 手动标题或旧版已有标题。
+    if title and old and not title_source:
+        fallback = session_title(history, "")
+        old_title = str(old.get("title") or "").strip()
+        old_source = str(old.get("title_source") or "").strip()
+        if old_title and title == fallback and (
+                old_source in ("manual", "model") or old_title != fallback):
+            title = old_title
+            title_source = old_source if old_source in (
+                "manual", "model") else "manual"
+    preserved_old = False
     if not title and old and old.get("title") and old.get("title") != "新会话":
         # 自动保存不能把用户手动改过的会话名覆盖回首条消息。
-        # “新会话”是空会话的默认名，首条消息到达后应允许重新从内容生成标题。
+        # “新会话”是空会话的默认名，首条消息到达后应允许重新生成标题。
         title = old["title"]
+        preserved_old = True
+        if not title_source and old.get("title_source") in (
+                "model", "fallback", "manual"):
+            title_source = old["title_source"]
     title = session_title(history, title)
+    if not title_source:
+        if title and title != "新会话":
+            fallback = session_title(history, "")
+            if preserved_old and not (old or {}).get("title_source"):
+                # 旧版会话没有标题来源，保留其既有标题，不自动改写。
+                title_source = "manual"
+            elif title == fallback:
+                title_source = "fallback"
+            else:
+                title_source = "manual"
+        else:
+            title_source = ""
     if kind == "agent":
         reg = load_workspace_registry()
         wid = str(body.get("workspace_id") or "").strip()
@@ -910,6 +947,7 @@ def save_session(body):
         "workspace_id": wid,
         "kind": kind,
         "title": title,
+        "title_source": title_source,
         "created_at": (old or {}).get("created_at") or now,
         "updated_at": now,
         "history": history,
@@ -968,6 +1006,37 @@ def save_session(body):
     SESSION_STORE.save(data)
     remember_last_session(sid, kind, wid)
     return data
+
+
+def save_session(body):
+    """保存会话；与标题后台更新共用同一把会话锁，避免互相覆盖。"""
+    with SESSION_LOCK:
+        return _save_session(body)
+
+
+def apply_generated_title(sid, expected_title, title):
+    """后台模型标题完成后写回；只替换仍处于回退状态的同一标题。"""
+    sid = _session_id(sid)
+    title = str(title or "").strip()[:10]
+    if not sid or not title or title == "新会话":
+        return None
+    with SESSION_LOCK:
+        data = load_session(sid)
+        if not isinstance(data, dict):
+            return None
+        if data.get("title_source") != "fallback":
+            return None
+        current = str(data.get("title") or "").strip()
+        if expected_title and current != str(expected_title).strip():
+            return None
+        data["title"] = title
+        data["title_source"] = "model"
+        data["updated_at"] = time.time()
+        try:
+            SESSION_STORE.save(data)
+        except OSError:
+            return None
+        return data
 
 
 def delete_session(sid, confirm_workspace=None, confirm_name=None):
@@ -1210,6 +1279,7 @@ def _session_public_meta(data):
         "id": data.get("id"),
         "kind": data.get("kind") or "chat",
         "title": data.get("title") or "新会话",
+        "title_source": data.get("title_source") or "",
         "workspace_id": data.get("workspace_id") or "",
         "created_at": data.get("created_at") or 0,
         "updated_at": data.get("updated_at") or 0,
@@ -1241,6 +1311,7 @@ def rename_session(sid, title):
         if not data:
             return None
         data["title"] = str(title or "").strip()[:10] or "新会话"
+        data["title_source"] = "manual"
         data["updated_at"] = time.time()
         try:
             SESSION_STORE.save(data)

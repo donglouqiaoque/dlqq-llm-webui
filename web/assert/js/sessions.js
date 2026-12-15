@@ -31,6 +31,7 @@ async function openSession(kind, id) {
       state.id = data.id || state.id;
       state.loaded = true;
       state.title = data.title || '';
+      state.titleSource = data.title_source || '';
       state.history = data.history || [];
       state.historyStart = r.history_start ?? 0;
       state.historyTotal = r.history_total ?? state.history.length;
@@ -85,6 +86,7 @@ async function openSession(kind, id) {
       state.id = data.id || state.id;
       state.loaded = true;
       state.title = data.title || '';
+      state.titleSource = data.title_source || '';
       state.workspaceId = data.workspace_id || CURRENT_AGENT_WORKSPACE;
       state.model = data.model || '';
       state.usage = data.last_usage || null;
@@ -464,7 +466,12 @@ async function renameSession(id) {
     });
     if (!r.ok) return toast(r.error || '改名失败');
     const item = SESSIONS.find(x => x.id === id);
-    if (item) item.title = r.session.title;
+    if (item) {
+      item.title = r.session.title;
+      item.title_source = 'manual';
+    }
+    const st = s.kind === 'agent' ? AGENT_STATES.get(id) : CHAT_STATES.get(id);
+    if (st) applySessionTitle(st, r.session.title, 'manual');
     const cur = id === CURRENT_CHAT_SESSION ? CURRENT_CHAT_SESSION : CURRENT_AGENT_SESSION;
     if (cur === id) $('#' + (s.kind || 'chat') + 'SessionTitle').textContent = r.session.title;
     fillSessionSelect('chat');
@@ -695,8 +702,11 @@ async function saveCurrentSession(kind) {
     }
     SESSIONS = r.sessions || SESSIONS;
     WORKSPACES = r.workspaces || WORKSPACES;
+    const state = kind === 'chat' ? CHAT_STATES.get(r.session.id) : AGENT_STATES.get(r.session.id);
+    if (state) applySessionTitle(state, r.session.title, r.session.title_source);
     fillSessionSelect(kind, r.session.id);
-    $('#' + kind + 'SessionTitle').textContent = r.session.title || '';
+    $('#' + kind + 'SessionTitle').textContent =
+      (state && state.title) || r.session.title || '';
     renderSessionLists();
   } catch (e) {
     /* 会话保存失败不阻塞对话 */
@@ -716,6 +726,7 @@ function newChatSession() {
   const state = chatEnsureState(draftId || newSessionId());
   state.loaded = true;
   state.title = '';
+  state.titleSource = '';
   state.history = [];
   state.contextData = null;
   state.usage = null;

@@ -1410,9 +1410,15 @@ Chat and Agent use a left navigation pane with conversation content on the right
 - **Chat** has only a session list and no workspace concept;
 - **Agent** is a "workspace → session" tree: each workspace lists its own sessions, and one
   workspace can contain multiple saved sessions;
-- session rows support rename, delete, and **move to another workspace**; titles auto-generated for
-  new sessions are capped at 10 characters, while existing long titles are not truncated by
-  automatic saves. The delete confirmation shows the full workspace and session names wrapped over
+- session rows support rename, delete, and **move to another workspace**; new **Chat and Agent**
+  sessions immediately use the first 10 characters of the user's first question as a temporary
+  title while the conversation's current model generates a title asynchronously in the background.
+  The title follows the language of the first question, is not forced to Chinese, and is capped at
+  10 characters when generated; a failed generation keeps the temporary title, and a manual rename
+  is not overwritten. Existing long titles are not truncated by automatic saves. **QQ session titles
+  keep their original behavior** (default “Session N”, `/session new [name]`, and rename) and are
+  not auto-generated. The delete confirmation shows the full workspace
+  and session names wrapped over
   multiple lines and requires the complete names; after moving, the next MCP tool call automatically
   uses the new workspace path;
 - the left sidebar can be collapsed and resized by dragging its right edge; width and collapsed
@@ -1554,7 +1560,14 @@ tail); if summarization fails the code falls back to deterministic trimming whil
 Chinese/non-ASCII text is estimated conservatively at about one token per character; after a
 provider response, the reported `prompt_tokens` value smoothly calibrates a `token_scale` used by
 the next pressure estimate (modeled on DSH's token-meter usage baseline). Each request also caps
-`max_tokens` to `context window − current input − safety margin` as a final guard. A generated
+`max_tokens` to `context window − current input − safety margin` as a final guard.
+System prompts, context injections, and compaction prompt descriptions are written in Chinese, but
+the model is not required to answer in Chinese; output language follows the conversation's main
+language (shared by Chat API automatic compaction, Agent, and QQ). The summary uses Chinese section
+headings by default (primary request and intent, key technical concepts, files and code, errors and
+fixes, pending jobs, current work, next step, and critical context); for non-Chinese conversations
+the headings may be translated while keeping the structure and order. File paths, commands, errors,
+and identifiers remain verbatim. A generated
 compaction summary is shown as a DSH-style **Context compaction** marker: collapsed it shows the
 compacted item count and estimated tokens, and expanding it renders the summary as Markdown; manual
 `/compact` shows the same marker. Tool-result pruning and history trimming use distinct titles; a
@@ -1584,7 +1597,7 @@ workspace JSON files are also written atomically through a temp file plus `os.re
 process/OS shutdown, reopening the session shows an “interrupted” notice and a **Continue** button;
 context saved at step boundaries is retained, and accepted-but-unclaimed steering is restored from
 a sidecar before new messages are processed. Switching the Agent model appends a DSH-style
-`[model changed: ...]` notice after the current user message and shows it as a model-switch context
+`[模型已切换：...]` notice after the current user message and shows it as a model-switch context
 card; changing only the thinking level does not. The old model's context occupancy, current-turn
 cache, and current-turn token values are not reused: current-turn stats are cleared and the context
 window is re-estimated for the new model. Session token totals are kept, but cache hit rate shows
