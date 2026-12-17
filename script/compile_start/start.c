@@ -6,8 +6,8 @@
  * icon alive. There is no console window.
  *
  * Tray menu:
- *   Open WebUI    open the URL printed by the WebUI (includes the token)
- *   Open log      open .cache\logs\launcher\launcher.log
+ *   Open WebUI    signal this executable's WebUI to reopen its own URL
+ *   Open log      open .cache\logs\launcher\launcher-<file-id>.log
  *   Open folder   open the installation directory
  *   Exit          stop the WebUI and all of its children
  *
@@ -19,17 +19,19 @@
  *                   <project>\code\webui.py
  *                   <project>\.runtime\python\python.exe
  *
- * The Python child is created without a console. Its stdout/stderr go to
- * <root>\.cache\logs\launcher\launcher.log so startup errors are still diagnosable.
+ * The Python child inherits the bound listener and the reopen event. The
+ * launcher keeps both handles through a backend restart (exit code 75).
  *
  * RULE: keep this file ASCII-only. Non-ASCII menu text uses \u escapes.
  */
 
 #define WIN32_LEAN_AND_MEAN
 #ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0601
+#define _WIN32_WINNT 0x0602
 #endif
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -37,11 +39,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#include "resource.h"
 
 #define BUF_CHARS      32768
-#define LOG_READ_BYTES 65536
+#define DEFAULT_PORT   49134
 #define WM_TRAY_CALLBACK (WM_APP + 1)
-#define WM_APP_OPEN      (WM_APP + 2)
 #define IDM_OPEN  1001
 #define IDM_LOG   1002
 #define IDM_DIR   1003
@@ -50,14 +52,18 @@
 #define EXIT_LAYOUT 1
 #define RESTART_EXIT_CODE 75
 
-/* 鸫楼桥鹊AI大模型WebUI */
 #define APP_DISPLAY_NAME L"\u9E2B\u697C\u6865\u9E4AAI\u5927\u6A21\u578BWebUI"
 
-static const wchar_t CLASS_NAME[] = L"DlqqLlmTrayWindow";
+/* Older launchers use FindWindow on DlqqLlmTrayWindow. Do not match it. */
+static const wchar_t CLASS_NAME[] = L"DlqqLlmFileTrayWindow";
 
 static HINSTANCE g_inst;
 static HWND      g_hwnd;
-static HANDLE    g_mutex;
+static HANDLE    g_reopen;
+static SOCKET    g_listener = INVALID_SOCKET;
+static unsigned  g_port;
+static wchar_t   g_self[MAX_PATH * 2];
+static wchar_t   g_file_id[sizeof(FILE_ID_INFO) * 2 + 1];
 static HANDLE    g_child;
 static DWORD     g_child_pid;
 static HICON     g_icon;
@@ -67,7 +73,6 @@ static wchar_t   g_root[MAX_PATH * 2];
 static wchar_t   g_python[MAX_PATH * 2];
 static wchar_t   g_script[MAX_PATH * 2];
 static wchar_t   g_log[MAX_PATH * 2];
-static wchar_t   g_url[4096];
 
 static int is_file(const wchar_t *path)
 {
@@ -87,6 +92,47 @@ static void show_error(const wchar_t *text)
 {
     MessageBoxW(NULL, text, L"dlqq-llm - cannot start",
                 MB_OK | MB_ICONERROR);
+}
+
+/* Use file identity, not the path, project root, release number or contents.
+ * Different copies have different IDs. A shortcut or hard link to one copy
+ * still reaches its original process. */
+static int identify_exe(void)
+{
+    FILE_ID_INFO info = {0};
+    static const wchar_t digits[] = L"0123456789abcdef";
+    const BYTE *bytes = (const BYTE *)&info;
+    DWORD n = GetModuleFileNameW(NULL, g_self, ARRAYSIZE(g_self));
+    if (!n || n >= ARRAYSIZE(g_self)) return 0;
+    HANDLE file = CreateFileW(g_self, FILE_READ_ATTRIBUTES,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return 0;
+    if (!GetFileInformationByHandleEx(file, FileIdInfo, &info, sizeof(info))) {
+        BY_HANDLE_FILE_INFORMATION basic;
+        if (!GetFileInformationByHandle(file, &basic)) {
+            CloseHandle(file);
+            return 0;
+        }
+        ULARGE_INTEGER index;
+        index.LowPart = basic.nFileIndexLow;
+        index.HighPart = basic.nFileIndexHigh;
+        ZeroMemory(&info, sizeof(info));
+        info.VolumeSerialNumber = basic.dwVolumeSerialNumber;
+        memcpy(info.FileId.Identifier, &index, sizeof(index));
+    }
+    CloseHandle(file);
+    if (!memcmp(info.FileId.Identifier, (BYTE[16]){0}, 16)) return 0;
+    for (size_t i = 0; i < sizeof(info); ++i) {
+        g_file_id[2*i] = digits[bytes[i] >> 4];
+        g_file_id[2*i + 1] = digits[bytes[i] & 15];
+    }
+    return 1;
+}
+
+static void open_webui(void)
+{
+    if (!SetEvent(g_reopen)) show_error(L"Cannot notify the running WebUI.");
 }
 
 static void append_arg(wchar_t *cmd, size_t cmd_chars, const wchar_t *arg)
@@ -115,18 +161,10 @@ static void append_arg(wchar_t *cmd, size_t cmd_chars, const wchar_t *arg)
 
 static int resolve_layout(void)
 {
-    wchar_t self[MAX_PATH * 2];
     wchar_t script[MAX_PATH * 2];
+    wchar_t log_name[128];
     wchar_t *slash;
-    DWORD n;
-
-    n = GetModuleFileNameW(NULL, self, MAX_PATH * 2);
-    if (n == 0 || n >= MAX_PATH * 2) {
-        show_error(L"Cannot resolve the launcher path.");
-        return 0;
-    }
-    wcsncpy(g_root, self, MAX_PATH * 2 - 1);
-    g_root[MAX_PATH * 2 - 1] = L'\0';
+    wcscpy(g_root, g_self);
     slash = wcsrchr(g_root, L'\\');
     if (slash == NULL) {
         show_error(L"Cannot resolve the launcher directory.");
@@ -156,7 +194,13 @@ static int resolve_layout(void)
     path_join(g_script, MAX_PATH * 2, g_root, L"code\\webui.py");
     path_join(g_python, MAX_PATH * 2, g_root,
               L".runtime\\python\\python.exe");
-    path_join(g_log, MAX_PATH * 2, g_root, L".cache\\logs\\launcher\\launcher.log");
+    swprintf(log_name, ARRAYSIZE(log_name),
+             L".cache\\logs\\launcher\\launcher-%ls.log", g_file_id);
+    if (wcslen(g_root) + 1 + wcslen(log_name) >= ARRAYSIZE(g_log)) {
+        show_error(L"The launcher log path is too long.");
+        return 0;
+    }
+    path_join(g_log, ARRAYSIZE(g_log), g_root, log_name);
 
     if (!is_file(g_script)) {
         show_error(L"WebUI entry script not found: code\\webui.py");
@@ -170,80 +214,123 @@ static int resolve_layout(void)
     return 1;
 }
 
-static void read_log_url(void)
+static unsigned parse_port(const wchar_t *s)
 {
-    HANDLE file;
-    DWORD size;
-    DWORD got;
-    char *buffer;
-    const char *needle = "http://127.0.0.1:";
-    char *start;
-    char *end;
-    int count;
-    int wide_count;
-
-    if (g_url[0] != L'\0') {
-        return;
+    unsigned n = 0;
+    for (; *s; ++s) {
+        if (*s < L'0' || *s > L'9') return 0;
+        n = n * 10 + (unsigned)(*s - L'0');
+        if (n > 65535) return 0;
     }
-    file = CreateFileW(g_log, GENERIC_READ,
-                       FILE_SHARE_READ | FILE_SHARE_WRITE,
-                       NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (file == INVALID_HANDLE_VALUE) {
-        return;
-    }
-    size = GetFileSize(file, NULL);
-    if (size == INVALID_FILE_SIZE) {
-        CloseHandle(file);
-        return;
-    }
-    if (size > LOG_READ_BYTES) {
-        size = LOG_READ_BYTES;
-    }
-    buffer = (char *)malloc((size_t)size + 1);
-    if (buffer == NULL) {
-        CloseHandle(file);
-        return;
-    }
-    if (!ReadFile(file, buffer, size, &got, NULL)) {
-        free(buffer);
-        CloseHandle(file);
-        return;
-    }
-    buffer[got] = '\0';
-    start = strstr(buffer, needle);
-    if (start != NULL) {
-        end = start;
-        while (*end != '\0' && *end != '\r' && *end != '\n' &&
-               *end != ' ' && *end != '\t' && *end != '"' &&
-               *end != '\'') {
-            ++end;
-        }
-        count = (int)(end - start);
-        if (count > 0 && count < (int)(sizeof(g_url) / sizeof(g_url[0]))) {
-            wide_count = MultiByteToWideChar(CP_UTF8, 0, start, count,
-                                             g_url,
-                                             (int)(sizeof(g_url) /
-                                                   sizeof(g_url[0])) - 1);
-            if (wide_count > 0) {
-                g_url[wide_count] = L'\0';
-            }
-        }
-    }
-    free(buffer);
-    CloseHandle(file);
+    return n;
 }
 
-static void open_webui(void)
+/* Bind once. Neither another launcher nor a third party can take the port
+ * between the check and the Python child's first request. */
+static int reserve_port(unsigned port)
 {
-    HINSTANCE result;
-    const wchar_t *url;
-
-    read_log_url();
-    url = (g_url[0] != L'\0') ? g_url : L"http://127.0.0.1:49134/";
-    result = ShellExecuteW(NULL, L"open", url, NULL, NULL, SW_SHOWNORMAL);
-    if ((INT_PTR)result <= 32) {
-        show_error(L"Cannot open the browser.");
+    struct sockaddr_in addr = {0};
+    BOOL exclusive = TRUE;
+    SOCKET sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (sock == INVALID_SOCKET) return WSAGetLastError();
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons((u_short)port);
+    if (setsockopt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
+                   (const char *)&exclusive, sizeof(exclusive)) == SOCKET_ERROR ||
+        bind(sock, (const struct sockaddr *)&addr, sizeof(addr)) == SOCKET_ERROR ||
+        listen(sock, SOMAXCONN) == SOCKET_ERROR) {
+        int error = WSAGetLastError();
+        closesocket(sock);
+        return error;
     }
+    g_listener = sock;
+    g_port = port;
+    return 0;
+}
+
+static void show_port_conflict(HWND dialog, unsigned port)
+{
+    wchar_t message[128];
+    swprintf(message, ARRAYSIZE(message),
+             L"\u7aef\u53e3 %u \u5df2\u88ab\u5360\u7528\u6216\u4e0d\u53ef\u7528\uff0c\u8bf7\u8f93\u5165\u5176\u4ed6\u7aef\u53e3\u53f7\u3002", port);
+    SetDlgItemTextW(dialog, IDC_PORT_ERROR, message);
+}
+
+static INT_PTR CALLBACK port_dialog(HWND dialog, UINT msg, WPARAM wp, LPARAM lp)
+{
+    HWND input = GetDlgItem(dialog, IDC_PORT_INPUT);
+    if (msg == WM_INITDIALOG) {
+        SetWindowTextW(dialog, L"WebUI \u7aef\u53e3\u88ab\u5360\u7528");
+        SetDlgItemTextW(dialog, IDC_EXE_PATH, g_self);
+        SetDlgItemTextW(dialog, IDC_PORT_LABEL, L"\u65b0\u7aef\u53e3\u53f7");
+        SetDlgItemTextW(dialog, IDOK, L"\u542f\u52a8");
+        SetDlgItemTextW(dialog, IDCANCEL, L"\u53d6\u6d88");
+        show_port_conflict(dialog, (unsigned)lp);
+        SetWindowPos(dialog, HWND_TOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        SetForegroundWindow(dialog);
+        SetFocus(input);
+        return FALSE;
+    }
+    if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {
+        EndDialog(dialog, 0);
+        return TRUE;
+    }
+    if (msg == WM_COMMAND && LOWORD(wp) == IDOK) {
+        wchar_t value[16] = {0};
+        GetWindowTextW(input, value, ARRAYSIZE(value));
+        if (!value[0]) {
+            EndDialog(dialog, 0);
+            return TRUE;
+        }
+        unsigned port = parse_port(value);
+        if (!port || GetWindowTextLengthW(input) >= (int)ARRAYSIZE(value)) {
+            SetDlgItemTextW(dialog, IDC_PORT_ERROR, L"\u8bf7\u8f93\u5165 1 \u5230 65535 \u4e4b\u95f4\u7684\u6574\u6570\u7aef\u53e3\u53f7\u3002");
+        } else {
+            int error = reserve_port(port);
+            if (!error) {
+                EndDialog(dialog, 1);
+                return TRUE;
+            }
+            if (error != WSAEADDRINUSE && error != WSAEACCES) {
+                EndDialog(dialog, -1);
+                return TRUE;
+            }
+            show_port_conflict(dialog, port);
+        }
+        SendMessageW(input, EM_SETSEL, 0, -1);
+        SetFocus(input);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* Return 1 with an exclusive listener, 0 on cancellation, -1 on error. */
+static int choose_port(void)
+{
+    int argc;
+    unsigned port = DEFAULT_PORT;
+    LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return -1;
+    for (int i = 1; i < argc; ++i) {
+        const wchar_t *value;
+        if (wcscmp(argv[i], L"--port") == 0) {
+            value = ++i < argc ? argv[i] : L"";
+        } else if (wcsncmp(argv[i], L"--port=", 7) == 0) {
+            value = argv[i] + 7;
+        } else {
+            continue;
+        }
+        port = wcscmp(value, L"0") == 0 ? DEFAULT_PORT : parse_port(value);
+    }
+    LocalFree(argv);
+    if (!port) return -1;
+    int error = reserve_port(port);
+    if (!error) return 1;
+    if (error != WSAEADDRINUSE && error != WSAEACCES) return -1;
+    return (int)DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_PORT), NULL,
+                                port_dialog, (LPARAM)port);
 }
 
 static void open_log(void)
@@ -268,6 +355,14 @@ static void open_folder(void)
     if ((INT_PTR)result <= 32) {
         show_error(L"Cannot open the installation folder.");
     }
+}
+
+static BOOL export_handle(const wchar_t *name, HANDLE handle)
+{
+    wchar_t value[32];
+    swprintf(value, ARRAYSIZE(value), L"%p", handle);
+    return SetHandleInformation(handle, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) &&
+           SetEnvironmentVariableW(name, value);
 }
 
 static int start_child(void)
@@ -340,9 +435,18 @@ static int start_child(void)
     si.hStdError = log;
 
     SetCurrentDirectoryW(g_root);
-    created = CreateProcessW(NULL, cmd, NULL, NULL, TRUE,
+    created = export_handle(L"DLQQ_LAUNCHER_SOCKET", (HANDLE)g_listener) &&
+              export_handle(L"DLQQ_LAUNCHER_REOPEN", g_reopen) &&
+              SetEnvironmentVariableW(L"DLQQ_LAUNCHER_ID", g_file_id) &&
+              CreateProcessW(NULL, cmd, NULL, NULL, TRUE,
                              CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP,
                              NULL, g_root, &si, &pi);
+    DWORD create_error = GetLastError();
+    SetHandleInformation((HANDLE)g_listener, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(g_reopen, HANDLE_FLAG_INHERIT, 0);
+    SetEnvironmentVariableW(L"DLQQ_LAUNCHER_SOCKET", NULL);
+    SetEnvironmentVariableW(L"DLQQ_LAUNCHER_REOPEN", NULL);
+    SetEnvironmentVariableW(L"DLQQ_LAUNCHER_ID", NULL);
     CloseHandle(nul);
     CloseHandle(log);
     if (!created) {
@@ -350,7 +454,7 @@ static int start_child(void)
         _snwprintf(detail, 511,
                    L"Failed to start the bundled Python runtime "
                    L"(error %lu).\n\nLog:\n%ls",
-                   GetLastError(), g_log);
+                   create_error, g_log);
         detail[511] = L'\0';
         show_error(detail);
         return 0;
@@ -388,8 +492,9 @@ static int tray_add(void)
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAY_CALLBACK;
     nid.hIcon = g_icon;
-    wcsncpy(nid.szTip, APP_DISPLAY_NAME, 127);
-    nid.szTip[127] = L'\0';
+    _snwprintf(nid.szTip, ARRAYSIZE(nid.szTip) - 1, L"%ls :%u\n%ls",
+               APP_DISPLAY_NAME, g_port, g_self);
+    nid.szTip[ARRAYSIZE(nid.szTip) - 1] = L'\0';
     return Shell_NotifyIconW(NIM_ADD, &nid) ? 1 : 0;
 }
 
@@ -449,7 +554,6 @@ static void poll_status(void)
 {
     DWORD code = 0;
 
-    read_log_url();
     if (g_exiting || g_child == NULL) {
         return;
     }
@@ -518,9 +622,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg,
         default:
             return 0;
         }
-    case WM_APP_OPEN:
-        open_webui();
-        return 0;
     case WM_CLOSE:
         request_exit();
         return 0;
@@ -543,29 +644,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg,
     }
 }
 
-int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev,
-                   LPSTR cmdline, int show)
+static int run_tray(HINSTANCE hinst)
 {
     WNDCLASSEXW wc;
     MSG msg;
-
-    (void)hprev;
-    (void)cmdline;
-    (void)show;
-    g_inst = hinst;
-
-    if (!resolve_layout()) {
+    int selected = choose_port();
+    if (selected == 0) return 0;
+    if (selected != 1 || g_listener == INVALID_SOCKET) {
+        show_error(L"Cannot reserve a local WebUI port.");
         return EXIT_LAYOUT;
-    }
-
-    g_mutex = CreateMutexW(NULL, TRUE, L"Local\\dlqq-llm-webui-tray");
-    if (g_mutex != NULL && GetLastError() == ERROR_ALREADY_EXISTS) {
-        HWND existing = FindWindowW(CLASS_NAME, NULL);
-        if (existing != NULL) {
-            PostMessageW(existing, WM_APP_OPEN, 0, 0);
-        }
-        CloseHandle(g_mutex);
-        return 0;
     }
 
     g_taskbar_created = RegisterWindowMessageW(L"TaskbarCreated");
@@ -581,7 +668,6 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev,
     }
     if (!RegisterClassExW(&wc)) {
         show_error(L"Cannot register the tray window class.");
-        if (g_mutex != NULL) CloseHandle(g_mutex);
         return EXIT_LAYOUT;
     }
 
@@ -590,7 +676,6 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev,
                              NULL, NULL, hinst, NULL);
     if (g_hwnd == NULL) {
         show_error(L"Cannot create the tray window.");
-        if (g_mutex != NULL) CloseHandle(g_mutex);
         return EXIT_LAYOUT;
     }
 
@@ -614,13 +699,11 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev,
 
     if (!start_child()) {
         DestroyWindow(g_hwnd);
-        if (g_mutex != NULL) CloseHandle(g_mutex);
         return EXIT_LAYOUT;
     }
     if (!tray_add()) {
         show_error(L"Cannot add the tray icon.");
         request_exit();
-        if (g_mutex != NULL) CloseHandle(g_mutex);
         return EXIT_LAYOUT;
     }
     SetTimer(g_hwnd, TIMER_POLL, 500, NULL);
@@ -632,8 +715,45 @@ int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev,
 
     stop_child();
     tray_remove();
-    if (g_mutex != NULL) {
-        CloseHandle(g_mutex);
-    }
     return 0;
+}
+
+int WINAPI WinMain(HINSTANCE hinst, HINSTANCE hprev,
+                   LPSTR cmdline, int show)
+{
+    WSADATA winsock;
+    wchar_t event_name[128];
+    int result = EXIT_LAYOUT;
+    (void)hprev;
+    (void)cmdline;
+    (void)show;
+    g_inst = hinst;
+    if (!identify_exe()) {
+        show_error(L"Cannot identify the launcher executable.");
+        return EXIT_LAYOUT;
+    }
+
+    /* Creation is atomic. The same named event acts as the instance lock
+     * and queues a reopen even before the first child has finished startup. */
+    swprintf(event_name, ARRAYSIZE(event_name), L"Local\\dlqq-webui-%ls", g_file_id);
+    SetLastError(ERROR_SUCCESS);
+    g_reopen = CreateEventW(NULL, FALSE, FALSE, event_name);
+    if (!g_reopen) {
+        show_error(L"Cannot create the launcher instance event.");
+        return EXIT_LAYOUT;
+    }
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        open_webui();
+        result = 0;
+    } else if (resolve_layout()) {
+        if (WSAStartup(MAKEWORD(2, 2), &winsock) != 0) {
+            show_error(L"Cannot initialize Windows sockets.");
+        } else {
+            result = run_tray(hinst);
+            if (g_listener != INVALID_SOCKET) closesocket(g_listener);
+            WSACleanup();
+        }
+    }
+    CloseHandle(g_reopen);
+    return result;
 }

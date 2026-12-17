@@ -354,6 +354,7 @@ function activateTab(tab, options) {
         // 先建立会话并按当前 MCP 配置同步，避免必须点开 MCP 面板才刷新。
         const state = ensureAgentComposerState();
         if (hadState && state) {
+          WorkspacePermissions.sync('agent', !options.skipPersist);
           agentRefreshMcpFromState(state).catch(() => {});
         }
       }
@@ -787,6 +788,9 @@ async function loadSessions() {
       (latest && latest.id) || '';
     if (!CURRENT_AGENT_SESSION && preferredAgent) {
       await openSession('agent', preferredAgent);
+    } else if (!CURRENT_AGENT_SESSION && CURRENT_AGENT_WORKSPACE) {
+      // 首次启动也用正式草稿 ID 查询该工作区的权限，首条消息前不写入空会话。
+      ensureAgentComposerState();
     }
   } catch (e) {
     /* 旧后端没有会话接口时不阻塞页面 */

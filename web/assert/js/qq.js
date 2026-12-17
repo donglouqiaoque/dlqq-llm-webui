@@ -579,11 +579,9 @@ async function qqSaveDefaultModel(model, thinking) {
 async function qqDefaultModelChosen(model) {
   const think = $('#qqDefaultThinking');
   qqFillDefaultThinking(model, (QQ_CFG && QQ_CFG.default_thinking) || 'default');
-  const saved = await qqSaveDefaultModel(model, think ? think.value : 'default');
+  const saved = await qqSaveDefaultModel(model, think?.value || 'default');
   // 与其它模型菜单一致：选完模型后可继续选择该模型的思考等级。
-  const thinkSelect = $('#qqDefaultThinking');
-  if (saved && thinkSelect && thinkSelect.options.length > 1 &&
-      $('#qq').classList.contains('on')) qqOpenDefaultModelMenu();
+  if (saved && !ACTIVE_POP && $('#qq').classList.contains('on')) qqOpenDefaultModelMenu();
 }
 
 function qqDefaultThinkingChosen(level) {
@@ -651,7 +649,7 @@ function qqOpenAllowedModelsMenu() {
   };
   search.oninput = () => {
     const q = search.value.trim().toLowerCase();
-    filtered = qqModels.filter(m => (m.label || m.name).toLowerCase().includes(q));
+    filtered = qqModels.filter(m => matchesModelName(m.label || m.name, q));
     page = 0;
     render();
   };
@@ -814,6 +812,7 @@ function qqRenderTree() {
   $('#btnQqUseSession').disabled = !peer || peer.current === qqSelected;
   $('#qqSessionTitle').textContent = peer
     ? peer.title + ' / ' + peer.sessions.find(s => s.id === qqSelected).title : '选择会话';
+  WorkspacePermissions.sync('qq');
 }
 
 function qqOnTurn(change) {
@@ -1195,8 +1194,10 @@ async function qqClear() {
 }
 
 async function qqActivate() {
+  const previous = qqSelected;
   qqSetPane(QQ_PANE);
   await qqLoadConfig();
+  if (previous && previous === qqSelected) WorkspacePermissions.sync('qq', true);
   if (typeof positionConversationRail === 'function') positionConversationRail('qq');
   if (typeof updateRailActive === 'function') updateRailActive('qq');
 }

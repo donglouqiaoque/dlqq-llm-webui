@@ -41,6 +41,8 @@ from webui_runtime import *  # noqa: F401,F403
 from webui_dsh import *  # noqa: F401,F403
 import webui_migration
 import webui_cache
+import webui_permissions as permissions
+import webui_openai_tools
 
 CHAT_WEB_SEARCH_TOOL = "dlqq_deepseek_web_search"
 CHAT_WEB_FETCH_TOOL = "dlqq_deepseek_web_fetch"
@@ -178,12 +180,12 @@ def _title_via_api(model, prompt, timeout=60):
     }
     conn = resp = None
     try:
-        conn, resp = openai_client.open_chat(
+        conn, resp = openai_client.open_webui_chat(
             api, payload, timeout=min(timeout, openai_client.chat_timeout(api)))
         raw = resp.read().decode("utf-8", errors="replace")
         if resp.status < 200 or resp.status >= 300:
             return ""
-        return _title_response_text(json.loads(raw))
+        return _title_response_text(openai_client.webui_completion(api, upstream, raw))
     except Exception:
         return ""
     finally:
@@ -1186,6 +1188,9 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"ok": True,
                         "apis": [public_openai_api(a) for a in load_openai_apis()],
                         "status": load_openai_status()})
+        elif path == "/api/mcp/permissions":
+            self._workspace_permissions((qs.get("workspace_id") or [""])[0],
+                                        (qs.get("session_id") or [""])[0])
         elif path == "/api/agent/configs":
             self._json({"ok": True, "models": agent_models(),
                         "servers": load_mcp_servers(),
@@ -1333,6 +1338,12 @@ class Handler(BaseHTTPRequestHandler):
                 self._server_start(body)
             elif path == "/api/server/stop":
                 self._stop("server")
+            elif path == "/api/mcp/permissions":
+                if not isinstance(body, dict):
+                    return self._err(400, "权限请求必须是 JSON 对象")
+                changes = {k: v for k, v in body.items()
+                           if k not in ("workspace_id", "session_id")}
+                self._workspace_permissions(body.get("workspace_id"), body.get("session_id"), changes)
             elif path == "/api/mcp/configs":
                 try:
                     servers = save_mcp_servers(body.get("servers") or [])
@@ -1378,6 +1389,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._openai_test(body)
             elif path == "/api/openai/model":
                 self._openai_model_save(body)
+            elif path == "/api/cli/model":
+                override = body.get("override")
+                if not isinstance(override, dict):
+                    return self._err(400, "缺少 CLI 模型设置")
+                try:
+                    for key in ("context", "output"):
+                        if key in override:
+                            override[key] = _override_int(override[key])
+                    providers = cli_client.save_model(body.get("model"), override)
+                except (ValueError, TypeError, OverflowError) as exc:
+                    return self._err(400, str(exc))
+                except OSError as exc:
+                    return self._err(500, str(exc))
+                self._json({"ok": True, "tools": providers})
             elif path == "/api/sessions":
                 sid = _session_id(body.get("id"))
                 old = load_session(sid) if sid else None
@@ -1610,6 +1635,15 @@ class Handler(BaseHTTPRequestHandler):
             self._err(500, f"{type(e).__name__}: {e}")
 
     # ---- 业务处理 ----
+    def _workspace_permissions(self, wid, sid, changes=None):
+        try:
+            values = permissions.workspace_permissions(wid, sid, changes)
+        except ValueError as exc:
+            return self._err(400, str(exc))
+        except (OSError, mcp_client.MCPError) as exc:
+            return self._err(502, str(exc))
+        self._json({"ok": True, "levels": permissions.LEVELS, **values})
+
     def _config_save(self, body):
         name = body.get("name") or ""
         updates = body.get("updates") or {}
@@ -1933,7 +1967,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload["max_completion_tokens"] = body["max_completion_tokens"]
             elif body.get("max_tokens") is not None:
                 payload["max_tokens"] = body["max_tokens"]
-            else:
+            elif openai_send_output_budget(api, model):
                 payload["max_tokens"] = output_budget
             thinking_info = (openai_model_thinking(api, model)
                              if "thinking" in body else {})
@@ -1949,17 +1983,17 @@ class Handler(BaseHTTPRequestHandler):
                     _thinking_level(body["thinking"])))
         return payload
 
-    def _chat_search_request(self, backend, api, model, payload):
+    def _chat_search_request(self, backend, api, model, payload, turn=None):
         if backend == "openai":
-            conn, resp = openai_client.open_chat(
-                api, payload, timeout=openai_client.chat_timeout(api))
+            conn, resp = openai_client.open_webui_chat(
+                api, payload, timeout=openai_client.chat_timeout(api), turn=turn)
         else:
             conn, resp = ollama.open_chat(payload, timeout=600)
         try:
             raw = resp.read().decode("utf-8", errors="replace")
             if resp.status < 200 or resp.status >= 300:
                 raise ValueError(f"模型返回 HTTP {resp.status}：{raw[:500]}")
-            data = json.loads(raw)
+            data = openai_client.webui_completion(api, model, raw, turn)
         finally:
             try:
                 conn.close()
@@ -2019,8 +2053,9 @@ class Handler(BaseHTTPRequestHandler):
                                "info": {"backend": backend, "tools": len(tools)}})
             payload = self._chat_search_payload(
                 backend, api, model, msgs, tools, body)
+            turn = openai_responses.Turn() if openai_models.responses(api, model) else None
             data, message = self._chat_search_request(
-                backend, api, model, payload)
+                backend, api, model, payload, turn)
             usage_total = _usage_from_obj(data) or usage_total
             content = str(message.get("content") or "")
             reasoning = str(message.get("reasoning_content") or "")
@@ -2064,7 +2099,7 @@ class Handler(BaseHTTPRequestHandler):
                 payload = self._chat_search_payload(
                     backend, api, model, msgs, [], body)
                 data, message = self._chat_search_request(
-                    backend, api, model, payload)
+                    backend, api, model, payload, turn)
                 usage_total = _usage_from_obj(data) or usage_total
                 content = str(message.get("content") or "")
                 reasoning = str(message.get("reasoning_content") or "")
@@ -2201,7 +2236,7 @@ class Handler(BaseHTTPRequestHandler):
             payload["max_completion_tokens"] = body["max_completion_tokens"]
         elif body.get("max_tokens") is not None:
             payload["max_tokens"] = body["max_tokens"]
-        else:
+        elif openai_send_output_budget(api, model):
             payload["max_tokens"] = output_budget
         thinking_info = openai_model_thinking(api, model) if "thinking" in body else {}
         level = _thinking_level(body.get("thinking"), thinking_info)
@@ -2248,7 +2283,10 @@ class Handler(BaseHTTPRequestHandler):
             self._sse("meta", {"model": f"{api['name']}/{model}", "config": f"{api['name']}/{model}",
                                "info": {"backend": "openai",
                                         "thinking": level not in ("off", "default")}})
-            for obj in ollama.iter_sse(resp):
+            for obj in _model_events(api, model, resp):
+                if openai_models.responses(api, model) and obj.get("error"):
+                    self._sse("error", {"error": str(obj["error"])})
+                    return
                 part = _usage_from_obj(obj)
                 if part:
                     usage_total = part
@@ -2271,8 +2309,12 @@ class Handler(BaseHTTPRequestHandler):
                 if totals:
                     done["session_usage"] = totals
             self._sse("done", done)
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
+        except OSError as exc:
+            if openai_models.responses(api, model):
+                try:
+                    self._sse("error", {"error": f"OpenAI 连接中断：{exc}"})
+                except OSError:
+                    pass
         except Exception as e:
             try:
                 self._sse("error", {"error": f"{type(e).__name__}: {e}"})
@@ -2526,7 +2568,8 @@ class Handler(BaseHTTPRequestHandler):
         model_name = str(body.get("model") or "").strip()
         if not api_id or not model_name:
             return self._err(400, "缺少 api_id 或 model")
-        if not find_openai_api(api_id):
+        api = find_openai_api(api_id)
+        if not api:
             return self._err(404, "API 配置不存在")
         raw = body.get("override")
         if not isinstance(raw, dict):
@@ -2568,6 +2611,8 @@ class Handler(BaseHTTPRequestHandler):
                 ov["reasoning_efforts"] = clean
         elif "reasoning_efforts" in raw and efforts is None:
             ov["reasoning_efforts"] = None
+        if openai_models.responses(api, model_name) and "reasoning_efforts" in ov:
+            ov["reasoning_configured"] = True
 
         try:
             per_api = save_model_override(api_id, model_name, ov)
@@ -2577,7 +2622,7 @@ class Handler(BaseHTTPRequestHandler):
         status = load_openai_status()
         entry = status.get(api_id) or {}
         base = entry.get("detected") or entry.get("models") or []
-        models = apply_model_overrides({"id": api_id, "model_overrides": per_api}, base)
+        models = apply_model_overrides({**api, "model_overrides": per_api}, base)
         if entry:
             status[api_id] = dict(entry, detected=base, models=models)
             save_openai_status(status)
@@ -2614,10 +2659,11 @@ class Handler(BaseHTTPRequestHandler):
             api = find_openai_api(api_id)
             if not api:
                 return self._err(400, "API 服务不存在，请先在 API 页保存")
-            allowed = {m.get("name") for m in openai_models_for(api)
+            allowed = {m.get("name"): m for m in openai_models_for(api)
                        if m.get("tool_use") != "none"}
             if upstream not in allowed:
                 return self._err(400, "这个 API 模型明确不支持工具调用")
+            vision = "image" in (allowed[upstream].get("input_modalities") or [])
             try:
                 openai_client.api_key(api)
             except Exception as e:
@@ -2628,9 +2674,12 @@ class Handler(BaseHTTPRequestHandler):
         elif model.startswith("cli:"):
             try:
                 cli_info = cli_client.model_info(model)
+                if cli_info.get("tool_use") == "none":
+                    return self._err(400, "这个 CLI 模型未启用工具调用")
             except ValueError as exc:
                 return self._err(400, str(exc))
             backend = "cli"
+            vision = "image" in (cli_info.get("input_modalities") or [])
             tag = model
             model_label = cli_info["label"]
         else:
@@ -2638,6 +2687,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(400, "Agent 只支持 Ollama 模型或 API 服务")
             tag = ollama.model_tag(model)
             caps = set(ollama.model_capabilities(tag))
+            vision = "vision" in caps
             if "tools" not in caps or not (caps & {"completion", "chat"}):
                 return self._err(400, "这个 Ollama 模型不支持工具调用")
             backend = "ollama"
@@ -2666,25 +2716,34 @@ class Handler(BaseHTTPRequestHandler):
         tool_errors = []
         agent_runtime = None
         try:
+            session_id = _session_id(body.get("session_id")) or _session_id(body.get("id"))
+            # 等上一轮完成中断落盘。先确定会话归属，让权限检查和实际工具调用使用同一工作区。
+            agent_runtime = _agent_runtime_register(session_id)
+            session = load_session(session_id) if session_id else None
+            workspace = permissions.resolve_workspace(body.get("workspace_id"), session_id, session)
+            wid = workspace["id"]
+            workspace_path = workspace["path"]
+            agent_meta = permissions.agent_meta(session_id, workspace)
             selected = body.get("tools")
-            selected_names = None
-            if isinstance(selected, list) and selected:
-                selected_names = {str(x) for x in selected}
+            # MCP 工具可以全部取消勾选，工作区权限查询仍走独立的控制路径。
+            selected_names = {str(x) for x in selected} if isinstance(selected, list) else set()
             # local_tools 缺省表示兼容旧前端：默认挂载全部内置工具；
             # 显式传 [] 表示用户在工具列表里关掉了全部内置工具。
             local_requested = body.get("local_tools")
             if not isinstance(local_requested, list):
                 local_requested = None
             local_defs = agent_tools.definitions_for(local_requested)
-            qq_key = str(body.get("qq_reply_key") or "")
-            qq_wid = str(body.get("workspace_id") or "")
-            qq_sid = _session_id(body.get("session_id"))
-            if qq_key and qq_service.QQ.file_sender(qq_key, qq_wid, qq_sid):
+            if not vision:
+                local_defs = [t for t in local_defs if t["function"]["name"] != agent_tools.READ_IMAGE]
+            qq_key = str(body.get("qq_reply_key") or "") if wid.startswith("qq-") else ""
+            if qq_key and qq_service.QQ.file_sender(qq_key, wid, session_id):
                 local_defs = [*local_defs, qq_service.SEND_FILE_TOOL]
             # qq_send_reply 是 QQ 回合的固定内置工具，不能依赖本轮运行时的
             # send_text 回调是否已经登记；模型必须先能看到工具声明。
             if qq_key:
                 local_defs = [*local_defs, qq_service.QQ_SEND_REPLY_TOOL]
+            local_candidates = local_defs
+            local_defs = permissions.allowed_local_tools(local_candidates, agent_meta, tool_errors)
             current_catalog_names = []
             # 本轮运行期间的 MCP 工具目录基线：下一 step 发现新增/删除时，
             # 立即把更新注入当前 messages，而不是等下一轮会话。
@@ -2745,14 +2804,8 @@ class Handler(BaseHTTPRequestHandler):
                 ((tool.get("function") or {}).get("name") or "")
                 if isinstance(tool, dict) else ""))
             current_catalog_names = sorted(set(current_catalog_names))
-            current_selection = sorted(
-                str(x) for x in (selected_names or set()) if str(x).strip())
+            current_selection = sorted(x for x in selected_names if x.strip())
             server_label = _mcp_servers_label(server_entries)
-            session_id = _session_id(body.get("session_id")) or _session_id(body.get("id"))
-            # 先等旧请求完成中断上下文落盘，再读取 model_history；否则同会话
-            # 停止后立刻发下一条会读到旧检查点，看起来像“中断段丢了”。
-            agent_runtime = _agent_runtime_register(session_id)
-            session = load_session(session_id) if session_id else None
 
             # DSH 在 DeepSeek Messages 协议里用 defer_loading/tool_addition
             # 保留工具前缀；Chat Completions 没有该协议。这里用会话级工具
@@ -2769,6 +2822,15 @@ class Handler(BaseHTTPRequestHandler):
                 return json.dumps(value, ensure_ascii=False, sort_keys=True,
                                   separators=(",", ":"))
 
+            def _same_local_tools(snapshot):
+                # 旧快照和中断检查点都不能重新引入已撤权或被取消勾选的内置工具。
+                routes = snapshot.get("routes")
+                if not isinstance(routes, dict):
+                    return False
+                return {n for n, r in routes.items() if isinstance(r, dict)
+                        and r.get("server_id") == agent_tools.LOCAL_SERVER_ID} == {
+                            item["function"]["name"] for item in local_defs}
+
             def _snapshot_reuse():
                 if not session_tool_snapshot:
                     return False
@@ -2780,11 +2842,7 @@ class Handler(BaseHTTPRequestHandler):
                     return False
                 if tool_errors:
                     # 服务器暂时不可用不等于工具被删除：保留旧声明，等恢复。
-                    # 内置工具的可用性独立于 MCP，尤其是仅在有效 QQ 回复中挂载的发送文件。
-                    return {n for n, r in snap_routes.items() if isinstance(r, dict)
-                            and r.get("server_id") == agent_tools.LOCAL_SERVER_ID} == {
-                                n for n, r in allowed_tool_server.items()
-                                if r.get("server_id") == agent_tools.LOCAL_SERVER_ID}
+                    return _same_local_tools(session_tool_snapshot)
                 return (_json_signature(snap_tools) == _json_signature(tools) and
                         _json_signature(snap_routes) ==
                         _json_signature(allowed_tool_server))
@@ -2878,7 +2936,7 @@ class Handler(BaseHTTPRequestHandler):
                     try:
                         conn, resp = _open_chat_stream(
                             api, request_payload,
-                            timeout=openai_client.chat_timeout(api))
+                            timeout=openai_client.chat_timeout(api), turn=responses_turn)
                         # _open_chat_stream 正常返回时也可能带着 429/5xx；
                         # 这里统一转成可重试异常，避免外层只显示一次错误。
                         if resp.status == 429 or resp.status >= 500:
@@ -2955,6 +3013,7 @@ class Handler(BaseHTTPRequestHandler):
                 # QQ 回复工具和 MCP 按本轮重建，不能从中断前的旧目录恢复收发能力。
                 if (isinstance(cp_tool_snapshot, dict) and
                         not qq_key and
+                        _same_local_tools(cp_tool_snapshot) and
                         qq_service.SEND_FILE_NAME not in (cp_tool_snapshot.get("routes") or {}) and
                         _json_signature(cp_tool_snapshot) !=
                         _json_signature(tool_snapshot)):
@@ -2963,6 +3022,12 @@ class Handler(BaseHTTPRequestHandler):
                     allowed_tool_server = dict(
                         tool_snapshot.get("routes") or {})
                     allowed_names = set(allowed_tool_server)
+            # 先完成会话/检查点恢复，快照始终保留全量工具。只投影官方 OpenAI 的请求。
+            search = webui_openai_tools.ToolSearch() if openai_models.official(api) else None
+            responses_turn = (openai_responses.Turn(search)
+                              if openai_models.responses(api, tag) else None)
+            if search:
+                tools = search.project(tools, allowed_tool_server)
             stored_history = (session.get("model_history")
                               if isinstance(session, dict) else None)
             first_request = not (isinstance(stored_history, list) and stored_history)
@@ -2985,20 +3050,6 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 msgs = merge_session_history(
                     session_id, msgs, body.get("history_start"))
-            reg = load_workspace_registry()
-            wid = ""
-            if session:
-                # 会话一旦保存，工作区以会话归属为准，避免页面切换后把工具 cwd 带错。
-                wid = str(session.get("workspace_id") or "")
-            if not wid:
-                wid = str(body.get("workspace_id") or "").strip()
-            requested = str(body.get("workspace_id") or "")
-            if requested.startswith("qq-") and QQ_SPACES.owns(requested, session_id):
-                # 旧版 QQ 的首个会话仍记录着手选的 Agent 工作区。
-                wid = requested
-            if wid.startswith("qq-") and not QQ_SPACES.owns(wid, session_id):
-                raise ValueError("QQ 会话与工作区不匹配")
-            workspace = find_workspace(wid) or default_workspace(reg)
             if wid.startswith("qq-") and not body.get("compact"):
                 turn = qq_service.QQTurn(wid, session_id)
                 history = list((session or {}).get("history") or [])
@@ -3184,7 +3235,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "server": server_label,
                                    "servers": [s.get("name") or s.get("id")
                                                for s in server_entries],
-                                   "tools": len(tools), "thinking": thinking,
+                                   "tools": len(allowed_names), "thinking": thinking,
                                    "tool_errors": tool_errors,
                                    "backend": backend})
                 self._sse("context", {"used": after, "total": ctx,
@@ -3193,11 +3244,6 @@ class Handler(BaseHTTPRequestHandler):
                     "before": before, "after": after,
                     "removed": max(0, before - after)}})
                 return
-            agent_meta = {
-                "dsh/sessionId": session_id or ("adhoc-" + uuid.uuid4().hex),
-                "dsh/agentId": "dlqq-llm-agent",
-                "dsh/workspace": workspace.get("path") or _default_workspace_dir(),
-            }
             last_user = None
             for item in reversed(msgs):
                 if isinstance(item, dict) and item.get("role") == "user":
@@ -3228,7 +3274,6 @@ class Handler(BaseHTTPRequestHandler):
             tools_schema_changed = (
                 (session or {}).get("tools_schema_hash") != tools_schema_hash)
             model_history = stored_history
-            workspace_path = workspace.get("path") or _default_workspace_dir()
             try:
                 last_tc = float(session.get("last_time_context") or 0) \
                     if isinstance(session, dict) else 0.0
@@ -3360,7 +3405,7 @@ class Handler(BaseHTTPRequestHandler):
                                "server": server_label,
                                "servers": [s.get("name") or s.get("id")
                                            for s in server_entries],
-                               "tools": len(tools), "thinking": thinking,
+                               "tools": len(allowed_names), "thinking": thinking,
                                "tool_errors": tool_errors,
                                "backend": backend})
             for item in reversed(msgs):
@@ -3428,9 +3473,9 @@ class Handler(BaseHTTPRequestHandler):
                 nonlocal tools, allowed_tool_server, allowed_names
                 nonlocal tool_snapshot, tool_catalog_names, current_selection
                 nonlocal selected_names, tools_definition_text, tools_schema_hash
-                if not server_clients:
+                if not server_clients and not local_candidates:
                     return False
-                old_tools = list(tools)
+                old_tools = list((tool_snapshot.get("tools") or []) if search else tools)
                 old_routes = dict(allowed_tool_server)
                 old_by_name = {}
                 for tool in old_tools:
@@ -3524,10 +3569,8 @@ class Handler(BaseHTTPRequestHandler):
                                 final_routes[public_name] = route
                                 used_names.add(public_name)
 
-                # 内置工具不属于任何 MCP 服务器；实时刷新只能重建 MCP 部分，
-                # 必须把当前勾选的内置工具重新接回去，否则模型会在下一步
-                # 收到“工具被移除”。
-                for tool in local_defs:
+                # 勾选项保持不变，每个模型步骤重新检查工作区权限，支持运行中升降权。
+                for tool in permissions.allowed_local_tools(local_candidates, agent_meta, tool_errors):
                     fn = tool.get("function") if isinstance(tool, dict) else None
                     local_name = str((fn or {}).get("name") or "").strip()
                     if not local_name or local_name in final_by_name:
@@ -3573,6 +3616,8 @@ class Handler(BaseHTTPRequestHandler):
                 }
                 if isinstance(session, dict):
                     session["tool_snapshot"] = tool_snapshot
+                if search:
+                    tools = search.project(tools, allowed_tool_server)
                 tools_definition_text = json.dumps(
                     sorted(tools, key=lambda t: str(
                         ((t.get("function") or {}).get("name") or "")
@@ -3592,7 +3637,7 @@ class Handler(BaseHTTPRequestHandler):
                             "content": catalog_message["content"],
                             "added": True,
                             "tag": "工具更新",
-                            "note": "Agent 运行中检测到 MCP 工具目录变化，"
+                                    "note": "Agent 运行中检测到可用工具变化，"
                                     "已在当前步骤立即注入；新增工具自动启用，"
                                     "移除工具不再声明。",
                         }]})
@@ -3874,9 +3919,9 @@ class Handler(BaseHTTPRequestHandler):
                     context_total = openai_model_context(api, upstream)
                 elif backend == "ollama":
                     context_total = ollama.model_context(tag) or context_total
-                elif cli_info.get("context"):
-                    context_total = cli_info["context"]
-                    output_budget = min(output_budget, context_total // 4)
+                elif backend == "cli":
+                    context_total = cli_info.get("usable_context") or cli_info.get("context") or context_total
+                    output_budget = cli_info.get("output") or min(output_budget, context_total // 4)
                     payload["max_tokens"] = output_budget
                 if backend == "openai":
                     compacted = compact_with_progress(
@@ -3927,11 +3972,12 @@ class Handler(BaseHTTPRequestHandler):
                     "model": model,
                 }
                 self._sse("context", last_context_data)
+                payload["messages"] = agent_request_messages(payload["messages"], session_id, vision)
                 if backend == "openai":
+                    if not openai_send_output_budget(api, upstream):
+                        payload.pop("max_tokens", None)
                     payload.update(openai_thinking_payload(
                         thinking_info, thinking, api=api))
-                    payload["messages"] = _resolve_dsh_media_messages(
-                        payload.get("messages"), session_id)
                     try:
                         stream_pair = open_agent_stream_with_retry(payload)
                         if stream_pair is None:
@@ -3956,17 +4002,24 @@ class Handler(BaseHTTPRequestHandler):
                         return
                 elif backend == "cli":
                     qq_turn = getattr(self, "_qq_turn", None)
-                    delta = cli_client.reply(model, messages, tools, agent_cancelled,
+                    last_ping = time.monotonic()
+
+                    def cli_poll():
+                        nonlocal last_ping
+                        if time.monotonic() - last_ping >= 15:
+                            self._sse("keepalive", {})
+                            last_ping = time.monotonic()
+                        return agent_cancelled()
+
+                    delta = cli_client.reply(model, payload["messages"], tools, cli_poll,
                                              body.get("thinking"), source="QQ" if qq_turn else "Agent",
-                                             on_summary=qq_turn.summary if qq_turn else None)
+                                             on_event=self._sse)
                     finish = "tool_calls" if delta.get("tool_calls") else "stop"
                     events = [{"choices": [{"delta": delta, "finish_reason": finish}]}]
                     conn = None
                 else:
                     payload.update(ollama_thinking_payload(
                         ollama.model_thinking(tag), thinking))
-                    payload["messages"] = _resolve_dsh_media_messages(
-                        payload.get("messages"), session_id)
                     conn, resp = ollama.open_chat(payload, timeout=600)
                 if conn is not None and not 200 <= resp.status < 300:
                     raw = resp.read().decode("utf-8", errors="replace")
@@ -3992,7 +4045,8 @@ class Handler(BaseHTTPRequestHandler):
                 stream_error = ""
                 try:
                     if conn is not None:
-                        events = ollama.iter_sse(resp, require_end=wid.startswith("qq-"))
+                        events = _model_events(api, tag, resp, responses_turn,
+                                               require_end=wid.startswith("qq-"))
                     for obj in events:
                         if agent_cancelled():
                             break
@@ -4022,7 +4076,8 @@ class Handler(BaseHTTPRequestHandler):
                         piece = ollama.delta_text(obj)
                         if piece:
                             parts.append(piece)
-                            self._sse("token", {"text": piece})
+                            if backend != "cli" or delta.get("_sent_text") != piece:
+                                self._sse("token", {"text": piece})
                         for tc in delta.get("tool_calls") or []:
                             idx = int(tc.get("index") or 0)
                             slot = calls.setdefault(idx, {
@@ -4036,8 +4091,8 @@ class Handler(BaseHTTPRequestHandler):
                             if fn.get("name"):
                                 if not slot.get("_announced"):
                                     slot["_announced"] = True
-                                    self._sse("tool_pending",
-                                              {"name": fn["name"], "index": idx})
+                                    if backend != "cli" or delta.get("_sent_calls", {}).get(idx) != fn["name"]:
+                                        self._sse("tool_pending", {"name": fn["name"], "index": idx})
                                 slot["function"]["name"] = fn["name"]
                             if fn.get("arguments"):
                                 slot["function"]["arguments"] += fn["arguments"]
@@ -4121,41 +4176,74 @@ class Handler(BaseHTTPRequestHandler):
                     checkpoint_agent_runtime()
                     round_results = []
                     touched_paths = []
+                    image_count = 0
+                    # 当前批次只能执行生成请求时已加载的工具，检索结果从下一步起生效。
+                    offered = ({t["function"]["name"] for t in tools}
+                               if search and search.catalog else None)
                     for i, call in enumerate(call_list):
                         fn = call.get("function") or {}
                         name = str(fn.get("name") or "")
                         raw_args = fn.get("arguments") or "{}"
+                        invalid_args = False
                         try:
                             args = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
                             if not isinstance(args, dict):
+                                invalid_args = True
                                 args = {}
                         except ValueError:
+                            invalid_args = True
                             args = {}
-                        touched_paths.extend(_touched_paths_from_tool_args(args))
+                        image_ref = preview = ""
+                        searching = offered is not None and name == webui_openai_tools.SEARCH
+                        if name != agent_tools.READ_IMAGE and not searching:
+                            touched_paths.extend(_touched_paths_from_tool_args(args))
                         raw_name = name
                         tool_server_id = ""
                         tool_server = None
                         self._sse("tool", {"name": name, "arguments": args,
                                            "index": indexes[i]})
-                        if name not in allowed_names or name not in allowed_tool_server:
+                        if search and invalid_args:
+                            text, is_error = "OpenAI 工具参数必须是完整的 JSON 对象，未执行。", True
+                        elif searching:
+                            text, is_error = search.run(args, call["id"])
+                            tools = search.definitions()
+                        elif name not in allowed_names or name not in allowed_tool_server:
                             text = f"工具不存在：{name}"
+                            is_error = True
+                        elif offered is not None and name not in offered:
+                            text = f"工具尚未加载，请先用 tool_search 搜索 {name}，再调用。"
                             is_error = True
                         else:
                             route = allowed_tool_server.get(name) or {}
                             tool_server_id = route.get("server_id")
                             raw_name = route.get("raw_name") or name
                             if tool_server_id == agent_tools.LOCAL_SERVER_ID:
-                                # Agent 内置工具（RAGFlow）直接在当前 WebUI
+                                # Agent 内置工具直接在当前 WebUI
                                 # 进程执行，不经过 MCP 进程。
                                 started_tool_calls.add(str(call.get("id") or ""))
                                 save_agent_started_calls(
                                     session_id, started_tool_calls)
-                                if name == qq_service.SEND_FILE_NAME:
+                                # 在执行前再检查一次，覆盖流式生成期间或同批工具中的降权。
+                                denial = ("" if qq_key and name == qq_service.QQ_SEND_REPLY_NAME
+                                          else permissions.local_denial(agent_meta))
+                                if denial:
+                                    text, is_error = denial, True
+                                elif name == agent_tools.READ_IMAGE:
+                                    try:
+                                        if image_count >= 4:
+                                            raise ValueError("每步最多读取 4 张图片")
+                                        text, fmt, raw = agent_tools.read_image(args, workspace_path, vision)
+                                        image_ref, preview = save_read_image(session_id, fmt, raw)
+                                        image_count += 1
+                                        is_error = False
+                                    except (ValueError, OSError) as exc:
+                                        text, is_error = f"读取图片失败：{exc}", True
+                                elif name == qq_service.SEND_FILE_NAME:
                                     text, is_error = qq_service.QQ.send_workspace_file(
-                                        qq_key, qq_wid, qq_sid, args)
+                                        qq_key, wid, session_id, args)
                                 elif name == qq_service.QQ_SEND_REPLY_NAME:
                                     text, is_error = qq_service.QQ.send_qq_reply(
-                                        qq_key, qq_wid, qq_sid, args)
+                                        qq_key, wid, session_id, args)
                                 else:
                                     text, is_error = agent_tools.execute(name, args)
                             else:
@@ -4182,6 +4270,8 @@ class Handler(BaseHTTPRequestHandler):
                                             raw_name, args, meta=agent_meta)
                                         text = mcp_client.tool_result_text(result)
                                         is_error = bool(result.get("isError")) if isinstance(result, dict) else False
+                                        if not is_error and raw_name == permissions.SET_TOOL:
+                                            permissions.notify_change(wid, session_id)
                                     except Exception as e:
                                         text = f"MCP 工具调用失败：{type(e).__name__}: {e}"
                                         is_error = True
@@ -4189,12 +4279,16 @@ class Handler(BaseHTTPRequestHandler):
                                         # 不等下一次工具调用或监控轮询。
                                         if tool_server:
                                             mcp_mark_unhealthy(tool_server.get("id"), text)
-                        self._sse("tool_result", {"name": name, "text": text,
+                        self._sse("tool_result", {"name": name, "text": text + "\n" + preview if preview else text,
                                                    "index": indexes[i],
                                                    "is_error": is_error})
+                        result_content = text
+                        if image_ref:
+                            result_content = [{"type": "text", "text": text},
+                                              {"type": "image_url", "image_url": {"url": image_ref}}]
                         messages.append({"role": "tool",
                                          "tool_call_id": call.get("id") or f"call_{i}",
-                                         "content": text})
+                                         "content": result_content})
                         round_results.append((name, text))
                         # 构建/下载类工具可能触发 MCP 服务重启；下一步模型请求
                         # 前先等 ping 恢复，避免立刻调用工具时报“连接失败”。

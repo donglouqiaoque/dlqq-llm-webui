@@ -16,6 +16,8 @@ import common
 import cli_client
 import ollama_client as ollama
 import openai_client
+import openai_models
+import openai_responses
 
 from webui_state import *  # noqa: F401,F403
 from webui_sessions import *  # noqa: F401,F403
@@ -24,7 +26,7 @@ def agent_models():
     out = []
     for api in load_openai_apis():
         for model in openai_models_for(api):
-            if model.get("kind") == "embedding":
+            if model.get("kind") in ("embedding", "special"):
                 continue
             if model.get("tool_use") == "none":
                 continue
@@ -45,7 +47,7 @@ def agent_models():
                         "thinking": model.get("thinking") or
                                     {"supported": None, "values": None,
                                      "default": "off", "mode": "unknown"}})
-    return out + cli_client.models()
+    return out + [m for m in cli_client.models() if m.get("tool_use") != "none"]
 def list_configs():
     out = []
     d = os.path.join(ROOT, "properties")
@@ -179,7 +181,8 @@ def apply_model_overrides(api, models):
         overrides = load_model_overrides().get(api.get("id") or "", {})
     out = []
     for raw in models:
-        model = dict(raw)
+        # 老缓存可能只有 /models 的 ID，读取时也补齐规格，不改写检测文件。
+        model = openai_models.apply_profile(api, raw)
         ov = overrides.get(model.get("name") or "")
         if isinstance(ov, dict):
             for key in ("context", "output"):
@@ -199,6 +202,13 @@ def apply_model_overrides(api, models):
                     model["input_modalities"] = list(dict.fromkeys(vals))
             if "reasoning_efforts" in ov:
                 efforts = ov["reasoning_efforts"]
+                if openai_models.responses(api, model["name"]) and not ov.get("reasoning_configured"):
+                    # 旧表单只改输出也写入 null。只补全旧版整组标准档位，保留自选子集。
+                    preset = model.get("reasoning_efforts") or {}
+                    legacy = {"off": None, "low": "low", "medium": "medium",
+                              "high": "high", "xhigh": "xhigh"}
+                    if efforts is None or (efforts == legacy and preset == {**legacy, "max": "max"}):
+                        efforts = preset or None
                 model["reasoning_efforts"] = efforts
                 model["thinking"] = dict(model.get("thinking") or {},
                                          supported=bool(efforts), values=list(efforts or {}))
@@ -350,6 +360,8 @@ def openai_model_thinking(api, model):
             info = dict(item.get("thinking") or {})
             if item.get("reasoning_efforts"):
                 info["reasoning_efforts"] = item.get("reasoning_efforts")
+                if openai_models.official(api) and openai_models.supports_none(model):
+                    info["off_value"] = "none"
             return info
     return {}
 
@@ -379,6 +391,14 @@ def openai_output_budget(api, model):
     output = openai_model_output(api, model)
     # 单轮输出不能超过上下文；给输入至少保留一半空间。
     return min(output, max(1024, context // 2))
+
+
+def openai_send_output_budget(api, model):
+    """官方模型未公布输出上限时，保留本地估算，但不把估算值当成接口参数。"""
+    if not openai_models.official(api):
+        return True
+    return any(m.get("name") == model and not m.get("output_default", True)
+               for m in openai_models_for(api))
 
 
 def _context_strip_images(value):
@@ -982,8 +1002,10 @@ class ChatStreamError(Exception):
         self.body = body or ""
 
 
-def _open_chat_stream(api, payload, timeout):
+def _open_chat_stream(api, payload, timeout, turn=None):
     """请求流式 usage；代理不支持 stream_options 时自动去掉重试一次。"""
+    if openai_models.responses(api, payload["model"]):
+        return openai_client.open_webui_chat(api, payload, timeout=timeout, turn=turn)
     data = dict(payload)
     want_usage = not openai_client.is_ollama_api(api)
     if want_usage:
@@ -1001,6 +1023,12 @@ def _open_chat_stream(api, payload, timeout):
             return conn, resp
         raise ChatStreamError(resp.status, raw)
     return conn, resp
+
+
+def _model_events(api, model, resp, turn=None, require_end=False):
+    if openai_models.responses(api, model):
+        return openai_responses.events(ollama.iter_sse(resp), turn)
+    return ollama.iter_sse(resp, require_end=require_end)
 
 
 
@@ -1148,9 +1176,12 @@ def _summary_history(api, upstream, old_messages, max_output=65536,
     """用原请求前缀 + 旧历史 + 末尾压缩指令生成摘要，尽量复用 prompt cache。"""
     if not api or not old_messages:
         return ""
+    if openai_models.official(api):
+        max_output = min(max_output, openai_output_budget(api, upstream))
     old = []
     for group in old_messages:
         old.extend(group)
+    old = agent_request_messages(old, "", False)
     instruction = {
         "role": "user",
         "content": (
@@ -1197,12 +1228,13 @@ def _summary_history(api, upstream, old_messages, max_output=65536,
         if context > 0:
             payload_messages = _trim_for_context(
                 payload_messages, context, max_output, scale=scale)
-    payload = {"model": upstream, "stream": False,
-               "messages": payload_messages, "max_tokens": max_output}
+    payload = {"model": upstream, "stream": False, "messages": payload_messages}
+    if openai_send_output_budget(api, upstream):
+        payload["max_tokens"] = max_output
     if tools:
         payload["tools"] = tools
     try:
-        conn, resp = openai_client.open_chat(
+        conn, resp = openai_client.open_webui_chat(
             api, payload, timeout=openai_client.chat_timeout(api))
         try:
             raw = resp.read().decode("utf-8", errors="replace")
@@ -1210,7 +1242,7 @@ def _summary_history(api, upstream, old_messages, max_output=65536,
             conn.close()
         if resp.status < 200 or resp.status >= 300:
             return ""
-        data = json.loads(raw)
+        data = openai_client.webui_completion(api, upstream, raw)
         choice = (data.get("choices") or [{}])[0]
         # DSH 对 max-token 截断的摘要 fail closed，避免把不完整 checkpoint 注入。
         if choice.get("finish_reason") == "length":
@@ -1632,6 +1664,8 @@ def openai_thinking_payload(info, level, api=None):
         return {}
     if isinstance(efforts, dict):
         if level == "off":
+            if info.get("off_value") and "off" in efforts:
+                return {"reasoning_effort": info["off_value"]}
             return {"thinking": {"type": "disabled"}} if deepseek else {}
         if level in efforts:
             value = efforts[level]
@@ -1676,7 +1710,7 @@ def list_chat_configs(include_api=True):
     if include_api:
         for api in load_openai_apis():
             for model in openai_models_for(api):
-                if model.get("kind") == "embedding":
+                if model.get("kind") in ("embedding", "special"):
                     continue
                 out.append({"name": openai_model_name(api, model["name"]),
                             "model": model["name"],
@@ -1707,6 +1741,8 @@ def list_service_configs():
                     "backend": "local", "kind": "chat"})
     for api in load_openai_apis():
         for model in openai_models_for(api):
+            if model.get("kind") == "special":
+                continue
             out.append({"name": openai_model_name(api, model["name"]),
                         "model": model["name"],
                         "label": f"{api['name']}/{model['name']}",
@@ -1726,7 +1762,7 @@ def list_service_configs():
             "context": model.get("context") or 1000000,
             "context_default": not model.get("context"),
             "output": model.get("output") or 256000,
-            "output_default": True,
+            "output_default": model.get("output_default", True),
             "tool_use": model.get("tool_use") or "unknown",
             "thinking": model.get("thinking") or {},
         })

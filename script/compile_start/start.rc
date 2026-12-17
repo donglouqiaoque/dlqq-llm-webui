@@ -11,5 +11,23 @@
  * RULE: keep this file ASCII-only.
  */
 
+#include <windows.h>
+#include "resource.h"
+
 /* Resource id 1 is the primary application icon shown by Explorer. */
 1 ICON "logo.ico"
+
+/* Localized strings are set by port_dialog in start.c. */
+IDD_PORT DIALOGEX 0, 0, 282, 111
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+EXSTYLE WS_EX_TOPMOST | WS_EX_APPWINDOW
+CAPTION "WebUI"
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    LTEXT "", IDC_EXE_PATH, 12, 10, 258, 13, SS_PATHELLIPSIS | SS_NOPREFIX
+    LTEXT "", IDC_PORT_ERROR, 12, 28, 258, 19
+    LTEXT "", IDC_PORT_LABEL, 12, 55, 62, 14
+    EDITTEXT IDC_PORT_INPUT, 78, 50, 192, 20, ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON "OK", IDOK, 138, 81, 62, 20
+    PUSHBUTTON "Cancel", IDCANCEL, 208, 81, 62, 20
+END

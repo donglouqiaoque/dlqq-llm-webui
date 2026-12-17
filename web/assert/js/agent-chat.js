@@ -601,6 +601,14 @@ async function agentSend(options) {
             continue;
           }
           if (turnPhase !== 'answer') setTurnPhase('answer', '');
+          if (data.commentary) {
+            const progress = agentEnsureAnswer(out, true);
+            progress.body.dataset.commentary = '1';
+            progress.raw = progress.body.dataset.raw = data.text;
+            flushStreamMarkdown(progress.body, progress.raw);
+            agentScrollIf(stick);
+            continue;
+          }
           acc += data.text || '';
           const a = agentEnsureAnswer(out);
           a.raw += data.text || '';
@@ -615,7 +623,7 @@ async function agentSend(options) {
           acc = data.text || acc;
           const a = out.answers[out.answers.length - 1];
           if (data.text) {
-            const answer = a || agentEnsureAnswer(out);
+            const answer = a && !a.body.dataset.commentary ? a : agentEnsureAnswer(out);
             answer.raw = data.text;
           }
           flushAgentAnswers(out, true);
@@ -639,7 +647,7 @@ async function agentSend(options) {
           sawError = true;
           setTurnPhase('ended', '');
           out.failed = true;
-          const a = agentEnsureAnswer(out);
+          const a = agentEnsureAnswer(out, true);
           a.raw = '错误：' + (data.error || '未知错误');
           flushStreamMarkdown(a.body, a.raw);
           agentScrollIf(stick);
@@ -743,7 +751,7 @@ function thinkingAvailable(info) {
   if (!info || info.supported === false) return false;
   if (info.reasoning_efforts && Object.keys(info.reasoning_efforts).length) return true;
   if (Array.isArray(info.values) && info.values.length) return true;
-  return info.supported === true;
+  return false;
 }
 
 function fillThinkingSelect(select, info) {
@@ -753,19 +761,15 @@ function fillThinkingSelect(select, info) {
     select.innerHTML = '';
     return;
   }
-  let values = info.reasoning_efforts && typeof info.reasoning_efforts === 'object'
+  let values = info.reasoning_efforts && Object.keys(info.reasoning_efforts).length
     ? Object.keys(info.reasoning_efforts)
     : (Array.isArray(info.values) ? info.values.map(String) : []);
+  values = [...new Set(values.filter(v => v && v !== 'default'))];
   if (!values.length) {
-    if (info.supported === true) values = ['off', 'low', 'medium', 'high'];
-    else {
-      select.innerHTML = '';
-      return;
-    }
+    select.innerHTML = '';
+    return;
   }
-  values = [...new Set(values.filter(Boolean))];
   // Default 表示不传思考等级，总是放在第一项，和 DSH 的模型菜单一致。
-  if (values.includes('default')) values = values.filter(v => v !== 'default');
   values.unshift('default');
   select.replaceChildren(...values.map(v => new Option(thinkingLabel(v), v)));
   select.value = old && values.includes(old) ? old : 'default';
@@ -845,8 +849,10 @@ function statusContextValues(kind) {
   const data = isChat ? CHAT_CONTEXT_DATA
     : (isQq ? (typeof QQ_CONTEXT_DATA !== 'undefined' ? QQ_CONTEXT_DATA : null)
       : AGENT_CONTEXT_DATA);
-  const total = Number(data ? data.total : (c.context || 1000000)) || 1000000;
-  const output = Number(data ? data.output : (c.output || 256000)) || 0;
+  const cli = c.backend === 'cli';
+  const total = Number(cli && c.usable_context || data?.total || c.context || 1000000);
+  const output = cli ? c.output || Math.min(256000, Math.floor(total / 4))
+    : Number(data ? data.output : (c.output || 256000)) || 0;
   let used = data ? Math.max(0, Number(data.used) || 0) : 0;
   if (!data) {
     used = isChat ? estimateMessagesTokens(HISTORY) : 0;
@@ -859,7 +865,7 @@ function statusContextValues(kind) {
     }
   }
   return {
-    used, total, output,
+    used, total, output, cli, window: c.context, maximum: c.max_context,
     contextDefault: c.context_default !== false,
     outputDefault: c.output_default !== false,
   };
@@ -894,9 +900,11 @@ function openStatusDetail(kind, anchor, which) {
     const pct = Math.max(0, Math.min(100, v.used / v.total * 100));
     pop.appendChild(el('div', 'pophead', '上下文占用'));
     detail.innerHTML =
-      `已用 <b>${contextLabel(v.used, false)}</b> / 上限 ` +
+      `已用 <b>${contextLabel(v.used, false)}</b> / ${v.cli ? '可用' : '上限'} ` +
       `<b>${contextLabel(v.total, v.contextDefault)}</b>（${pct.toFixed(1)}%）<br>` +
-      `输出上限 <b>${contextLabel(v.output, v.outputDefault)}</b><br>` +
+      (v.cli && v.window ? `CLI 窗口 <b>${contextLabel(v.window)}</b>` +
+        (v.maximum ? ` · 目录最大 <b>${contextLabel(v.maximum)}</b>` : '') + '<br>' : '') +
+      `${v.cli ? '输出预算' : '输出上限'} <b>${contextLabel(v.output, v.outputDefault)}</b><br>` +
       `按字符数估算，图片按固定视觉 token 计，不是供应商计费值。`;
   } else if (which === 'cache') {
     pop.appendChild(el('div', 'pophead', '缓存命中'));
@@ -977,12 +985,12 @@ function updateChatContextMeter(extra) {
   const c = selectedChatConfig($('#chatConfig').value) || {};
   if (CHAT_CONTEXT_DATA) {
     renderContextMeter('#chatContextMeter', CHAT_CONTEXT_DATA.used,
-                       CHAT_CONTEXT_DATA.total, CHAT_CONTEXT_DATA.output,
+                       c.usable_context || CHAT_CONTEXT_DATA.total, CHAT_CONTEXT_DATA.output,
                        c.context_default !== false, c.output_default !== false,
                        CHAT_USAGE, CHAT_SESSION_USAGE);
     return;
   }
-  const total = c.context || 1000000;
+  const total = c.usable_context || c.context || 1000000;
   const output = c.output || 256000;
   const used = estimateMessagesTokens(HISTORY) + estimateTextTokens(extra || '');
   renderContextMeter('#chatContextMeter', used, total, output,
@@ -994,12 +1002,12 @@ function updateAgentContextMeter(extra) {
   const m = AGENT_MODELS.find(x => x.name === $('#agentModel').value) || {};
   if (AGENT_CONTEXT_DATA) {
     renderContextMeter('#agentContextMeter', AGENT_CONTEXT_DATA.used,
-                       AGENT_CONTEXT_DATA.total, AGENT_CONTEXT_DATA.output,
+                       m.usable_context || AGENT_CONTEXT_DATA.total, AGENT_CONTEXT_DATA.output,
                        m.context_default !== false, m.output_default !== false,
                        AGENT_USAGE, AGENT_SESSION_USAGE);
     return;
   }
-  const total = m.context || 1000000;
+  const total = m.usable_context || m.context || 1000000;
   const output = m.output || 256000;
   let toolsChars = 0;
   agentSelectedToolObjects().forEach(tool => {

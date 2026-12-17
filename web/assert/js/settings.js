@@ -900,6 +900,9 @@ function bindEvents() {
   es.addEventListener('mcp-status', e => {
     try { applyMcpStatusEvent(JSON.parse(e.data)); } catch (err) { /* 状态刷新不阻断其它事件 */ }
   });
+  es.addEventListener('mcp-permissions', e => {
+    WorkspacePermissions.changed(JSON.parse(e.data).workspace_id);
+  });
   es.addEventListener('qq-log', e => {
     try { qqOnLog(JSON.parse(e.data)); } catch (err) { /* QQ 日志失败不阻断其它事件 */ }
   });
@@ -910,7 +913,10 @@ function bindEvents() {
       /* 标题更新失败不阻断其它事件 */
     }
   });
+  let connectedOnce = false;
   es.addEventListener('open', () => {
+    if (connectedOnce) WorkspacePermissions.changed();
+    connectedOnce = true;
     if ($('#qq').classList.contains('on')) qqRefreshTree().catch(e => qqSetState(e.message, false));
   });
   es.addEventListener('env-raw', e => {

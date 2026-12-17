@@ -7,7 +7,9 @@ HTTP 服务和信号清理集中在这里。
 import argparse
 import json
 import os
+import re
 import secrets
+import socket
 import subprocess
 import sys
 import threading
@@ -35,6 +37,72 @@ class WebUIServer(ThreadingHTTPServer):
     """WebUI 主端口独占：端口被占用时不要静默复用。"""
 
     allow_reuse_address = False
+    reopen_event = None
+    browser_url = ""
+
+    def reopen_requested(self):
+        if self.reopen_event is None or _RESTARTING:
+            return False
+        import _winapi
+        return _winapi.WaitForSingleObject(self.reopen_event, 0) == _winapi.WAIT_OBJECT_0
+
+    def service_actions(self):
+        # 只打开当前后端自己的地址，启动期间收到的通知由自动复位事件保留。
+        if self.reopen_requested():
+            threading.Thread(target=_open_browser, args=(self.browser_url,),
+                             name="webui-reopen", daemon=True).start()
+
+    def server_close(self):
+        super().server_close()
+        if self.reopen_event is not None:
+            import _winapi
+            _winapi.CloseHandle(self.reopen_event)
+            self.reopen_event = None
+
+
+def _open_browser(url):
+    try:
+        webbrowser.open(url)
+    except (OSError, webbrowser.Error) as exc:
+        print(f"[浏览器] 无法打开页面：{exc}", flush=True)
+
+
+def _launcher_server():
+    """接管托盘已经独占绑定的监听套接字。交接出错时禁止另选端口。"""
+    global _RESTART_STATE_FILE
+    if os.name != "nt" or os.environ.get("DLQQ_LAUNCHER") != "tray":
+        return None
+    raw_socket = os.environ.pop("DLQQ_LAUNCHER_SOCKET", "")
+    raw_event = os.environ.pop("DLQQ_LAUNCHER_REOPEN", "")
+    file_id = os.environ.pop("DLQQ_LAUNCHER_ID", "")
+    if not (raw_socket or raw_event or file_id):
+        return None  # 旧版启动器没有传递句柄
+    if not (raw_socket and raw_event and re.fullmatch(r"[0-9a-f]{48}", file_id)):
+        raise RuntimeError("启动器传入的监听信息不完整")
+
+    import _winapi
+    event = int(raw_event, 16)
+    listener = None
+    try:
+        os.set_handle_inheritable(event, False)
+        listener = socket.socket(fileno=int(raw_socket, 16))
+        listener.set_inheritable(False)
+        address = listener.getsockname()
+        if (listener.family != socket.AF_INET or address[0] != "127.0.0.1"
+                or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)):
+            raise RuntimeError("启动器未提供有效的本机监听端口")
+        httpd = WebUIServer(address, Handler, bind_and_activate=False)
+        httpd.socket.close()
+        httpd.socket = listener
+        httpd.server_name, httpd.server_port = address
+        httpd.reopen_event = event
+        _RESTART_STATE_FILE = cache_layout.path(f"runtime/restart-state-{file_id}.json")
+        return httpd
+    except (OSError, RuntimeError, ValueError, OverflowError):
+        if listener is not None:
+            listener.close()
+        _winapi.CloseHandle(event)
+        raise
 
 
 def _consume_restart_state():
@@ -73,7 +141,7 @@ def _write_restart_state():
     path = _RESTART_STATE_FILE
     tmp = path + f".tmp.{os.getpid()}"
     try:
-        os.makedirs(CACHE_DIR, exist_ok=True)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
             f.flush()
@@ -172,6 +240,7 @@ def bind_port(host, want):
 
 
 def main():
+    global _HTTPD, _SERVER_HOST
     ap = argparse.ArgumentParser(description="dlqq-llm 本地 WebUI")
     ap.add_argument("--port", type=int, default=0,
                     help="端口，默认 49134；被占用时会询问新端口")
@@ -179,27 +248,36 @@ def main():
     ap.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
     a = ap.parse_args()
 
+    # 先确认监听成功，再执行数据升级、缓存清理和 MCP 等启动工作。
+    httpd = _launcher_server()
+    restart_state = _consume_restart_state()
+    if httpd is not None:
+        a.host, port = httpd.server_address
+    else:
+        if restart_state:
+            if not a.port:
+                a.port = restart_state["port"]
+            if a.host == "127.0.0.1":
+                a.host = restart_state["host"]
+        httpd, port = bind_port(a.host, a.port or 49134)
+    # 旧页面只能接回原地址。若改用了其他端口，就按全新启动处理。
+    if restart_state and (restart_state["host"], restart_state["port"]) != (a.host, port):
+        restart_state = None
+    _HTTPD = httpd
+    _SERVER_HOST = a.host
+    STATE["port"] = port
+    if restart_state:
+        a.no_browser = True
+        STATE["token"] = restart_state["token"]
+    else:
+        STATE["token"] = secrets.token_urlsafe(12)
+
     ensure_cache_dir()
     SESSION_STORE.upgrade()
     qq_service.QQ.config = qq_service.load_qq_config()
-    restart_state = _consume_restart_state()
-    if restart_state:
-        if not a.port:
-            a.port = restart_state["port"]
-        if a.host == "127.0.0.1":
-            a.host = restart_state["host"]
-        a.no_browser = True
-        token = restart_state["token"]
-    else:
-        token = secrets.token_urlsafe(12)
-
     # JOB_HANDLE 属于 webui_runtime；通过模块赋值让 _join_job 读到新句柄。
     webui_runtime.JOB_HANDLE = webui_runtime._make_job_object()
     load_ollama_url()
-    STATE["token"] = token
-    want = a.port or 49134
-    global _HTTPD, _SERVER_HOST
-    _SERVER_HOST = a.host
     common.hide_dir(os.path.join(ROOT, ".ai_res"))
     os.makedirs(LOG_DIR, exist_ok=True)
     webui_runtime.migrate_log_layout()
@@ -212,10 +290,8 @@ def main():
     mcp_start_all()
     mcp_monitor_start()
 
-    httpd, port = bind_port(a.host, want)
-    _HTTPD = httpd
-    STATE["port"] = port
     url = f"http://{a.host}:{port}/?t={STATE['token']}"
+    httpd.browser_url = url
     print("=" * 66)
     print("  dlqq-llm WebUI")
     print("=" * 66)
@@ -229,16 +305,15 @@ def main():
     print("=" * 66, flush=True)
 
     httpd.daemon_threads = True
-    if not a.no_browser:
-        try:
-            webbrowser.open(url)   # 先监听成功再开浏览器，避免打开时页面还没起来
-        except Exception:
-            pass
+    if httpd.reopen_requested() or not a.no_browser:
+        _open_browser(url)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         print("\n[退出] 收到 Ctrl+C")
     finally:
+        if not _RESTARTING:
+            httpd.server_close()
         try:
             qq_service.QQ.stop()
         except Exception:

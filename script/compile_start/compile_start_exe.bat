@@ -6,7 +6,7 @@ REM ============================================================
 REM compile_start_exe.bat - build .runtime\start.exe
 REM
 REM Compiles script\compile_start\start.c with the bundled MinGW gcc and
-REM embeds script\compile_start\logo.ico via windres.
+REM embeds the tray icon and port selection dialog via windres.
 REM
 REM Usage:
 REM   compile_start_exe.bat [-ai]
@@ -108,9 +108,11 @@ echo [INFO] Icon    : "%ICON%"
 echo [INFO] Output  : "%OUT%"
 echo.
 
-echo [INFO] Compiling icon resource...
+REM windres also needs the bundled preprocessor on PATH.
+set "PATH=%MINGW_BIN%;%PATH%"
+echo [INFO] Compiling icon and dialog resources...
 pushd "%SCRIPT_DIR%" >nul
-windres "%RC%" -O coff -o "%RES%"
+"%WINDRES%" "%RC%" -O coff -o "%RES%"
 set "WINDRES_RC=%ERRORLEVEL%"
 popd >nul
 if not "%WINDRES_RC%"=="0" (
@@ -123,7 +125,7 @@ set "STRIP_FLAG="
 if "%AI_MODE%"=="1" set "STRIP_FLAG=-s"
 
 echo [INFO] Compiling executable...
-gcc "%SRC%" "%RES%" -o "%OUT%" -mwindows %STRIP_FLAG% -O2 -Wall -Wextra -static -static-libgcc -lshell32 -luser32 -lkernel32
+"%GCC%" "%SRC%" "%RES%" -o "%OUT%" -mwindows %STRIP_FLAG% -O2 -Wall -Wextra -static -static-libgcc -lshell32 -luser32 -lkernel32 -lws2_32
 if errorlevel 1 (
     echo [ERROR] gcc failed.
     del /q "%RES%" >nul 2>&1

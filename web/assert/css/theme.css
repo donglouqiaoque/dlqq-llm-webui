@@ -80,7 +80,7 @@ html[data-theme="light"] #chat .composerbar select,
 html[data-theme="light"] #chat .composerbar button:not(.primary):not(.danger),
 html[data-theme="light"] #agent .composerbar select,
 html[data-theme="light"] #agent .composerbar button:not(.primary):not(.danger),
-html[data-theme="light"] #api .modelcard button:not(.primary):not(.danger) {
+html[data-theme="light"] :is(#api, #cli) .modelcard button:not(.primary):not(.danger) {
   background:#f3f6fa; border-color:#cbd5e1; color:#334155;
 }
 html[data-theme="light"] .composerbar .btn-busy-action { color:#647286; }
@@ -307,14 +307,14 @@ html[data-theme="light"] .sigrow {
 }
 html[data-theme="light"] .sigrow .name { color:#263246; }
 html[data-theme="light"] .sigrow .state { border-color:#cbd5e1; }
-html[data-theme="light"] #api .sigrow.selected { background:#e4edff; }
-html[data-theme="light"] #api .modelcard {
+html[data-theme="light"] :is(#api, #cli) .sigrow.selected { background:#e4edff; }
+html[data-theme="light"] :is(#api, #cli) .modelcard {
   background:#f6f9fc; border-color:#d8e1eb; color:var(--fg);
 }
-html[data-theme="light"] #api .modelcard .name { color:#263246; }
-html[data-theme="light"] #api .modelcard input[type="text"],
-html[data-theme="light"] #api .modelcard input[type="number"],
-html[data-theme="light"] #api .modelcard select {
+html[data-theme="light"] :is(#api, #cli) .modelcard .name { color:#263246; }
+html[data-theme="light"] :is(#api, #cli) .modelcard input[type="text"],
+html[data-theme="light"] :is(#api, #cli) .modelcard input[type="number"],
+html[data-theme="light"] :is(#api, #cli) .modelcard select {
   background:#fbfcfe; color:#263246; border-color:#cbd5e1;
 }
 html[data-theme="light"] .pypath {

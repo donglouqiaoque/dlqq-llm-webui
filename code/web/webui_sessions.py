@@ -690,6 +690,76 @@ def _repair_interrupted_tool_results(messages, started_call_ids=None):
     return out
 
 
+def save_read_image(sid, fmt, raw):
+    """按内容去重保存到会话媒体目录，历史只保存引用。"""
+    if not _session_id(sid):
+        mime = mimetypes.guess_type("image." + fmt)[0] or "image/jpeg"
+        return "data:" + mime + ";base64," + base64.b64encode(raw).decode("ascii"), ""
+    name = "read-" + hashlib.sha256(raw).hexdigest() + "." + fmt
+    with SESSION_LOCK:
+        folder = SESSION_STORE.locate(sid) / "media"
+        dest = folder / name
+        if not cache_layout.safe_child(CACHE_DIR, dest):
+            raise ValueError("会话媒体目录无效")
+        folder.mkdir(parents=True, exist_ok=True)
+        if not dest.is_file() or dest.read_bytes() != raw:
+            tmp = folder / (uuid.uuid4().hex + ".tmp")
+            try:
+                with tmp.open("xb") as stream:
+                    stream.write(raw)
+                os.replace(tmp, dest)
+            finally:
+                tmp.unlink(missing_ok=True)
+    return dsh_session_import.MEDIA_MARKER_PREFIX + name, f"/session-media/{sid}/{name}"
+
+
+def agent_request_messages(messages, sid, vision):
+    """工具结果保持连续，整组 tool 之后才附上视觉输入，避免上游拒收 tool 图片。"""
+    out, images = [], []
+    # 同一请求只再次发送最近四张工具图片；更早的说明和会话媒体仍可回看。
+    remaining = 4 if vision else 0
+    # 逆序查找最新图片，正序组装请求，防止图片插在 assistant 与 tool 之间。
+    keep = set()
+    for index in range(len(messages) - 1, -1, -1):
+        if not remaining:
+            break
+        msg = messages[index]
+        if not isinstance(msg, dict) or msg.get("role") != "tool" or not isinstance(msg.get("content"), list):
+            continue
+        for pos in range(len(msg["content"]) - 1, -1, -1):
+            block = msg["content"][pos]
+            if isinstance(block, dict) and block.get("type") == "image_url":
+                keep.add((index, pos))
+                remaining -= 1
+                if not remaining:
+                    break
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict):
+            continue
+        content = message.get("content")
+        if message.get("role") != "tool":
+            if images:
+                out.append({"role": "user", "content": images})
+                images = []
+            out.append(message)
+            continue
+        if isinstance(content, list):
+            text = "\n".join(str(p.get("text") or "") for p in content
+                             if isinstance(p, dict) and p.get("type") == "text")
+            for pos, block in enumerate(content):
+                if not isinstance(block, dict) or block.get("type") != "image_url":
+                    continue
+                if (index, pos) in keep:
+                    images.extend([{"type": "text", "text": "工具返回的图片：" + text}, block])
+                else:
+                    text += "（本次请求省略图片）"
+            message = dict(message, content=text)
+        out.append(message)
+    if images:
+        out.append({"role": "user", "content": images})
+    return _resolve_dsh_media_messages(out, sid)
+
+
 def _media_data_url(path):
     try:
         with open(path, "rb") as f:
@@ -734,6 +804,9 @@ def _resolve_dsh_media_messages(messages, sid):
                                     cache[name] = _media_data_url(path)
                                 if cache[name]:
                                     image["url"] = cache[name]
+                            if image.get("url") == url:
+                                parts.append({"type": "text", "text": "[会话图片不可用]"})
+                                continue
                         part["image_url"] = image
                 parts.append(part)
             item["content"] = parts

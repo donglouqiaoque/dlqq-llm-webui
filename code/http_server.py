@@ -1317,6 +1317,8 @@ def main():
             print(f"[警告] API {api.get('name')} 模型检测失败：{type(e).__name__}: {e}")
             continue
         for info in infos:
+            if info.get("kind") == "special":
+                continue
             OPENAI_MODELS.append({"api": api, "model": info["name"],
                                   "kind": info.get("kind") or "chat"})
 

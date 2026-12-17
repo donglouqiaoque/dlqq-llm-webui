@@ -745,6 +745,7 @@ function agentAttachState(state) {
   if (!state) return;
   const host = $('#agentBox');
   host.replaceChildren(agentStateRoot(state));
+  WorkspacePermissions.sync('agent');
 }
 
 function agentSetStatus(state, text) {
@@ -1224,7 +1225,7 @@ function agentEnsureLocalToolState(state) {
   const available = agentLocalAvailableNames();
   if (!available.length) return [];
   if (!Array.isArray(state.localTools)) {
-    // 旧会话和新建会话没有该字段：RAGFlow 内置工具可用时默认全选。
+    // 没有配置时默认全选，保留用户已经保存的选择。
     state.localTools = available.slice();
   } else {
     const ok = new Set(available);
@@ -1237,13 +1238,20 @@ function agentSelectedLocalTools(state) {
   return agentEnsureLocalToolState(state);
 }
 
+function agentLocalToolSupported(name) {
+  if (WorkspacePermissions.localReason()) return false;
+  if (name !== 'read_image') return true;
+  const model = AGENT_MODELS.find(m => m.name === $('#agentModel').value);
+  return (model?.input_modalities || []).includes('image');
+}
+
 function renderAgentLocalTools() {
   const box = $('#agentLocalToolList');
   if (!box) return;
   const state = composerState('agent');
   box.innerHTML = '';
   if (!AGENT_LOCAL_TOOLS.length) {
-    box.innerHTML = '<div class="muted">未启用（设置 RAGFLOW_API_KEY 后可用）</div>';
+    box.innerHTML = '<div class="muted">没有可用的内置工具</div>';
     return;
   }
   const selected = new Set(agentEnsureLocalToolState(state));
@@ -1251,7 +1259,8 @@ function renderAgentLocalTools() {
     const row = el('label', 'agent-tool-item');
     const cb = document.createElement('input');
     cb.type = 'checkbox';
-    cb.checked = selected.has(t.name);
+    cb.disabled = !agentLocalToolSupported(t.name);
+    cb.checked = !cb.disabled && selected.has(t.name);
     cb.onchange = () => {
       if (!state) return;
       const current = new Set(agentSelectedLocalTools(state));
@@ -1264,7 +1273,8 @@ function renderAgentLocalTools() {
       updateAgentContextMeter();
     };
     row.appendChild(cb);
-    row.appendChild(el('span', '', t.label || t.name || ''));
+    const reason = cb.disabled ? WorkspacePermissions.localReason() || '模型未启用图片输入' : '';
+    row.appendChild(el('span', '', (t.label || t.name || '') + (reason ? '（' + reason + '）' : '')));
     row.title = t.description || t.name || '';
     box.appendChild(row);
   });
@@ -1397,6 +1407,8 @@ function updateAgentThinking() {
     sel.disabled = true;
   }
   updateModelButton('agent');
+  renderAgentLocalTools();
+  renderAgentMcpButton();
   updateAgentContextMeter();
   renderComposerPrimary('agent');
 }

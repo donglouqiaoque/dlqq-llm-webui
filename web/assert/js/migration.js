@@ -56,7 +56,7 @@ function migrationCard(row) {
     } else if (!row.note) extra += '<small>工作区内没有可迁移文件。</small>';
   }
   if (row.key === 'agent_nondefault') extra += '<small>保留原路径和名称，不访问项目目录中的实际文件。</small>';
-  if (row.key === 'config') extra += '<small>包含 API、Ollama、MCP、QQ、RAG 和缓存策略。自动清理策略从下次普通启动起生效。</small>';
+  if (row.key === 'config') extra += '<small>包含 API、CLI 模型设置、Ollama、MCP、QQ、RAG 和缓存策略。自动清理策略从下次普通启动起生效。</small>';
   if (row.note) extra += `<small>${esc(row.note)}</small>`;
   return `<div class="migrationcat${row.exists ? '' : ' disabled'}" data-key="${row.key}">
     <label class="mig-head"><input type="checkbox" data-migcat ${selected ? 'checked' : ''} ${row.exists ? '' : 'disabled'}>
@@ -181,7 +181,8 @@ async function migrationScan() {
     MIGRATION_SCAN = report;
     migrationRenderCategories(report);
     const bytes = report.categories.reduce((sum, row) => sum + row.bytes, 0);
-    $('#migrationState').textContent = `${report.version} · 存储版本 ${report.schema} · ${migrationFmtBytes(bytes)}`;
+    const layout = report.schema === 'legacy' ? '旧版平铺数据 → 当前结构' : '存储版本 ' + report.schema;
+    $('#migrationState').textContent = `${report.version} · ${layout} · ${migrationFmtBytes(bytes)}`;
   } catch (error) {
     $('#migrationState').textContent = error.message;
   } finally {

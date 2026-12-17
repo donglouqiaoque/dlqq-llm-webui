@@ -24,11 +24,14 @@ class _Call:
         self.outcome = "已完成"
         self.chunks = deque()
         self.start = self.end = 0
+        # 用独立于系统时钟的计时值，查询日志不会延长子进程的静默时限。
+        self.last_output = time.monotonic()
 
     def write(self, text):
         if not text:
             return
         with _lock:
+            self.last_output = time.monotonic()
             self.end += len(text)
             if self.chunks and len(self.chunks[-1]) + len(text) <= 4096:
                 text = self.chunks.pop() + text

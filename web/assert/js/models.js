@@ -1,7 +1,8 @@
 function contextLabel(n, isDefault) {
   const v = n === 0 ? 0 : (Number(n) || 1000000);
   let text;
-  if (v >= 1000000) text = (v / 1000000).toFixed(v % 1000000 ? 1 : 0) + 'M';
+  if (v === 1050000) text = '1.05M';
+  else if (v >= 1000000) text = (v / 1000000).toFixed(v % 1000000 ? 1 : 0) + 'M';
   else if (v >= 1000) text = (v / 1000).toFixed(v % 1000 ? 1 : 0) + 'K';
   else text = String(v);
   return text + (isDefault ? '（默认）' : '');
@@ -12,7 +13,18 @@ function modelCapacityLabel(n, isDefault) {
 }
 
 function renderApiModels(models, ok, error) {
-  renderProviderModels($('#apiModels'), models, error, true);
+  const box = $('#apiModels');
+  const search = $('#apiModelSearch');
+  const render = () => {
+    const filtered = (models || []).filter(m => matchesModelName(m.name, search.value));
+    if (!error && models?.length && !filtered.length) {
+      box.replaceChildren(el('div', 'empty', '没有匹配的模型'));
+      return;
+    }
+    renderProviderModels(box, filtered, error, true);
+  };
+  search.oninput = render;
+  render();
 }
 
 function renderProviderModels(box, models, error, editable) {
@@ -29,6 +41,12 @@ function renderProviderModels(box, models, error, editable) {
   models.forEach(m => {
     const row = el('div', 'sigrow');
     const name = el('span', 'name', m.title || m.name || '');
+    if (m.kind === 'special') {
+      row.classList.add('special-model');
+      row.append(name, el('span', 'muted', '专用接口 · 不用于对话或嵌入'));
+      box.appendChild(row);
+      return;
+    }
     const tool = el('span', 'muted',
       m.kind === 'embedding' ? '类型：嵌入' :
       ('类型：对话 · 工具：' + (m.tool_use === 'native' ? '支持' :
@@ -51,10 +69,16 @@ function renderProviderModels(box, models, error, editable) {
       thinkText = '思考：未知';
     }
     const thinkEl = el('span', 'muted', thinkText);
+    const cli = m.backend === 'cli';
     const ctxEl = el('span', 'muted',
-      '上下文：' + modelCapacityLabel(m.context, m.context_default));
+      '上下文：' + modelCapacityLabel(m.context, m.context_default) +
+      (cli && m.max_context ? ' / 最大 ' + contextLabel(m.max_context, false) : ''));
     const outEl = el('span', 'muted',
-      '输出：' + modelCapacityLabel(m.output, m.output_default));
+      (cli ? '输出预算：' : '输出：') + (cli && !m.output ? '自动' : modelCapacityLabel(m.output, m.output_default)));
+    if (m.context_source === 'openai' || m.context_source === 'openai_family') {
+      ctxEl.title = (m.context_source === 'openai' ? 'OpenAI 规格' : '沿用基础模型规格') +
+        ' · ' + m.context.toLocaleString() + ' tokens';
+    }
     row.appendChild(name);
     row.appendChild(tool);
     row.appendChild(el('span', 'muted', input));
@@ -62,9 +86,15 @@ function renderProviderModels(box, models, error, editable) {
     row.appendChild(ctxEl);
     row.appendChild(outEl);
     if (editable) {
-      if (API_MODEL_SELECTED === m.name) row.classList.add('selected');
+      if ((cli ? cliSelected : API_MODEL_SELECTED) === m.name) row.classList.add('selected');
+      if (cli && (m.overridden || m.override_error)) name.textContent += m.override_error ? ' · 设置无效' : ' · 已自定义';
       row.title = '点击编辑模型能力';
-      row.onclick = () => selectApiModel(m);
+      row.onclick = () => cli ? selectCliModel(m) : selectApiModel(m);
+      row.tabIndex = 0;
+      row.setAttribute('role', 'button');
+      row.onkeydown = e => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); row.click(); }
+      };
     }
     box.appendChild(row);
   });
@@ -102,13 +132,20 @@ function selectApiModel(m, toggle = true) {
   $('#apiModelContext').placeholder = m.context_default ? '供应商默认' : contextLabel(m.context, false);
   $('#apiModelOutput').value = output;
   $('#apiModelOutput').placeholder = m.output_default ? '供应商默认' : contextLabel(m.output, false);
-  bindCustomChoice($('#apiModelOutputField'), $('#apiModelCustomOutputField'),
-                   ov.output_field || 'max_tokens');
+  const responses = m.output_field === 'max_output_tokens';
+  const field = $('#apiModelOutputField');
+  field.querySelector('[value="max_output_tokens"]').hidden = !responses;
+  field.disabled = responses;
+  bindCustomChoice(field, $('#apiModelCustomOutputField'),
+                   responses ? m.output_field : ov.output_field || m.output_field || 'max_tokens');
+  $('#apiModelReasonHint').textContent = responses
+    ? 'OpenAI Responses 使用 max_output_tokens 和 reasoning.effort。Default 由模型决定，支持关闭的模型用 off 发送 none。'
+    : '选择“自定义…”可以输入档位名称。右侧的 API 参数值写入 reasoning_effort，off 省略该字段。';
   $('#apiModelTool').value = ov.tool_use || m.tool_use || 'unknown';
   const inputs = ov.input_modalities || m.input_modalities || ['text'];
   $('#apiModelText').checked = inputs.includes('text');
   $('#apiModelImage').checked = inputs.includes('image');
-  const efforts = Object.hasOwn(ov, 'reasoning_efforts') ? ov.reasoning_efforts : modelEffortMap(m);
+  const efforts = !responses && Object.hasOwn(ov, 'reasoning_efforts') ? ov.reasoning_efforts : modelEffortMap(m);
   $('#apiModelReason').checked = !!efforts;
   renderReasonRows(efforts);
   renderApiModels((OPENAI_APIS.find(a => a.id === API_EDIT_ID) || {}).models || []);
@@ -117,7 +154,7 @@ function selectApiModel(m, toggle = true) {
 const API_REASON_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 function bindCustomChoice(select, custom, value, onChange) {
-  const preset = [...select.options].some(option => option.value && option.value === value);
+  const preset = [...select.options].some(option => !option.hidden && option.value && option.value === value);
   select.value = preset ? value : '';
   custom.value = preset ? '' : value;
   custom.hidden = preset;
@@ -129,8 +166,8 @@ function bindCustomChoice(select, custom, value, onChange) {
   custom.oninput = onChange || null;
 }
 
-function addReasonRow(level, value) {
-  const box = $('#apiModelReasonRows');
+function addReasonRow(level, value, prefix = 'api') {
+  const box = $('#' + prefix + 'ModelReasonRows');
   const row = el('div', 'reasonrow');
   const sel = el('select', '', '');
   sel.setAttribute('aria-label', '档位名称');
@@ -142,7 +179,7 @@ function addReasonRow(level, value) {
   custom.setAttribute('aria-label', custom.placeholder);
   const input = el('input', 'reason-value');
   input.type = 'text';
-  input.placeholder = 'API 参数值';
+  input.placeholder = prefix === 'cli' ? 'CLI 参数值' : 'API 参数值';
   input.setAttribute('aria-label', input.placeholder);
   input.value = value ?? '';
   input.disabled = level === 'off';
@@ -161,26 +198,27 @@ function addReasonRow(level, value) {
   row.appendChild(input);
   row.appendChild(del);
   box.appendChild(row);
-  $('#apiModelReasonState').textContent = '已配置';
+  $('#' + prefix + 'ModelReasonState').textContent = '已配置';
 }
 
-function renderReasonRows(efforts) {
-  const box = $('#apiModelReasonRows');
+function renderReasonRows(efforts, prefix = 'api') {
+  const box = $('#' + prefix + 'ModelReasonRows');
+  const state = $('#' + prefix + 'ModelReasonState');
   box.innerHTML = '';
   if (!efforts) {
-    $('#apiModelReasonState').textContent = '未启用';
+    state.textContent = '未启用';
     return;
   }
   Object.entries(efforts).forEach(([level, value]) => {
-    if (level !== 'default') addReasonRow(level, value);
+    if (level !== 'default') addReasonRow(level, value, prefix);
   });
-  if (!box.children.length) addReasonRow('off', null);
-  $('#apiModelReasonState').textContent = '已启用';
+  if (!box.children.length) addReasonRow('off', null, prefix);
+  state.textContent = '已启用';
 }
 
-function readReasonRows() {
+function readReasonRows(prefix = 'api') {
   const out = Object.create(null);
-  $('#apiModelReasonRows').querySelectorAll('.reasonrow').forEach(row => {
+  $('#' + prefix + 'ModelReasonRows').querySelectorAll('.reasonrow').forEach(row => {
     const level = row.querySelector('select').value || row.querySelector('.reason-name').value.trim();
     if (!level) throw new Error('请填写自定义档位名称');
     if (level === 'default') throw new Error('default 是供应商默认档位，请换一个名称');
@@ -245,6 +283,7 @@ async function persistApiModel(override) {
 }
 
 function apiFillForm(item) {
+  $('#apiModelSearch').value = '';
   API_EDIT_ID = item ? (item.id || '') : '';
   API_MODEL_SELECTED = null;
   API_MODEL_OVERRIDES = (item && item.model_overrides) || {};
@@ -461,14 +500,14 @@ function agentEnsureThink(out) {
   return last._think;
 }
 
-function agentEnsureAnswer(out) {
+function agentEnsureAnswer(out, separate = false) {
   let last = out.flow.lastElementChild;
   while (last && (last.classList.contains('msg-actions') ||
                   last.classList.contains('answer-stats') ||
                   last.classList.contains('answer-time'))) {
     last = last.previousElementSibling;
   }
-  if (!last || !last.classList.contains('agent-answer')) {
+  if (separate || !last || !last.classList.contains('agent-answer') || last.dataset.commentary) {
     last = el('div', 'agent-step agent-answer body');
     last.dataset.raw = '';
     last.dataset.time = nowStamp();
@@ -519,7 +558,7 @@ function agentUpdateThinkPreview(think) {
 const TOOL_LABELS = {
   dlqq_deepseek_web_search: '联网搜索',
   dlqq_deepseek_web_fetch: '网页抓取',
-  ragflow_llm_search: 'RAGFlow 大模型检索',
+  read_image: '读取图片', ragflow_llm_search: 'RAGFlow 大模型检索',
   ragflow_search: '检索 RAGFlow', ragflow_list_datasets: 'RAGFlow 知识库',
   dlqq_read_file: '读取文件', dlqq_read_bin_file: '读取二进制',
   dlqq_read_office_file: '读取 Office',
@@ -536,6 +575,8 @@ const TOOL_LABELS = {
   dlqq_run_command: '执行命令', dlqq_run_powershell: 'PowerShell',
   dlqq_run_pwsh: 'PowerShell 7', dlqq_build_project: '构建项目',
   dlqq_get_tool_list: '工具列表', dlqq_get_mcp_properties: 'MCP 配置',
+  tool_search: '检索工具', dlqq_workspace_permission_get: '读取工作区权限',
+  dlqq_workspace_permission_set: '设置工作区权限',
   dlqq_set_mcp_properties: '设置 MCP 配置',
   dlqq_get_current_time: '当前时间', dlqq_get_tools_env: '开发环境',
   dlqq_get_cwd_path: '当前目录', dlqq_get_command_list: '后台命令',
@@ -805,6 +846,18 @@ function renderAgentToolResult(card, name, text, isError) {
     result.appendChild(el('div', 'tool-empty', '工具没有返回内容。'));
     return;
   }
+  if (name === 'read_image') {
+    const match = raw.match(/\n(\/session-media\/[0-9a-f]{32}\/read-[0-9a-f]{64}\.(?:png|jpg|webp|gif))$/);
+    if (match) {
+      const description = raw.slice(0, match.index);
+      const image = el('img', 'read-image-preview');
+      image.loading = 'lazy';
+      image.alt = description;
+      image.src = match[1];
+      result.append(el('div', 'muted', description), image);
+      return;
+    }
+  }
   const diff = toolDiffLines(raw);
   if (diff) {
     result.appendChild(renderToolDiff(name, card.args, raw, diff));
@@ -842,6 +895,76 @@ function renderAgentToolResult(card, name, text, isError) {
 }
 
 let cliProviders = [];
+let cliSelected = null;
+
+function selectCliModel(m, toggle = true) {
+  cliSelected = toggle && cliSelected === m.name ? null : m.name;
+  renderCliProvider();
+  if (!cliSelected) return;
+  $('#cliModelLabel').textContent = m.title || m.model;
+  const context = $('#cliModelContext');
+  context.value = m.context ?? '';
+  context.placeholder = m.detected_context || 'CLI 默认';
+  $('#btnCliUseMax').hidden = !m.max_context;
+  $('#btnCliUseMax').onclick = () => { context.value = m.max_context; };
+  $('#cliModelOutput').value = m.output ?? '';
+  $('#cliIdleTimeout').value = m.idle_timeout;
+  $('#cliLimits').textContent = (m.override_error ? m.override_error + ' · 已恢复检测值 · ' : '') +
+    '目录默认 ' + (m.detected_context || '未知') + ' · 目录最大 ' + (m.max_context || '未知') +
+    ' · 当前可用 ' + (m.usable_context || '未知') + '（' + m.context_percent + '%） · 上下文留空跟随 CLI 默认';
+  $('#cliModelTool').value = m.tool_use;
+  $('#cliModelImage').checked = m.input_modalities.includes('image');
+  const efforts = modelEffortMap(m);
+  $('#cliModelReason').checked = !!efforts;
+  renderReasonRows(efforts, 'cli');
+}
+
+$('#cliModelReason').onchange = () => {
+  renderReasonRows($('#cliModelReason').checked ? { low: 'low', medium: 'medium', high: 'high' } : null, 'cli');
+};
+$('#btnCliModelAddReason').onclick = () => {
+  $('#cliModelReason').checked = true;
+  const used = [...$('#cliModelReasonRows').children].map(row =>
+    row.querySelector('select').value || row.querySelector('.reason-name').value.trim());
+  const level = API_REASON_LEVELS.find(v => !used.includes(v)) || '';
+  addReasonRow(level, level === 'off' ? null : level, 'cli');
+};
+
+async function persistCliModel(reset) {
+  const name = cliSelected;
+  const model = cliProviders.flatMap(p => p.models).find(m => m.name === name);
+  if (!model) return;
+  const override = {};
+  try {
+    if (!reset) {
+      const timeout = $('#cliIdleTimeout');
+      if (!timeout.reportValidity()) return;
+      const context = $('#cliModelContext').value.trim();
+      const output = $('#cliModelOutput').value.trim();
+      if (context && context !== String(model.detected_context)) override.context = context;
+      if (output) override.output = output;
+      override.idle_timeout = Number(timeout.value);
+      override.tool_use = $('#cliModelTool').value;
+      override.input_modalities = $('#cliModelImage').checked ? ['text', 'image'] : ['text'];
+      override.reasoning_efforts = $('#cliModelReason').checked ? readReasonRows('cli') : null;
+    }
+    $('#btnCliModelSave').disabled = $('#btnCliModelReset').disabled = true;
+    const r = await api('cli/model', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: name, override }),
+    });
+    if (!r.ok) throw new Error(r.error || '保存失败');
+    cliProviders = r.tools;
+    const updated = cliProviders.flatMap(p => p.models).find(m => m.name === name);
+    if (updated && name === cliSelected) selectCliModel(updated, false);
+    else renderCliProvider();
+    await Promise.all([loadChatConfigs(), loadAgentConfigs()]);
+    toast(reset ? '已恢复 CLI 检测值' : 'CLI 模型设置已保存');
+  } catch (err) { toast(err.message); }
+  finally { $('#btnCliModelSave').disabled = $('#btnCliModelReset').disabled = false; }
+}
+$('#btnCliModelSave').onclick = () => persistCliModel(false);
+$('#btnCliModelReset').onclick = () => persistCliModel(true);
 
 function renderCliProvider() {
   const provider = cliProviders.find(item => item.name === $('#cliSelect').value);
@@ -849,7 +972,10 @@ function renderCliProvider() {
   $('#cliStatus').textContent = provider.available
     ? [provider.login, `${provider.models.length} 个模型`].join(' · ')
     : '未找到可执行文件，请检查安装和 PATH';
-  renderProviderModels($('#cliModels'), provider.models, provider.error, false);
+  $('#cliModelEdit').hidden = !cliSelected || $('#cliModelsRow').hidden;
+  const scroll = $('#cliModels').scrollTop;
+  renderProviderModels($('#cliModels'), provider.models, provider.error, true);
+  $('#cliModels').scrollTop = scroll;
   if (!provider.models.length && !provider.error) {
     $('#cliModels').replaceChildren(el('div', 'empty', '没有检测到可用模型'));
   }
@@ -865,6 +991,7 @@ async function detectCli(refreshMenus = true) {
     const result = await api('cli');
     if (!result.ok) throw new Error(result.error || '检测失败');
     cliProviders = result.tools;
+    cliSelected = null;
     const select = $('#cliSelect');
     const previous = select.value;
     select.replaceChildren(...cliProviders.map(p => new Option(p.label, p.name)));
@@ -878,7 +1005,7 @@ async function detectCli(refreshMenus = true) {
   }
 }
 
-$('#cliSelect').addEventListener('change', renderCliProvider);
+$('#cliSelect').addEventListener('change', () => { cliSelected = null; renderCliProvider(); });
 $('#btnCliDetect').addEventListener('click', () => detectCli());
 
 const cliLogBox = $('#cliLog');
@@ -889,6 +1016,7 @@ let cliLogBusy = false, cliLogTimer;
 
 function showCliLogs(show) {
   $('#cliModelsRow').hidden = show;
+  $('#cliModelEdit').hidden = show || !cliSelected;
   $('#cliLogControls').hidden = cliLogBox.hidden = !show;
   for (const [button, active] of [[$('#btnCliModels'), !show], [$('#btnCliLogs'), show]]) {
     button.classList.toggle('on', active);

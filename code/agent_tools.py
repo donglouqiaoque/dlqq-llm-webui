@@ -1,18 +1,22 @@
 # -*- coding: utf-8 -*-
-r"""Agent 内置工具（不依赖 MCP 服务器）。
+r"""Agent 内置工具。WebUI 在声明和执行时通过 MCP 核对工作区资源权限。
 
-这里定义 Agent 可直接调用的 RAGFlow 工具：
+这里定义 Agent 和 QQ 可直接调用的工具：
+    read_image             按指定路径读取本机图片
     ragflow_list_datasets  列出当前 RAGFlow 账户可访问的知识库
     ragflow_search         在 RAGFlow 知识库中检索相关片段
     ragflow_llm_search     先用 RAG 页选择的大模型改写问题，再检索 RAGFlow
 
-工具只在 WebUI 进程能读到 RAGFlow API Key 环境变量时启用；工具调用走
+检索工具只在 WebUI 进程能读到 RAGFlow API Key 环境变量时启用；检索走
 code/ragflow_client.py，不经过 MCP 进程。
 """
 import json
 import os
+from pathlib import Path
 import re
+import stat
 import time
+import zlib
 
 import common
 import cache_layout
@@ -21,12 +25,28 @@ import openai_client
 import ragflow_client
 
 LOCAL_SERVER_ID = "__agent_local__"
+READ_IMAGE = "read_image"
+IMAGE_LIMIT = 12 * 1024 * 1024
+IMAGE_FORMATS = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+                 "webp": "image/webp", "gif": "image/gif"}
+IMAGE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": READ_IMAGE,
+        "description": ("读取本机任意目录中的 PNG、JPEG、WebP 或 GIF 图片，返回图片和尺寸。"
+                        "允许工作区外的绝对路径，相对路径以当前工作区为基准。单张最多 12 MiB，每步最多 4 张。"),
+        "parameters": {"type": "object", "properties": {
+            "file_path": {"type": "string", "description": "本机图片的绝对路径，或相对于工作区的路径（支持 ..）"}},
+            "required": ["file_path"], "additionalProperties": False},
+    },
+}
 LLM_TOOL_NAME = "ragflow_llm_search"
 # 大模型检索比普通检索多一层模型改写，容易把泛化的法律术语带进查询。
 # 只接受相似度足够高的片段，避免把“法律责任”这类泛化章节当成答案。
 LLM_MIN_SIMILARITY = 0.3
 OPENAI_APIS_FILE = cache_layout.config("openai_apis.json")
 LOCAL_LABELS = {
+    READ_IMAGE: "读取图片",
     "ragflow_list_datasets": "RAGFlow 知识库列表",
     "ragflow_search": "RAGFlow 知识库检索",
     LLM_TOOL_NAME: "RAGFlow 大模型检索",
@@ -121,13 +141,105 @@ DEFINITIONS = [
 ]
 
 
+def _image_header(raw):
+    """只使用标准库，核对文件签名、容器结构和像素尺寸，不解压像素。"""
+    def number(start, count, order="big"):
+        return int.from_bytes(raw[start:start + count], order)
+
+    if raw.startswith(b"\x89PNG\r\n\x1a\n") and len(raw) >= 45 and raw[8:16] == b"\0\0\0\rIHDR":
+        pos, image = 8, False
+        while pos + 12 <= len(raw):
+            end = pos + 8 + number(pos, 4)
+            if end + 4 > len(raw) or zlib.crc32(raw[pos+4:end]) != number(end, 4):
+                break
+            tag = raw[pos+4:pos+8]
+            if tag == b"IDAT" and end > pos + 8:
+                image = True
+            if tag == b"IEND" and image and end + 4 == len(raw):
+                return "png", number(16, 4), number(20, 4)
+            pos = end + 4
+    elif raw.startswith((b"GIF87a", b"GIF89a")) and len(raw) > 23 and raw.endswith(b";") and b"," in raw[13:]:
+        return "gif", number(6, 2, "little"), number(8, 2, "little")
+    elif raw.startswith(b"\xff\xd8\xff") and raw.endswith(b"\xff\xd9"):
+        pos = 2
+        while pos + 9 <= len(raw) and raw[pos] == 255:
+            pos += 1
+            if raw[pos] == 255:
+                continue
+            marker = raw[pos]
+            length = number(pos + 1, 2)
+            if length < 2 or pos + 1 + length > len(raw) or marker == 0xda:
+                break
+            if marker in (0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf):
+                if length >= 8 and b"\xff\xda" in raw[pos+length+1:]:
+                    return "jpg", number(pos+6, 2), number(pos+4, 2)
+                break
+            pos += 1 + length
+    elif (raw[:4] == b"RIFF" and raw[8:12] == b"WEBP" and number(4, 4, "little") + 8 == len(raw)
+          and len(raw) >= 26 and 20 + number(16, 4, "little") <= len(raw)):
+        if raw[12:16] == b"VP8X" and len(raw) > 30:
+            return "webp", number(24, 3, "little") + 1, number(27, 3, "little") + 1
+        if raw[12:16] == b"VP8L" and raw[20] == 47:
+            bits = number(21, 4, "little")
+            return "webp", (bits & 16383) + 1, ((bits >> 14) & 16383) + 1
+        if raw[12:16] == b"VP8 " and raw[23:26] == b"\x9d\x01\x2a" and len(raw) > 30:
+            return "webp", number(26, 2, "little") & 16383, number(28, 2, "little") & 16383
+    raise ValueError("图片格式不支持或文件损坏，仅支持 PNG、JPEG、WebP、GIF")
+
+
+def _image_path(path, workspace):
+    """工作区只提供相对路径的基准，绝对路径可跨盘符。"""
+    if not isinstance(path, str) or not path.strip() or "\0" in path:
+        raise ValueError("请指定有效的图片路径 file_path")
+    file = Path(os.path.expanduser(path))
+    if not file.is_absolute():
+        if not workspace or file.drive:
+            raise ValueError("请提供完整的图片绝对路径，或设置工作区后使用相对路径")
+        file = Path(workspace) / file
+    if os.name == "nt" and file.drive.startswith("\\\\"):
+        raise ValueError("请使用本机图片路径，不能读取网络或设备路径")
+    file = Path(os.path.abspath(file))
+    if (any(p.lower() in (".git", ".dlqq") or ":" in p or p.endswith((" ", "."))
+            for p in file.parts[1:]) or
+            getattr(os.path, "isreserved", lambda p: False)(str(file))):
+        raise ValueError("不能读取受保护目录或特殊设备路径中的图片")
+    if not cache_layout.safe_child(Path(file.anchor), file):
+        raise ValueError("图片路径不能经过符号链接或目录联接")
+    return file
+
+
+def read_image(args, workspace, vision):
+    if not vision:
+        raise ValueError("当前模型未声明图片输入能力，请切换视觉模型或检查模型设置")
+    file = _image_path(args.get("file_path"), workspace)
+    before = file.stat()
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+        raise ValueError("图片必须是普通文件，不能是目录或硬链接")
+    if before.st_size > IMAGE_LIMIT:
+        raise ValueError("图片超过 12 MiB")
+    with file.open("rb") as stream:
+        if not os.path.samestat(before, os.fstat(stream.fileno())):
+            raise ValueError("文件已变化，请重试")
+        raw = stream.read(IMAGE_LIMIT + 1)
+    if not raw or len(raw) != before.st_size:
+        raise ValueError("图片为空或读取时发生变化")
+    fmt, width, height = _image_header(raw)
+    if file.suffix and IMAGE_FORMATS.get(file.suffix[1:].lower()) != IMAGE_FORMATS[fmt]:
+        raise ValueError("图片扩展名与文件格式不符")
+    if not width or not height or width * height > 40000000:
+        raise ValueError("图片尺寸无效或超过 4000 万像素")
+    summary = f"{file.name} · {IMAGE_FORMATS[fmt]} · {width}×{height} px · {len(raw)} 字节"
+    return summary, fmt, raw
+
+
 def available_definitions():
-    """RAGFlow 环境变量可用时返回内置工具定义；否则 Agent 不挂载这些工具。"""
+    """读取图片独立于 RAGFlow，具体模型的视觉能力由请求路由检查。"""
     cfg = ragflow_client.load_config()
     public = ragflow_client.public_config(cfg)
-    if not public.get("env_ready"):
-        return []
-    return [json.loads(json.dumps(item)) for item in DEFINITIONS]
+    tools = [IMAGE_TOOL]
+    if public.get("env_ready"):
+        tools.extend(DEFINITIONS)
+    return json.loads(json.dumps(tools))
 
 
 def metadata():
@@ -158,7 +270,7 @@ def definitions_for(selected_names):
 
 
 def names():
-    return [item["function"]["name"] for item in DEFINITIONS]
+    return [READ_IMAGE] + [item["function"]["name"] for item in DEFINITIONS]
 
 
 def _api_for_model(model_name):
@@ -245,7 +357,7 @@ def _chat_text(api, model, messages, max_tokens=512, thinking=""):
         payload.update(_thinking_payload(api, model, thinking))
     conn = None
     try:
-        conn, resp = openai_client.open_chat(
+        conn, resp = openai_client.open_webui_chat(
             api, payload, timeout=openai_client.chat_timeout(api))
         try:
             raw = resp.read().decode("utf-8", errors="replace")
@@ -256,7 +368,7 @@ def _chat_text(api, model, messages, max_tokens=512, thinking=""):
             raise openai_client.OpenAIError(
                 f"HTTP {resp.status}: {raw[:500]}")
         try:
-            data = json.loads(raw)
+            data = openai_client.webui_completion(api, model, raw)
         except ValueError as e:
             raise openai_client.OpenAIError(
                 f"大模型返回内容无法解析：{raw[:300]}") from e

@@ -523,10 +523,23 @@ function openModelMenu(kind) {
   });
 }
 
+function matchesModelName(name, query) {
+  const text = String(name || '').toLowerCase();
+  const q = String(query || '').trim().toLowerCase();
+  if (!q || text.includes(q)) return true;
+  const compact = value => value.replace(/[\s_-]+/g, '');
+  return !!compact(q) && compact(text).includes(compact(q));
+}
+
 function showModelChoices(anchor, sel, think, chooseModel, chooseLevel) {
   const pop = el('div', 'popmenu model-choices');
   pop.appendChild(el('div', 'pophead', '模型'));
   const allOptions = [...sel.options].filter(o => o.value && !o.disabled);
+  const hasLevels = think && [...think.options].some(opt => opt.value && opt.value !== 'default');
+  // 长列表会把底部的推理等级挤到视口外，未配置提示放在搜索框上方。
+  if (think && sel.value && allOptions.length && !hasLevels) {
+    pop.appendChild(el('div', 'thinking-empty', '模型未配置思考等级，使用模型默认的思考等级。'));
+  }
   if (!allOptions.length) {
     pop.appendChild(el('div', 'popempty', '没有可用模型'));
   } else {
@@ -576,15 +589,14 @@ function showModelChoices(anchor, sel, think, chooseModel, chooseLevel) {
     if (search) {
       search.oninput = () => {
         const q = search.value.trim().toLowerCase();
-        filtered = allOptions.filter(opt =>
-          !q || opt.textContent.toLowerCase().includes(q));
+        filtered = allOptions.filter(opt => matchesModelName(opt.textContent, q));
         page = 0;
         render();
       };
     }
     render();
   }
-  if (think && think.options.length) {
+  if (hasLevels) {
     pop.appendChild(el('div', 'popsep'));
     pop.appendChild(el('div', 'pophead', '推理等级'));
     [...think.options].forEach(opt => {
@@ -773,6 +785,10 @@ async function applyMcpStatusEvent(data) {
     if (key in data) next[key] = data[key];
   });
   MCP_STATUS[sid] = next;
+  if (old.state !== 'connected' && next.state === 'connected' &&
+      (sid === 'dlqq-mcp-stdio' || AGENT_SERVERS.some(s => s.id === sid && s.name === 'dlqq-mcp'))) {
+    WorkspacePermissions.changed();
+  }
   if (Array.isArray(data.tools)) {
     syncAgentServerToolState(sid, data.tools, oldTools);
   }
@@ -884,7 +900,7 @@ function renderAgentMcpButton() {
   if (state) state.mcpEnabled = enabled;
   const total = AGENT_SERVERS.length;
   const localSelected = state ? agentSelectedLocalTools(state) : [];
-  const localCount = localSelected.length;
+  const localCount = localSelected.filter(agentLocalToolSupported).length;
   const enabledIds = enabled ? agentMcpEnabledServers(state) : [];
   const picked = enabledIds.reduce(
     (sum, sid) => sum + ((agentEnsureMcpState(state)[sid] || {}).tools || []).length, 0);

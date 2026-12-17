@@ -53,6 +53,17 @@ def read_parts(folder):
     return data
 
 
+def split_parts(data):
+    """正常保存和旧版导入使用相同的拆分规则，保留未知的上下文字段。"""
+    context = dict(data)
+    history = context.pop("history", [])
+    queue = context.pop("queue", [])
+    meta = {k: context.pop(k) for k in SUMMARY if k in context}
+    meta["has_user"] = any(isinstance(m, dict) and m.get("role") == "user" for m in history)
+    meta["empty"] = not (history or context.get("model_history"))
+    return dict(zip(PARTS, (history, context, queue, meta)))
+
+
 def rewrite_attachments(data, sources, target):
     """Update absolute attachment references when a workspace or install moves."""
     prefixes = [(str(Path(src)) + os.sep, str(target) + os.sep) for src in sources
@@ -169,12 +180,7 @@ class SessionStore:
             self._finish(old)
             if old != dest or (dest / "attachments").is_dir():
                 data = normalize_paths(data, self.root, sid, dest / "attachments")
-            context = dict(data)
-            history = context.pop("history", [])
-            queue = context.pop("queue", [])
-            meta = {k: context.pop(k) for k in SUMMARY if k in context}
-            meta["has_user"] = any(isinstance(m, dict) and m.get("role") == "user" for m in history)
-            meta["empty"] = not (history or context.get("model_history"))
+            parts = split_parts(data)
             dest.parent.mkdir(parents=True, exist_ok=True)
             if old != dest and dest.exists():
                 raise ValueError("目标会话目录已存在，无法覆盖")
@@ -183,7 +189,7 @@ class SessionStore:
             if not layout.safe_child(self.root, stage):
                 raise ValueError("无效的会话暂存目录")
             stage.mkdir(parents=True, exist_ok=True)
-            for name, part in zip(PARTS, (history, context, queue, meta)):
+            for name, part in parts.items():
                 path = stage / name
                 path.unlink(missing_ok=True)  # Discard only an uncommitted part.
                 if history_only and old == dest and name in ("context.json", "queue.json"):

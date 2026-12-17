@@ -29,8 +29,10 @@ def stamp(path):
         raise ValueError(f"需要普通文件：{path}")
     # 某些编辑器会保留修改时间。小型配置和会话元数据同时比较内容，
     # 不在每次扫描时加载大模型、语料或完整会话历史。
-    important = (path.suffix.lower() == ".properties" or path.name == "metadata.json"
-                 or any(part in ("config", "workspaces") for part in path.parts))
+    important = not any(p.casefold() == ".dlqq" for p in path.parts) and (
+        path.suffix.lower() == ".properties" or path.name == "metadata.json"
+        or path.parent.name == ".cache" and path.suffix in (".json", ".txt")
+        or any(part in ("config", "workspaces") for part in path.parts))
     checksum = digest(path).hex() if important and st.st_size <= 1024 * 1024 else None
     return st.st_size, st.st_mtime_ns, st.st_dev, st.st_ino, checksum
 
@@ -150,11 +152,12 @@ def prune(files, boundary):
     """只清理快照中的普通文件，保留新增、已变化、删除失败的文件。"""
     selected = [item for item in files if item.src]
     left = []
-    for item in selected:
+    # 单个旧会话会生成多个目标分片，清理前也要核对没有独立来源的分片。
+    for item in files:
         try:
             item.check()
         except (OSError, ValueError):
-            left.append(str(item.src))
+            left.append(str(item.src or item.dst))
     if left:
         return 0, left
     removed = 0

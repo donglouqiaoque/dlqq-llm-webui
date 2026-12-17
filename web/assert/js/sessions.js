@@ -237,6 +237,7 @@ async function setAgentWorkspace(wid) {
   CURRENT_AGENT_WORKSPACE = wid;
   AGENT_COLLAPSED.delete(wid);
   CURRENT_AGENT_SESSION = '';
+  WorkspacePermissions.sync('agent');
   fillSessionSelect('agent', '');
   renderSessionLists();
   const latest = SESSIONS.filter(s => s.kind === 'agent' && s.workspace_id === wid)
@@ -509,6 +510,7 @@ async function moveSession(s) {
     AGENT_COLLAPSED.delete(wid);
     if (CURRENT_AGENT_SESSION === s.id) {
       CURRENT_AGENT_WORKSPACE = wid;
+      WorkspacePermissions.sync('agent');
     }
     const movedState = AGENT_STATES.get(s.id);
     if (movedState) movedState.workspaceId = wid;
@@ -702,6 +704,7 @@ async function saveCurrentSession(kind) {
     }
     SESSIONS = r.sessions || SESSIONS;
     WORKSPACES = r.workspaces || WORKSPACES;
+    if (kind === 'agent') WorkspacePermissions.sync('agent');
     const state = kind === 'chat' ? CHAT_STATES.get(r.session.id) : AGENT_STATES.get(r.session.id);
     if (state) applySessionTitle(state, r.session.title, r.session.title_source);
     fillSessionSelect(kind, r.session.id);

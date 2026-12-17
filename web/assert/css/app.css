@@ -372,6 +372,18 @@
                overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:0 1 auto; }
   .btn-mcp { padding:5px 10px !important; font-size:12px; white-space:nowrap; flex:0 0 auto; }
   .btn-mcp.off { color:#c9a06a; border-color:#6a5330 !important; }
+  .btn-permissions { display:inline-flex; align-items:center; gap:5px; min-width:0; }
+  .btn-permissions .permission-value { color:var(--muted); }
+  .btn-permissions[data-mode="full"] .permission-value,
+  .btn-permissions[data-mode="error"] .permission-value { color:var(--warn); }
+  .agent-bar { overflow-x:auto; }
+  .agent-bar .btn-model { min-width:6em; }
+  @media (max-width:1200px) {
+    .btn-permissions .permission-operation { display:none; }
+  }
+  @media (max-width:640px) {
+    .btn-permissions .permission-value { display:none; }
+  }
   .sendbtn { width:34px; height:30px; padding:0 !important; border-radius:9px; font-size:16px;
              line-height:1; display:inline-flex; align-items:center; justify-content:center;
              flex:0 0 auto; }
@@ -871,42 +883,53 @@
   .provider-panel .api-models-row .siglist::-webkit-scrollbar-track { background:#0b1017; border-radius:999px; }
   .provider-panel .api-models-row .siglist::-webkit-scrollbar-thumb { background:#43546d; border-radius:999px; }
   #api #apiTestState { flex:0 0 auto; max-height:120px; }
-  #api .modelcard { border:1px solid #2b3648; border-radius:10px; background:#0d1219;
+  :is(#api, #cli) .modelcard { border:1px solid #2b3648; border-radius:10px; background:#0d1219;
                     padding:8px 10px; margin:0 0 8px; }
-  #api .modelcard .name { color:#cfdcff; font:12px Consolas, monospace; }
-  #api .modelcard input[type="text"] { background:#0b1017; color:var(--fg);
+  :is(#api, #cli) .modelcard .name { color:#cfdcff; font:12px Consolas, monospace; }
+  :is(#api, #cli) .modelcard input[type="text"] { background:#0b1017; color:var(--fg);
                                        border:1px solid #3b4a60; border-radius:7px;
                                        padding:5px 8px; outline:none; }
-  #api .modelcard select { background:#0b1017; color:var(--fg);
+  :is(#api, #cli) .modelcard select { background:#0b1017; color:var(--fg);
                            border:1px solid #3b4a60; border-radius:7px; padding:5px 8px; }
-  #api .modelcard input[type="number"] { background:#0b1017; color:var(--fg);
+  :is(#api, #cli) .modelcard input[type="number"] { background:#0b1017; color:var(--fg);
                                          border:1px solid #3b4a60; border-radius:7px;
                                          padding:5px 8px; }
-  #api .reasonrow { display:flex; flex-wrap:wrap; align-items:center; gap:7px; margin:5px 0; }
-  #api .reasonrow select { width:130px; }
-  #api .reasonrow input { flex:1 1 180px; min-width:100px; }
-  #api .reasonrow button { padding:3px 8px; }
+  :is(#api, #cli) .reasonrow { display:flex; flex-wrap:wrap; align-items:center; gap:7px; margin:5px 0; }
+  :is(#api, #cli) .reasonrow select { width:130px; }
+  :is(#api, #cli) .reasonrow input { flex:1 1 180px; min-width:100px; }
+  :is(#api, #cli) .reasonrow button { padding:3px 8px; }
   /* 模型设置卡片内的下拉/输入/删除按钮统一使用可见边框 */
-  #api .modelcard select,
-  #api .modelcard input[type="text"],
-  #api .modelcard button:not(.primary):not(.danger) {
+  :is(#api, #cli) .modelcard select,
+  :is(#api, #cli) .modelcard input[type="text"],
+  :is(#api, #cli) .modelcard button:not(.primary):not(.danger) {
     border:1px solid #526987;
     background-color:#0b1017;
   }
-  #api .modelcard select:hover,
-  #api .modelcard input[type="text"]:hover,
-  #api .modelcard button:not(.primary):not(.danger):hover {
+  :is(#api, #cli) .modelcard select:hover,
+  :is(#api, #cli) .modelcard input[type="text"]:hover,
+  :is(#api, #cli) .modelcard button:not(.primary):not(.danger):hover {
     border-color:#708caf;
   }
-  #api .modelcard select:focus,
-  #api .modelcard input[type="text"]:focus,
-  #api .modelcard button:not(.primary):not(.danger):focus {
+  :is(#api, #cli) .modelcard select:focus,
+  :is(#api, #cli) .modelcard input[type="text"]:focus,
+  :is(#api, #cli) .modelcard button:not(.primary):not(.danger):focus {
     outline:none;
     border-color:var(--accent);
     box-shadow:0 0 0 2px rgba(79,140,255,.18);
   }
-  #api .sigrow { cursor:pointer; }
-  #api .sigrow.selected { background:#162134; border-radius:6px; }
+  :is(#api, #cli) .sigrow { cursor:pointer; }
+  #api .sigrow.special-model { cursor:default; }
+  #api #apiModelSearch { flex:0 1 250px; max-width:100%; }
+  :is(#api, #cli) .sigrow.selected { background:#162134; border-radius:6px; }
+  #cliModelEdit { flex:0 1 auto; max-height:54%; min-height:0; overflow:auto; }
+  #cliModelEdit .row { flex-wrap:wrap; gap:8px; }
+  #cliModelEdit .row input:not([type="checkbox"]) { min-width:90px; flex:1 1 108px; }
+  #cliLimits { margin-bottom:9px; }
+  #cliModelEdit .muted { line-height:1.6; }
+  #cliModelsRow { min-height:68px; }
+  .model-choices .thinking-empty { margin:0 0 6px; padding:6px 8px; border-radius:6px;
+      background:rgba(78,135,232,.1); color:var(--fg); white-space:normal; line-height:1.6; }
+  .read-image-preview { display:block; max-width:100%; max-height:420px; margin-top:8px; border-radius:6px; }
   .mcp-tools .sigrow { align-items:flex-start; }
   .mcp-tools .sigrow .name { flex:0 0 auto; max-width:55%; white-space:nowrap;
                              word-break:normal; overflow-x:auto; }
@@ -969,6 +992,29 @@
   .modal-actions { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
   .modal-actions button { padding:6px 16px; }
   .modal-actions button.primary { border-color:var(--accent); }
+  .modal-card.permission-card { width:min(500px,94vw); max-height:90vh; margin:auto;
+                                overflow:auto; color:var(--fg); }
+  .permission-card::backdrop { background:rgba(0,0,0,.55); backdrop-filter:blur(4px); }
+  .permission-heading, .permission-field { display:flex; align-items:center;
+                                            justify-content:space-between; gap:12px; }
+  .permission-heading { margin-bottom:12px; }
+  .permission-heading .modal-title { margin:0; }
+  .permission-heading button { padding:4px 12px; font-size:12px; }
+  #permissionScope, #permissionPath, #permissionStatus { overflow-wrap:anywhere; }
+  #permissionScope { font-weight:600; }
+  #permissionPath { margin-top:4px; font-family:monospace; user-select:text; }
+  .permission-field { border-top:1px solid var(--line); padding:13px 0; }
+  .permission-field small { display:block; margin-top:4px; color:var(--muted); }
+  .permission-field select { max-width:52%; }
+  .permission-note { background:var(--bg); border:1px solid var(--line); border-radius:9px;
+                     padding:11px 12px; color:var(--muted); line-height:1.65; font-size:12px; }
+  #permissionHint { color:var(--fg); }
+  #permissionStatus:not(:empty) { margin-top:12px; color:var(--muted); font-size:13px; }
+  #permissionStatus.error { color:var(--err); }
+  @media (max-width:460px) {
+    .permission-field { flex-direction:column; align-items:stretch; gap:7px; }
+    .permission-field select { max-width:none; }
+  }
   .qq-move-card { width:min(640px,100%); box-sizing:border-box;
                   max-height:calc(100vh - 40px); max-height:calc(100dvh - 40px);
                   overflow-x:hidden; overflow-y:auto; overscroll-behavior:contain;

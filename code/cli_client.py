@@ -8,6 +8,7 @@ import json
 import mimetypes
 import os
 from pathlib import Path
+import queue
 import re
 import shutil
 import signal
@@ -20,22 +21,80 @@ import uuid
 import cli_logs
 import cache_layout
 
+DEFAULT_IDLE_SECONDS = 1800
+OVERRIDES = "config/cli/model_overrides.json"
 
-def _codex_summary(line, on_summary):
-    # exec 的 JSONL 和诊断日志共用管道，只转发 CLI 明确输出的思考摘要。
-    if not line.startswith("{"):
-        return
-    try:
-        event = json.loads(line)
-    except ValueError:
-        return
-    if event.get("type") != "item.completed":
-        return
-    item = event.get("item")
-    if isinstance(item, dict) and item.get("type") == "reasoning":
+
+class _CodexEvents:
+    """只转发公开的 JSONL 事件。工具参数仍由最终结果校验后交给宿主执行。"""
+    def __init__(self, emit, structured):
+        self.emit = emit
+        self.structured = structured
+        self.finished = set()
+        self.native = {}
+        self.answer = ""
+        self.pending = {}
+
+    def __call__(self, line):
+        if not line.startswith("{"):
+            return
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return
+        if not isinstance(event, dict) or event.get("type") not in (
+                "item.started", "item.updated", "item.completed"):
+            return
+        item = event.get("item")
+        if not isinstance(item, dict):
+            return
+        done = event["type"] == "item.completed"
+        kind, uid = item.get("type"), str(item.get("id") or "")
+        if uid and uid in self.finished:
+            return
+        if done and uid:
+            self.finished.add(uid)
         text = item.get("text")
-        if isinstance(text, str) and text.strip():
-            on_summary(text)
+        if kind in ("reasoning", "agent_message"):
+            if not done or not isinstance(text, str) or not text.strip():
+                return
+            if kind == "reasoning":
+                self.emit("reasoning", {"text": text + "\n"})
+            elif item.get("phase") == "commentary":
+                self.emit("token", {"text": text, "commentary": True})
+            else:
+                self._answer(text)
+        elif uid and kind in ("command_execution", "mcp_tool_call", "file_change", "web_search"):
+            name = str(item.get("tool") or kind)
+            if uid not in self.native:
+                # 原生调用只做展示，负索引与宿主工具的非负索引分开。
+                self.native[uid] = -1 - len(self.native)
+                args = item.get("arguments") or {k: item[k] for k in ("command", "query", "changes") if k in item}
+                self.emit("tool", {"name": name, "arguments": args, "index": self.native[uid]})
+            if done:
+                result = item.get("error") or item.get("result") or item.get("aggregated_output") or ""
+                self.emit("tool_result", {"name": name, "index": self.native[uid],
+                          "text": result if isinstance(result, str) else json.dumps(result, ensure_ascii=False),
+                          "is_error": bool(item.get("error") or item.get("exit_code") or
+                                           item.get("status") in ("failed", "declined"))})
+
+    def _answer(self, text):
+        calls = []
+        if self.structured:
+            try:
+                message = json.loads(text)
+            except ValueError:
+                return
+            if not isinstance(message, dict) or not isinstance(message.get("calls"), list):
+                return
+            text, calls = message.get("content"), message["calls"]
+        if isinstance(text, str) and text and text != self.answer:
+            self.answer = text
+            self.emit("token", {"text": text})
+        for index, call in enumerate(calls):
+            if isinstance(call, dict) and call.get("name") and index not in self.pending:
+                self.pending[index] = call["name"]
+                self.emit("tool_pending", {"name": call["name"], "index": index})
 
 
 def _split_cli_images(messages):
@@ -86,7 +145,7 @@ def _write_cli_images(folder, images):
     return paths
 
 
-def _read_output(pipe, log, capture, on_summary=None):
+def _read_output(pipe, log, capture, lines_out=None):
     # read1 不等待换行；增量解码保留跨块 UTF-8、回车、退格和 ANSI 序列。
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     parts = []
@@ -95,19 +154,19 @@ def _read_output(pipe, log, capture, on_summary=None):
     while raw := pipe.read1(16384):
         text = decoder.decode(raw)
         log.write(text)
-        if on_summary:
+        if lines_out:
             lines = (pending + text).split("\n")
             pending = lines.pop()
             for line in lines:
-                _codex_summary(line.strip(), on_summary)
+                lines_out.put(line.strip())
         if capture:
             parts.append(text)
         else:
             tail = (tail + text)[-600:]
     final = decoder.decode(b"", final=True)
     log.write(final)
-    if on_summary:
-        _codex_summary((pending + final).strip(), on_summary)
+    if lines_out:
+        lines_out.put((pending + final).strip())
     return "".join(parts) + final if capture else (tail + final)[-600:]
 
 
@@ -122,37 +181,49 @@ def _write_prompt(pipe, prompt):
 
 
 def _run_logged(args, log, *, timeout, cwd=None, prompt=None, poll=None, catalog=False,
-                on_summary=None):
+                on_line=None):
     # 生成命令的两个输出流接到同一管道，保留写入顺序。目录命令单独解析 stdout JSON。
     with subprocess.Popen(args, cwd=cwd, stdin=subprocess.PIPE if prompt is not None else subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE if catalog else subprocess.STDOUT,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                           start_new_session=os.name != "nt") as proc, ThreadPoolExecutor(max_workers=2) as io:
-        output = io.submit(_read_output, proc.stdout, log, catalog, on_summary)
+        # 管道线程只读日志；请求线程串行发送进度与心跳，避免并发写 SSE。
+        lines = queue.SimpleQueue() if on_line else None
+        output = io.submit(_read_output, proc.stdout, log, catalog, lines)
         other = None
         if catalog:
             other = io.submit(_read_output, proc.stderr, log, False)
         elif prompt is not None:
             other = io.submit(_write_prompt, proc.stdin, prompt)
         streams = [output, other] if other is not None else [output]
-        deadline = time.monotonic() + timeout
+        started = time.monotonic()
+
+        def remaining():
+            # 探测命令有固定时限。生成只计子进程静默时间，SSE 心跳不重置它。
+            if not timeout:
+                return 1
+            last = started if catalog else max(started, log.last_output)
+            return max(0, last + timeout - time.monotonic())
+
         finished = False
         try:
             while not finished:
-                interval = min(1, max(0, deadline - time.monotonic()))
+                interval = min(0.2 if on_line else 1, remaining())
                 try:
                     proc.wait(timeout=interval)
                 except subprocess.TimeoutExpired:
                     pass
                 else:
                     # Unix 启动器可能先退出，子进程仍占用输出管道；继续检查取消和超时。
-                    _, pending = wait(streams, timeout=min(interval, max(0, deadline - time.monotonic())))
+                    _, pending = wait(streams, timeout=min(interval, remaining()))
                     finished = not pending
+                while lines is not None and not lines.empty():
+                    on_line(lines.get_nowait())
                 if not finished:
                     if poll and poll():
                         log.outcome = "已取消"
                         return None
-                    if time.monotonic() >= deadline:
+                    if not remaining():
                         raise subprocess.TimeoutExpired(args, timeout)
         finally:
             if not finished:
@@ -187,8 +258,8 @@ def _codex_path():
     return shutil.which("codex.exe")
 
 
-def _codex_reply(executable, model, messages, tools, poll, effort, log, on_summary=None,
-                 images=None):
+def _codex_reply(executable, model, messages, tools, poll, effort, log, on_event=None,
+                 images=None, context=None, idle_timeout=DEFAULT_IDLE_SECONDS):
     request = {"messages": messages}
     instructions = "Answer the latest user message using the supplied conversation history."
     with tempfile.TemporaryDirectory(prefix="dlqq-cli-") as folder:
@@ -213,6 +284,8 @@ def _codex_reply(executable, model, messages, tools, poll, effort, log, on_summa
                 catalog_path = Path(folder) / "models.json"
                 catalog_path.write_text(bundled[1], encoding="utf-8")
                 args.extend(["-c", "model_catalog_json=" + json.dumps(str(catalog_path), ensure_ascii=False)])
+        if context:
+            args.extend(["-c", f"model_context_window={context}"])
         if effort:
             args.extend(["-c", "model_reasoning_effort=" + json.dumps(effort)])
         for feature in ("shell_tool", "unified_exec", "apps", "plugins", "hooks",
@@ -236,11 +309,14 @@ def _codex_reply(executable, model, messages, tools, poll, effort, log, on_summa
             schema_path.write_text(json.dumps(schema), encoding="utf-8")
             args.extend(["--output-schema", str(schema_path)])
         prompt = (instructions + "\n" + json.dumps(request, ensure_ascii=False)).encode("utf-8")
+        log.write(f"[WebUI] 静默超时 {str(idle_timeout) + ' 秒' if idle_timeout else '已关闭'} · "
+                  f"上下文 {context or 'CLI 默认'}\r\n")
         try:
             result = _run_logged(args + ["-"], log, cwd=folder, prompt=prompt, poll=poll,
-                                 timeout=600, on_summary=on_summary)
+                                 timeout=idle_timeout, on_line=on_event)
         except subprocess.TimeoutExpired as exc:
-            raise RuntimeError("Codex CLI 响应超时") from exc
+            raise RuntimeError(f"Codex CLI 连续 {idle_timeout} 秒没有输出，已停止。"
+                               "可在 CLI 页点击该模型调整静默超时，0 表示关闭。") from exc
         if result is None:
             return {}
         code, detail = result
@@ -294,7 +370,15 @@ def _codex_models(executable):
         title = re.sub(r"^(GPT-[0-9.]+)-", r"\1 ", title, flags=re.I)
         efforts = [v["effort"] for v in row.get("supported_reasoning_levels") or []
                    if re.fullmatch(r"[a-z]+", v.get("effort") or "")]
-        out.append({"model": slug, "title": title, "context": row.get("context_window"),
+        maximum = _positive(row.get("max_context_window"))
+        context = _positive(row.get("context_window")) or maximum
+        percent = _positive(row.get("effective_context_window_percent")) or 100
+        modalities = row.get("input_modalities") or ["text"]
+        out.append({"model": slug, "title": title, "context": context,
+                    "detected_context": context, "max_context": maximum,
+                    "context_percent": min(100, percent),
+                    "output": _positive(row.get("max_output_tokens")),
+                    "input_modalities": [v for v in ("text", "image") if v in modalities],
                     "thinking": {"supported": bool(efforts), "values": efforts}})
     _codex_bundled_catalog = (executable, output)
     return out
@@ -307,11 +391,98 @@ _codex_bundled_catalog = None
 _catalog_lock = threading.Lock()
 
 
+def _positive(n):
+    return n if type(n) is int and n > 0 else None
+
+
+def _load_overrides():
+    path = Path(cache_layout.path(OVERRIDES))
+    if not cache_layout.safe_child(cache_layout.ROOT, path):
+        raise ValueError("CLI 配置路径无效")
+    if not path.exists():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError("CLI 模型配置格式错误")
+    return data
+
+
+def _configured(model, ov):
+    if not isinstance(ov, dict) or ov.keys() - {
+            "context", "output", "idle_timeout", "tool_use", "input_modalities", "reasoning_efforts"}:
+        raise ValueError("CLI 模型设置字段无效")
+    result = dict(model, overridden=bool(ov), idle_timeout=DEFAULT_IDLE_SECONDS)
+    for key in ("context", "output"):
+        if key in ov and not _positive(ov[key]):
+            raise ValueError("上下文和输出预算必须是正整数")
+    if "idle_timeout" in ov and (type(ov["idle_timeout"]) is not int or
+                                 not 0 <= ov["idle_timeout"] <= 86400):
+        raise ValueError("静默超时须为 0 到 86400 之间的整数秒")
+    if "tool_use" in ov and ov["tool_use"] not in ("unknown", "none", "native"):
+        raise ValueError("工具设置无效")
+    if "input_modalities" in ov and ov["input_modalities"] not in (["text"], ["text", "image"]):
+        raise ValueError("CLI 需要文本输入，可选图片")
+    if "reasoning_efforts" in ov:
+        efforts = ov["reasoning_efforts"]
+        if efforts is not None:
+            if not isinstance(efforts, dict) or not efforts:
+                raise ValueError("请添加推理档位")
+            for key, value in efforts.items():
+                if (not isinstance(key, str) or not key.strip() or key in ("default", "__proto__")
+                        or (value is not None and (not isinstance(value, str) or
+                                                   not re.fullmatch(r"[\w.-]+", value)))):
+                    raise ValueError("推理档位或 CLI 参数值无效")
+        result["thinking"] = {"supported": bool(efforts), "values": list(efforts or {})}
+    result.update(ov)
+    context = result.get("context")
+    if "context" in ov and model.get("max_context") and context > model["max_context"]:
+        raise ValueError(f"超过 CLI 目录中的最大上下文 {model['max_context']}")
+    result["context_source"] = "manual" if "context" in ov else "detected" if context else "unknown"
+    result["context_default"] = not context
+    result["output_default"] = not result.get("output")
+    result["usable_context"] = context * model.get("context_percent", 100) // 100 if context else None
+    if "output" in ov and context and ov["output"] >= result["usable_context"]:
+        raise ValueError("输出预算必须小于可用上下文")
+    if result["tool_use"] != "native":
+        result["capabilities"] = ["chat"]
+    return result
+
+
+def _providers(catalog, overrides):
+    providers = []
+    for provider in catalog:
+        rows = []
+        for model in provider["models"]:
+            try:
+                rows.append(_configured(model, overrides.get(model["name"], {})))
+            except ValueError as exc:
+                # 目录升级可能降低上限，保留原配置，允许用户修正或恢复。
+                rows.append(dict(_configured(model, {}), override_error=str(exc)))
+        providers.append(dict(provider, models=rows))
+    return providers
+
+
+def save_model(name, override):
+    status()
+    with _catalog_lock:
+        model = next((m for tool in _catalog for m in tool["models"] if m["name"] == name), None)
+        if not model:
+            raise ValueError("请选择已检测到的 CLI 模型")
+        _configured(model, override)
+        data = _load_overrides()
+        if override:
+            data[name] = override
+        else:
+            data.pop(name, None)
+        cache_layout.atomic_json(cache_layout.path(OVERRIDES), data, indent=2)
+        return _providers(_catalog, data)
+
+
 def status(refresh=False):
     global _catalog
     with _catalog_lock:
         if _catalog is not None and not refresh:
-            return _catalog
+            return _providers(_catalog, _load_overrides())
         out = []
         for name, (label, locate, _, check, discover) in ADAPTERS.items():
             executable = locate()
@@ -322,9 +493,7 @@ def status(refresh=False):
                     for model in discover(executable):
                         item["models"].append(dict(model, name=name + "/" + model["model"],
                             label=f"{label}/{model['title']}（CLI）", backend="cli",
-                            output_default=True, context_default=not model.get("context"),
-                            input_modalities=(["text", "image"] if name == "cli:codex"
-                                              else ["text"]),
+                            output_default=not model.get("output"), context_default=not model.get("context"),
                             tool_use="native", capabilities=["chat", "tools"]))
                 except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError) as exc:
                     item["error"] = str(exc)
@@ -342,7 +511,7 @@ def status(refresh=False):
                                          {"tools": out, "checked_at": time.time()})
             except (OSError, ValueError):
                 pass
-        return out
+        return _providers(out, _load_overrides())
 
 
 def models():
@@ -362,7 +531,7 @@ def model_info(name):
     raise ValueError(f"CLI 模型 {slug} 不在当前目录中，请重新检测或选择模型")
 
 
-def reply(name, messages, tools, poll, thinking=None, source="对话", on_summary=None):
+def reply(name, messages, tools, poll, thinking=None, source="对话", on_event=None):
     info = model_info(name)
     label, locate, generate, _, _ = ADAPTERS[name.partition("/")[0]]
     with cli_logs.call(f"{source} · {label} exec · {info['model'] or '默认模型'}") as log:
@@ -370,6 +539,10 @@ def reply(name, messages, tools, poll, thinking=None, source="对话", on_summar
         if not executable:
             raise ValueError(f"未找到 {label}，请在 CLI 页重新检测")
         messages, images = _split_cli_images(messages)
+        if images and "image" not in info.get("input_modalities", ["text", "image"]):
+            raise ValueError("该 CLI 模型未启用图片输入")
+        if tools and info.get("tool_use") == "none":
+            raise ValueError("该 CLI 模型未启用工具调用")
         for msg in messages:
             content = msg.get("content")
             if isinstance(content, list) and any(not isinstance(part, dict) or
@@ -377,8 +550,17 @@ def reply(name, messages, tools, poll, thinking=None, source="对话", on_summar
                 raise ValueError(f"{label} 当前只支持文本会话")
         try:
             effort = thinking if thinking in (info["thinking"].get("values") or []) else None
-            return generate(executable, info["model"], messages, tools, poll, effort, log,
-                            on_summary=on_summary, images=images)
+            if effort:
+                effort = None if effort == "off" else (info.get("reasoning_efforts") or {}).get(effort, effort)
+            events = _CodexEvents(on_event, bool(tools)) if on_event else None
+            response = generate(executable, info["model"], messages, tools, poll, effort, log,
+                            on_event=events, images=images,
+                            context=info.get("context") if info.get("context_source") == "manual" else None,
+                            idle_timeout=info.get("idle_timeout", DEFAULT_IDLE_SECONDS))
+            if events and response:
+                response["_sent_text"] = events.answer
+                response["_sent_calls"] = events.pending
+            return response
         except (BrokenPipeError, ConnectionResetError):
             raise
         except OSError as exc:

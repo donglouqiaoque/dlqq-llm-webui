@@ -1,0 +1,168 @@
+# -*- coding: utf-8 -*-
+"""Agent 和 QQ 通过 MCP 读取和修改工作区权限，WebUI 不持久化权限副本。"""
+import os
+import re
+import uuid
+
+import mcp_client
+import session_store
+import webui_mcp as mcp
+from qq_workspaces import QQ_SPACES
+from webui_sessions import _session_id, default_workspace, find_workspace, legacy_workspace_id
+from webui_state import HUB, SESSION_STORE
+
+
+GET_TOOL = "dlqq_workspace_permission_get"
+SET_TOOL = "dlqq_workspace_permission_set"
+REPLY_TOOL = "qq_send_reply"
+RESOURCE = {
+    "chat": "对话", "readonly": "只读", "workspace": "工作区修改",
+    "approval": "工作区外审批", "highrisk": "高危需批准", "full": "完全权限",
+}
+OPERATION = {
+    "chat": "对话", "readonly": "只读", "approval": "需要批准",
+    "highrisk": "高危需批准", "full": "完全权限",
+}
+LEVELS = {"resource_mode": RESOURCE, "operation_mode": OPERATION}
+
+
+def resolve_workspace(requested, sid, session, *, strict=False):
+    """已保存的会话以登记的归属为准。QQ 旧会话以 QQ 工作区注册表为准。"""
+    requested = str(requested or "").strip()
+    saved = str((session or {}).get("workspace_id") or "")
+    wid = saved or requested
+    if requested.startswith("qq-"):
+        wid = requested
+    if wid.startswith("qq-"):
+        if not QQ_SPACES.owns(wid, sid) or requested != wid:
+            raise ValueError("QQ 会话与工作区不匹配")
+    elif saved and saved == legacy_workspace_id() and not find_workspace(saved):
+        wid = default_workspace()["id"]
+    if strict and (not requested or requested != wid):
+        raise ValueError("会话所属工作区已变化，请刷新后重试")
+    workspace = find_workspace(wid) if wid else default_workspace()
+    if not workspace or not workspace.get("path"):
+        raise ValueError("当前工作区已不可用，请重新选择")
+    return {**workspace, "path": os.path.abspath(workspace["path"])}
+
+
+def agent_meta(sid, workspace):
+    """按钮、QQ 指令、模型工具调用使用同一组 MCP params._meta。"""
+    return {"dsh/sessionId": sid or ("adhoc-" + uuid.uuid4().hex),
+            "dsh/agentId": "dlqq-llm-agent",
+            "dsh/workspace": workspace["path"]}
+
+
+def _client(meta):
+    if not os.path.isdir(meta["dsh/workspace"]):
+        raise ValueError("工作区目录不存在，无法读取权限")
+    servers = mcp.load_mcp_servers()
+    server = next((s for s in servers if s["id"] == mcp.BUILTIN_MCP_ID), None)
+    if not server:
+        server = next((s for s in servers if s["name"] == mcp.BUILTIN_MCP_NAME), None)
+    if not server:
+        raise mcp_client.MCPError("找不到提供工作区权限的 dlqq-mcp 服务器")
+    return mcp.ensure_mcp_client(server)
+
+
+def _call(client, name, args, meta):
+    result = client.call_tool(name, args, meta=meta)
+    if not isinstance(result, dict):
+        raise mcp_client.MCPError("MCP 权限工具返回格式无效")
+    text = mcp_client.tool_result_text(result).strip()
+    if result.get("isError") or (name == SET_TOOL and "用户拒绝提升权限" in text):
+        raise mcp_client.MCPError(text.splitlines()[0] if text else "MCP 权限请求失败")
+    return result, text
+
+
+def _parse(result, text, meta):
+    # permission_get 返回“资源权限 (resource_mode): chat”，也接受结构化字段。
+    data = result.get("structuredContent")
+    data = data if isinstance(data, dict) else {}
+    fields = {}
+    for line in text.splitlines():
+        match = re.match(
+            r"^\s*(当前工作区|资源权限|操作权限|resource_mode|operation_mode)"
+            r"\s*(?:[(（](resource_mode|operation_mode)[)）])?\s*[:：=]\s*(.+?)\s*$", line)
+        if match:
+            fields[match[2] or match[1]] = match[3]
+    root = data.get("workspace") or fields.get("当前工作区")
+    if root and os.path.normcase(os.path.normpath(str(root))) != os.path.normcase(
+            os.path.normpath(meta["dsh/workspace"])):
+        raise mcp_client.MCPError("MCP 返回的工作区与当前会话不一致，请检查工作区设置")
+    modes = {}
+    for key, label in (("resource_mode", "资源权限"), ("operation_mode", "操作权限")):
+        value = str(data.get(key) or fields.get(key) or fields.get(label) or "").strip().lower()
+        suffix = re.search(r"[（(]([a-z]+)[）)]$", value)
+        mode = suffix[1] if suffix else value
+        if key == "operation_mode" and mode not in OPERATION:
+            # 服务器可能省略操作等级或返回新等级，内置工具只依赖已识别的资源权限。
+            modes[key] = None
+            continue
+        if mode not in LEVELS[key]:
+            raise mcp_client.MCPError(f"MCP 未返回可识别的{label}")
+        modes[key] = mode
+    return modes
+
+
+def _read(client, meta):
+    result, text = _call(client, GET_TOOL, {}, meta)
+    return _parse(result, text, meta)
+
+
+def notify_change(wid, sid):
+    HUB.push("mcp-permissions", {"workspace_id": wid, "session_id": sid})
+
+
+def workspace_permissions(wid, sid, changes=None):
+    """路径只从服务器端注册表解析。按钮和 QQ 指令均由 MCP 负责提权审批。"""
+    wid = wid.strip() if isinstance(wid, str) else ""
+    sid = _session_id(sid) if isinstance(sid, str) else ""
+    if not wid or not sid:
+        raise ValueError("请选择有效的工作区和会话")
+    if changes is not None:
+        if not isinstance(changes, dict) or not changes:
+            raise ValueError("请选择要修改的权限")
+        for key, mode in changes.items():
+            if key not in LEVELS or not isinstance(mode, str) or mode not in LEVELS[key]:
+                raise ValueError("无效的 MCP 权限等级")
+    session = None
+    if not wid.startswith("qq-"):
+        # 新建的 Agent 草稿还没有会话文件。已有会话只读取元数据，不加载历史图片。
+        with SESSION_STORE.lock:
+            if sid in SESSION_STORE.index:
+                session = session_store.read_metadata(SESSION_STORE.locate(sid))
+                if session.get("kind") != "agent":
+                    raise ValueError("该会话不是 Agent 会话")
+    workspace = resolve_workspace(wid, sid, session, strict=True)
+    meta = agent_meta(sid, workspace)
+    client = _client(meta)
+    modes = _read(client, meta)
+    if changes:
+        _call(client, SET_TOOL, changes, meta)
+        notify_change(wid, sid)
+        modes = _read(client, meta)
+        if any(modes[key] != mode for key, mode in changes.items()):
+            raise mcp_client.MCPError("MCP 实际权限与请求不一致，请刷新后确认")
+    return {"workspace_id": wid, "session_id": sid, **modes}
+
+
+def local_denial(meta, errors=None):
+    """现有内置工具只检查资源权限。未知状态不放行读取或文件发送。"""
+    try:
+        mode = _read(_client(meta), meta)["resource_mode"]
+    except (mcp_client.MCPError, OSError, ValueError) as exc:
+        reason = f"无法确认 MCP 资源权限，已停用需要只读权限的内置工具。{exc}"
+        if errors is not None and reason not in errors:
+            errors.append(reason)
+        return reason
+    if mode == "chat":
+        return "当前资源权限为对话（chat），此内置工具至少需要只读（readonly）权限"
+    return ""
+
+
+def allowed_local_tools(tools, meta, errors):
+    replies = [tool for tool in tools if tool["function"]["name"] == REPLY_TOOL]
+    if len(replies) == len(tools):
+        return tools
+    return replies if local_denial(meta, errors) else tools

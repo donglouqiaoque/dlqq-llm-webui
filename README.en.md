@@ -59,9 +59,18 @@ The default tier has ~0.8 M parameters; an 8 GB laptop GPU trains it in minutes.
 
 For a source checkout, first run `script\compile_start\compile_start_exe.bat` (add `-ai` for
 automation) to build `.runtime\start.exe`; the release package already includes it.
-Double-click `.runtime\start.exe`; the browser opens the local console at an address like
-`http://127.0.0.1:49134/?t=...`. If the port is busy it does not switch silently: it asks for a
-new port, and an empty Enter exits. The WebUI has fifteen tabs.
+Double-click `.runtime\start.exe`. The launcher first tries to bind `127.0.0.1:49134` exclusively.
+If the port is in use or unavailable, an always-on-top dialog shows the executable path and the
+conflicting port. Enter a free port from 1 through 65535 and click **Start**. The dialog stays
+open on invalid or busy ports. Click **Cancel**, close the dialog, or press Enter on an empty
+field to quit. **The launcher starts Python and opens the browser only after a successful bind.**
+
+Double-clicking the same executable again opens that instance's current URL. Separate copies can
+run on different ports even when their versions match. Hover over a tray icon to see its port and
+launcher path. Copies in one project directory share project data. Use separate directories for
+independent data.
+
+The WebUI has fifteen tabs.
 
 | Tab | What it does |
 |---|---|
@@ -70,12 +79,12 @@ new port, and an empty Enter exits. The WebUI has fifteen tabs.
 | Agent | pick a tool-capable API model; run with MCP tools and built-in RAGFlow retrieval tools, or chat without tools |
 | QQ | start the official QQ bot service; QQ messages are handled by the local Agent with built-in and MCP tools, and the page shows chat and runtime logs |
 | API | connect any OpenAI-compatible service; only the API Key environment variable name is stored |
-| CLI | select Codex to inspect login status, the installed model catalog and logs for individual calls |
+| CLI | inspect Codex login status, the installed catalog and call logs. Click a model to edit settings |
 | Server | run a local OpenAI-compatible bridge; every request shows up on the page in real time |
 | Environment | inspect the project Python and accelerators, install / update torch / numpy / transformers; show the last RAGFlow status from startup or the RAG tab |
 | Config | edit `properties\*.properties` in a form; comments and key order are preserved |
 | Cache management | see disk usage, preview cleanup, and manage training data, logs, temporary files and detection results |
-| Data migration | copy or move selected categories from another project using the current layout. Preview conflicts and source cleanup before running |
+| Data migration | copy or move selected categories from a current or 0.1.0 project. Preview conflicts and source cleanup before running |
 | Signature | compute or verify SHA-256 for the standard weight file in every `model\<name>\` |
 | MCP | configure STDIO / HTTP MCP servers and inspect their tool lists |
 | RAG | configure a RAGFlow address, port and API key environment variable; test the connection and load datasets; use the Workflow tab to control retrieval and the Logs tab to inspect each retrieval flow |
@@ -83,8 +92,8 @@ new port, and an empty Enter exits. The WebUI has fifteen tabs.
 
 > **Right-click the `start.exe` tray icon → Exit** to stop everything: training, the bridge and any
 > signature job. Closing the browser tab is not an exit — training keeps running; reopen the URL.
-> The tray menu also opens the WebUI, the launcher log and the install folder; startup output is
-> written to `.cache\logs\launcher\launcher.log`.
+> The tray menu also opens the WebUI, the current instance's startup log and the install folder.
+> Each executable has its own log in `.cache\logs\launcher\`.
 
 The command line is no longer a user entry point; `--config` / `--parent-pid` are an internal
 protocol between the WebUI and its child processes.
@@ -300,7 +309,20 @@ saved**. After training a sample is generated so you can see where the model sta
 
 Install Codex CLI under the account that starts the WebUI and sign in with `codex login`. The fifth startup check locates the executable, checks login status, and reads the visible entries from its installed catalog with `codex debug models --bundled`. The **CLI** provider menu currently lists **Codex**. Click **检测模型** (detect models) to refresh.
 
-Select a specific model in **Chat**, **Agent**, or **QQ**, for example **Codex/GPT-6.2 Astra（CLI）**. The adapter passes its ID, `gpt-6.2-astra`, to `codex exec --model` and uses the existing login. It accepts text history; images are written to temporary files and passed through `codex exec --image`. The answer is displayed when each generation step finishes. WebUI runs the tools selected for the Agent or QQ session. CLI models are also available in the Service bridge and RAG LLM retrieval.
+Select a specific model in **Chat**, **Agent**, or **QQ**, for example **Codex/GPT-6.2 Astra（CLI）**. The adapter passes its ID, `gpt-6.2-astra`, to `codex exec --model` and uses the existing login. Images use temporary files and `--image`. Agent and QQ show public reasoning summaries, progress messages and tool status as the CLI emits events. WebUI runs the tools selected for the session. CLI models are also available in the Service bridge and RAG LLM retrieval.
+
+Click a row in **CLI → Models** to set context, output budget, idle timeout, tool support, image input and reasoning levels. Saved changes survive catalog refreshes. Use **恢复检测值** to clear overrides. When no levels are configured, the model picker explains that the model default applies.
+
+- The catalog default and maximum context are shown separately. To request the maximum, click **使用最大值** and save. WebUI passes the chosen value to Codex. Agent estimates usable space from the catalog's effective percentage. The output budget reserves room in Agent and QQ and does not guarantee an output limit from Codex.
+- The idle timeout defaults to 1800 seconds. Each chunk of process output resets the timer. Set it to 0 to disable the timer. Manual stop remains available.
+
+**Agent and QQ workspace permissions.** Open **权限 (Permissions)** next to Tools in the Agent composer or between the session title and model in QQ. Check the workspace path, refresh the levels, or change resource and operation permissions separately. WebUI calls `dlqq_workspace_permission_get` at startup, when switching workspaces and after saving. Both levels are available even in `chat` mode. Saving sends only changed fields. Approve any increase in the MCP server window. Sessions in the same workspace share permissions. In QQ, changes apply to the selected group or private chat’s workspace.
+
+At resource level `chat`, the only available built-in tool is `qq_send_reply` for QQ text replies. Image reading, RAGFlow retrieval and QQ file sending require at least `readonly`. If WebUI cannot verify resource access, only the QQ text tool remains available. Operation permissions govern MCP actions involving the keyboard, mouse, screen and peripherals. Turning off the session’s MCP tool switch keeps permission checks active for built-in tools.
+
+**Reading images in Agent and QQ.** With image input enabled, `read_image(file_path)` reads local images accessible to the WebUI process. Absolute paths may be on another drive. Relative paths start at the workspace and can use `..` to reach a parent folder. It accepts regular PNG, JPEG, WebP and GIF files up to 12 MiB and 40 million pixels each, up to four per step. Links, network shares, device paths, `.git` and `.dlqq` are blocked. The original is read-only. Session media stores a copy and subsequent requests include up to four recent tool images. Codex CLI uses temporary files for image input.
+
+**Image privacy.** QQ messages can prompt the model to read images outside the workspace. Remote models receive these images. QQ file delivery through `qq_send_file` stays limited to files inside the current workspace.
 
 WebUI starts Codex generation over HTTPS streaming so each new process skips the WebSocket handshake and fallback delay. This setting applies only to generation processes launched by WebUI. Codex selects the service endpoint for the active sign-in method. When a specific model is selected, generation reuses the bundled model catalog from the latest detection and skips the per-turn remote catalog refresh.
 
@@ -331,7 +353,7 @@ Use the **Chat** tab:
 - The **Data migration** tab lets you choose copy or move, conflict handling and retention by
   category. Sessions travel with attachments and recovery records. Refresh after the backend restarts.
 - API models (including Ollama) combine the model and thinking level into one composer button
-  based on detected metadata; local models do not show a thinking level. The first thinking
+  based on metadata or manual settings. With no levels, a notice at the top explains the model default. The first thinking
   option, `Default`, sends no thinking parameter and lets the provider use its own default; only
   `Off` explicitly disables thinking.
 - A **Web tools** toggle sits to the right of the model button and is available for API / Ollama
@@ -821,8 +843,8 @@ schema 2 in `.cache/version.json`. Exit the old version and back up important da
 sharing the directory between versions. Converted session JSON files are kept under
 `backups/legacy/`. Unreadable legacy sessions stay in place. Training files move under their
 existing fingerprints. Training checks the tokenisation settings, corpus fingerprint and binary
-length before reuse. Cross-project migration requires the current directory layout and rejects
-0.1.0 sources and installations without a storage version marker.
+length before reuse. Cross-project migration accepts the current directory layout and the flat
+0.1.0 layout. Legacy sessions are split into parts at the destination.
 
 | Directory under `.cache` | Contents |
 |---|---|
@@ -849,8 +871,9 @@ unconverted legacy sessions. **Keep the `.cache` directory intact.**
 
 1. Exit the source WebUI. Stop training, environment installation, the bridge and the QQ bot in the
    target installation and wait for active conversations to finish.
-2. Open Data migration in the target. Scan the source project root containing `code/config/version.json`
-   and `.cache/version.json` (schema 2). Select the project directory itself.
+2. In Data migration, scan the source directory containing `.cache`. The current layout requires an app version and
+   `.cache/version.json` (schema 2). Legacy sources are recognised by the 0.1.0 version or flat cache signatures.
+   You can also select a separate backup directory under the target's `.ai_res/temp/`.
 3. Select categories and set the transfer method and conflict rules in bulk or individually.
    Copy and skip conflicts are the defaults.
 4. Preview the source, workspace paths, conflicts and deletions. Type the requested confirmation
@@ -867,13 +890,17 @@ unconverted legacy sessions. **Keep the `.cache` directory intact.**
 Models, corpora, properties, chat, Agent, QQ, caches and settings are independently selectable.
 Sessions carry history, context, queue, attachments, media and recovery files. Non-default Agent
 workspaces transfer registration and sessions only, keeping the original path and name. The default
-maps to the target’s `.runtime/default_workspace`. QQ uses each installation’s `.cache/workspaces/qq.json`.
+maps to the target’s `.runtime/default_workspace`. QQ reads its registered root from each installation,
+using `.cache/qq_workspaces.json` for legacy projects.
 Shared QQ roots are left untouched. Default and QQ workspace files have separate transfer options.
 QQ file transfer requires a `.dlqq-qqbot` marker at the source and at any non-empty destination.
 
 Cache options cover training pairs, historical logs and detection results. Training fingerprints
-are preserved, so a new corpus path can trigger tokenisation. Settings cover API, Ollama, MCP, QQ,
+are preserved, so a new corpus path can trigger tokenisation. Settings cover API, CLI, Ollama, MCP, QQ,
 RAG and retention policy. Temporary files, drafts, backups and restart state stay out of migration.
+The separate `.dlqq` option is off by default. It preserves the relative locations of `.dlqq/` and
+`.runtime/.dlqq/` under the selected root, skipping `.lock` and `.lck` files. Close related programs and
+check both paths first, as these directories may contain private settings and runtime data.
 Overwrites are backed up under the target’s `.cache/backups/migration/`, except models, corpora and
 caches. Completed groups can remain after an interruption. Back up important source files before
 moving them. Target backups cannot restore deleted source files.
@@ -907,6 +934,8 @@ code\                   all Python
     session_store.py    split session storage, upgrades and recovery
     webui_cache.py      inventory, cleanup previews and retention policies
     webui_mcp.py        MCP config, status, reconnect, and health monitoring
+    webui_permissions.py  Agent / QQ workspace permissions and built-in tool checks
+    webui_openai_tools.py Local search for large OpenAI tool catalogs
     webui_agent.py      model config, context estimation, usage, compaction, injection
     webui_dsh.py        DSH v4 session ZIP import
     qq_service.py       QQ service config, Agent calls and runtime logs
@@ -919,8 +948,10 @@ code\                   all Python
   http_server.py        OpenAI-compatible bridge (local models + API / CLI proxy)
   ollama_client.py      Ollama native metadata helper (for API-config capability enrichment)
   openai_client.py      OpenAI-compatible API client (Base URL / env-var Key / SSE / embeddings)
+  openai_models.py      Official OpenAI model profiles and endpoint selection
+  openai_responses.py   Responses requests, tool continuations and streaming
   mcp_client.py         MCP client (STDIO / Streamable HTTP / tool schemas)
-  agent_tools.py        Agent built-in tools (RAGFlow dataset list / search, no MCP)
+  agent_tools.py        Agent built-in tools (local image reading, RAGFlow dataset list / search)
   qq_client.py          QQ official bot WebSocket / REST client (stdlib, no Node)
   ragflow_client.py     RAGFlow HTTP API client (config, dataset list, retrieval)
   common.py             find_root / order-preserving properties I/O / watchdog / hide dir
@@ -948,6 +979,7 @@ web\                    frontend served by webui.py
       migration.js      data migration and preview
       rag.js            RAGFlow config, workflow, retrieval tests and flow logs
       qq.js             QQ bot config, start/stop, chat and runtime logs
+      permissions.js    Shared Agent / QQ workspace permission controls
       theme.js          theme switching, system-theme listener and terminal colors
       main.js           chat UI, training controls, startup initialization, SSE sync
   libs\                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
@@ -969,9 +1001,10 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 
 **Q: Double-clicking shows no window and no tray icon.**
 
-`start.exe` is a tray application; it intentionally opens no console window. Check the notification
-area first. If even the tray icon is missing, startup probably failed: open `.cache\logs\launcher\launcher.log`
-for the error, or run `start.exe` from a terminal and inspect that log.
+`start.exe` runs in the notification area without a console window. Check for the always-on-top
+port dialog first, then check the notification area. While waiting for a port, the launcher has
+yet to start the backend or write a new log. If the backend fails, the error dialog gives the
+path to `.cache\logs\launcher\launcher-<file-id>.log`.
 
 **Q: "Missing dependency" at startup.**
 
@@ -1227,7 +1260,7 @@ Ask the bot in a group or private chat to “send me `report.pdf` from this work
 
 Every QQ turn also registers the `qq_send_reply` tool for sending a text message to the current chat. Under `/show simple` the automatic final answer is suppressed and only messages emitted by this tool are sent.
 
-The QQ tab shows the active reply in real time, including incoming reasoning, tool calls and answer text. Its status dock shows context usage, turn/session cache hit rates and input/output token counts; context injections and compaction use the same step cards as the Agent tab. Codex CLI updates appear when it emits a public summary or returns a call result. Refreshing the page or returning to a session restores its current progress. History is lazy-loaded by user turn: scroll to the top or click **Load older messages**, and use the right-side turn rail for quick jumps. Reasoning and tool calls are collapsed by default; expand the turn header to view them. The QQ chat receives the final reply and any attachments sent by the bot. All text sent to QQ prefers Markdown messages; if the API raises an error, it falls back to plain text.
+The QQ tab shows the active reply in real time, including incoming reasoning, tool calls and answer text. Its status dock shows context usage, turn/session cache hit rates and input/output token counts; context injections and compaction use the same step cards as the Agent tab. Codex CLI updates appear as it emits public reasoning summaries, progress messages and tool events. Refreshing the page or returning to a session restores its current progress. History is lazy-loaded by user turn: scroll to the top or click **Load older messages**, and use the right-side turn rail for quick jumps. Reasoning and tool calls are collapsed by default; expand the turn header to view them. QQ receives the final reply and attachments by default. Enabling all replies also sends progress messages. All text sent to QQ prefers Markdown messages; if the API raises an error, it falls back to plain text.
 
 All group messages are always received; there is no **require @ in groups** switch. By default every group message follows the current session reply mode. To trigger only on mentions, send `/reply at`; stored history is then sent together with the current @ (including @all) message. Every message carries its sender's QQ user ID, and quoted messages include the quoted text and quoted author's user ID. Send `/stop` (no mention needed) to stop the current reply; no final reply is sent for that stopped turn. Receiving all group messages still requires the all-messages permission for the bot on the QQ Open Platform.
 
@@ -1237,6 +1270,9 @@ The QQ bot supports these session commands:
 
 - `/model [number|name]`: paginated model list and switch; `/model list <page>`.
 - `/model thinking [level]`: inspect or set reasoning level.
+- Send `/permission`, `/perm` or `/权限` to see workspace permissions. Send `/permission resource` or `/permission operation` for levels and shortcut buttons. During a running turn, a permission change applies to subsequent tool calls. Completed actions stay in effect.
+- `/permission resource readonly` changes just resource access. Choose `chat`, `readonly`, `workspace`, `approval`, `highrisk` or `full`.
+- `/permission operation approval` changes just operation access. It accepts the same levels except `workspace`. Use `/permission readonly approval` to set both levels in resource, operation order.
 - `/reply off|read|at|all [count]`:
   - `off`: ignore ordinary messages (commands still work);
   - `read`: receive and store history only, never call the model;
@@ -1280,11 +1316,11 @@ shows `工具 · 146` (the total number of selected tools, including built-in an
 shows a **full-screen tool list**: built-in RAGFlow tools (`ragflow_list_datasets` lists knowledge
 bases, `ragflow_search` searches chunks, and `ragflow_llm_search` uses the API/CLI model selected on
 the RAG tab to rewrite the question before searching) at the top, then the MCP server switches and
-per-server MCP tools below. The built-in tools do not use MCP and appear when the WebUI process can
-read `RAGFLOW_API_KEY` (or the environment variable configured on the RAG tab); they are
-independent of the `MCP on/off` switch, selected by default, and can be unchecked individually. Opening the Agent tab for the first time creates a draft session and syncs the current
-MCP configuration, so the button already shows the correct switch and tool count without opening
-the MCP popover. The MCP popover lets you:
+per-server MCP tools below. RAGFlow tools appear when the WebUI process can read
+`RAGFLOW_API_KEY` (or the environment variable configured on the RAG tab). Built-in tools start
+selected and can be unchecked individually. Insufficient resource permissions temporarily disable
+tools while preserving your selections. Startup restores a session or creates a draft, then syncs
+permissions and tool counts. The MCP popover lets you:
 
 - use a master switch to disable/restore all MCP at once;
 - enable or disable each server **individually** (for example enable A and disable B);
@@ -1307,8 +1343,7 @@ Refreshing while only MCP settings have changed discards that unsaved draft inst
 empty session.
 Model-facing MCP names are always `mcp__<serverName>__<rawName>` (normalized to the DeepSeek
 function-name rule with a stable hash when too long); `tools/call` still uses the raw server name.
-The WebUI currently uses Chat Completions, which has no DeepSeek Messages
-`defer_loading` / `tool_addition` protocol. To reduce prompt-cache invalidation when MCP tools
+DeepSeek continues to use Chat Completions. To reduce prompt-cache invalidation when MCP tools
 change, the session stores a tool-declaration snapshot: MCP reconnects, tool reordering, or a
 temporarily unavailable server reuse the exact same `tools` array while the user's selection and
 the tool definitions are unchanged. New tools are appended to the old declaration prefix when
@@ -1513,18 +1548,33 @@ Base URL (for example https://api.openai.com/v1)
 API Key environment variable name
 ```
 
-Model names are no longer entered manually; capabilities are detected from `/models` first.
-Unknown context, output, and tool support are shown as **unknown**, not as fixed values. Click a
-model row on the API tab to override its context, maximum output, tool capability, input types,
-and reasoning levels; overrides are stored in `.cache/config/api/model_overrides.json` and are not
-overwritten by later detection. `GET /models` does not consume completion tokens, but it is still
-an HTTP request and may count toward rate limits.
+Click **Detect models** to read `/models` for the selected service. This may count toward request
+limits and uses no generation tokens. In the API tab and model pickers, `GPT6.3 Astra` matches
+`gpt-6.3-astra`. Searches ignore case, spaces, hyphens and underscores. QQ still respects the
+session’s allowed models. Dedicated image generation, realtime and transcription models appear
+only in the API catalog.
 
-Under **API → Model settings**, the output field name defaults to `max_tokens`. Select
-`max_completion_tokens` if the provider requests it, or choose **Custom…** and enter its top-level
-field name. Enter the token count under **Maximum output**. Reasoning levels also offer **Custom…**.
-For example, name a level “Deep thinking” and enter `high` as its API value. After saving, choosing
-“Deep thinking” in Chat, Agent, or a QQ session sends `"reasoning_effort": "high"`.
+**Official OpenAI API** uses `https://api.openai.com/v1`. WebUI lists only IDs returned for the account.
+For known IDs, [OpenAI model specifications](https://developers.openai.com/api/docs/models) supply
+missing context and output limits, text and image input, function calling and reasoning levels.
+Dated snapshots and Healthcare variants inherit the base profile.
+[GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) has a 1,050,000-token
+API window, up to 922,000 input tokens and 128,000 output tokens. Its levels are `low`, `medium`,
+`high`, `xhigh` and `max`. **Default** leaves the choice to the service. On models that allow
+disabling reasoning, `off` sends `none`. CLI uses its own catalog.
+
+**OpenAI tool search** activates automatically when Agent or QQ has more than 128 usable tools.
+Built-ins stay available. The model searches enabled MCP tools with `tool_search` and can call
+matches by name on its next step. WebUI uses [client-executed tool search](https://developers.openai.com/api/docs/guides/tools-tool-search)
+on supported models and a regular function on other official OpenAI models. All selections are
+preserved. Switching providers restores the original tool list.
+
+Click a model row to edit context, maximum output, tools, input and reasoning levels. Overrides
+are stored in `.cache/config/api/model_overrides.json`. Reset the row to restore detected defaults.
+WebUI uses the Responses API with `max_output_tokens` and `reasoning.effort` for recognized
+OpenAI GPT-5 and GPT-6 reasoning models. Official Chat Completions defaults to `max_completion_tokens`.
+Other compatible providers default to `max_tokens` and accept `max_completion_tokens` or a custom key.
+A custom level called “Deep thinking” mapped to `high` sends `"reasoning_effort": "high"` in Chat Completions.
 
 Definitions live in `.cache\config\api\providers.json`; detection results live in
 `.cache\detection\api.json`. **Only the environment variable name is stored, not the Key.** Set the
@@ -1548,7 +1598,7 @@ requests are written to the Service page's Vectors log.
 detects every saved API. The model list shows type, tool support, input types, reasoning levels,
 and the context limit. Ollama chat requests use a 600-second timeout while other providers use
 300 seconds. Context is read from `/models` fields such as `context_length`, `context_window`,
-`max_model_len` and `top_provider.context_length`; when unavailable the UI shows
+`max_model_len` and `top_provider.context_length`. If both metadata and a known profile are missing, the UI shows
 `unknown (provider default)` while a conservative internal budget is used. Request history is
 compacted against the context after reserving output space using the DSH-style 80% threshold and
 16% recent-retention budget: old history is replaced by a checkpoint summary, the summary request
@@ -1560,7 +1610,7 @@ tail); if summarization fails the code falls back to deterministic trimming whil
 Chinese/non-ASCII text is estimated conservatively at about one token per character; after a
 provider response, the reported `prompt_tokens` value smoothly calibrates a `token_scale` used by
 the next pressure estimate (modeled on DSH's token-meter usage baseline). Each request also caps
-`max_tokens` to `context window − current input − safety margin` as a final guard.
+the output budget at `context window − current input − safety margin` as a final guard.
 System prompts, context injections, and compaction prompt descriptions are written in Chinese, but
 the model is not required to answer in Chinese; output language follows the conversation's main
 language (shared by Chat API automatic compaction, Agent, and QQ). The summary uses Chinese section

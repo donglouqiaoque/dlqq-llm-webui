@@ -1,4 +1,4 @@
-"""当前存储结构的跨工程迁移。扫描、预览和执行共用同一套文件归属规则。"""
+"""跨工程迁移。0.1.0 平铺存储与当前存储共用预览、冲突和提交逻辑。"""
 import copy
 import hashlib
 import json
@@ -24,15 +24,20 @@ LABELS = {
     "model": "模型权重", "res": "训练语料", "properties": "模型配置文件（properties）",
     "chat": "对话", "agent_nondefault": "非默认工作区", "agent_default": "默认工作区",
     "qq": "QQ 机器人", "cache": "缓存文件", "config": "配置文件",
+    "dlqq": ".dlqq 本地数据",
 }
 BULK = {"model", "res", "cache"}
 WORKSPACE_FILES = {"agent_default", "qq"}
 CONFIG = ("api/providers.json", "api/model_overrides.json", "api/ollama_url.txt",
-          "api/api_test.json", "mcp/servers.json", "qq/bot.json", "rag/ragflow.json", "cache.json")
+          "api/api_test.json", "mcp/servers.json", "qq/bot.json", "rag/ragflow.json",
+          "cli/model_overrides.json", "cache.json")
 DETECTION = ("api.json", "mcp.json", "cli.json")
-LOG_TYPES = ("train", "env", "server", "chat", "sign", "rag", "cli", "qq")
+LOG_TYPES = ("train", "env", "server", "chat", "sign", "rag", "cli", "qq", "launcher")
 SID = session_store.SID
 DEFAULT_DIR = Path(".runtime/default_workspace")
+QQ_DIR = Path(".runtime/qqbot")
+LEGACY_VERSION = re.compile(r"^v?0\.1\.0(?:[-+].*)?$")
+DLQQ_DIRS = (Path(".dlqq"), Path(".runtime/.dlqq"))
 
 
 def _overlap(a, b):
@@ -43,17 +48,36 @@ def _source(raw):
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("请先选择来源工程根目录")
     root = check_path(Path(raw.strip().strip('"')).expanduser())
-    if _overlap(root, Path(ROOT)):
+    dest = check_path(ROOT)
+    if any(part.casefold() in {".git", ".dlqq"} for part in root.parts):
+        raise ValueError("请选工程或备份根目录，不能直接选择 .git 或 .dlqq 内的目录")
+    backup = dest / ".ai_res/temp" in root.parents
+    if _overlap(root, dest) and not backup:
         raise ValueError("来源工程与当前工程不能相同或互相包含")
-    version, marker = root / "code/config/version.json", root / ".cache/version.json"
-    if not version.is_file() or not marker.is_file():
-        raise ValueError("请选择包含应用版本和 .cache/version.json 的当前结构工程")
-    app, schema = read_json(version), read_json(marker)
+    cache = check_path(root / ".cache")
+    version, marker = root / "code/config/version.json", cache / "version.json"
+    app = read_json(version) if version.is_file() else {}
     number = app.get("version") if isinstance(app, dict) else None
-    if (not isinstance(number, str) or not number or re.match(r"^v?0\.1\.0(?:\D|$)", number)
-            or not isinstance(schema, dict) or schema.get("schema") != layout.SCHEMA):
-        raise ValueError(f"仅支持当前 .cache 结构（schema {layout.SCHEMA}），不支持 0.1.0 系列")
-    return root, number
+    if version.exists() and (not isinstance(number, str) or not number):
+        raise ValueError("应用版本文件无效")
+    if marker.exists():
+        schema = read_json(marker)
+        if not number or not isinstance(schema, dict) or schema.get("schema") != layout.SCHEMA:
+            raise ValueError("应用版本或存储版本不受支持")
+        return root, number, False
+    if any((cache / folder).exists() for folder in ("sessions", "config", "workspaces", "training")):
+        raise ValueError("发现分目录存储但缺少 .cache/version.json，请先完成原地升级")
+    # 用户保存的旧版数据备份可能只包含 .cache 和 .runtime。
+    if number and LEGACY_VERSION.fullmatch(number):
+        return root, number, True
+    if not number and cache.is_dir() and (
+            any((cache / name).is_file() for name in (*layout.CONFIG, "workspaces.json",
+                                                       "workspace.json", "qq_workspaces.json"))
+            or any(SID.fullmatch(p.stem[8:]) for p in cache.glob("session-*.json"))
+            or any(layout.TAG.fullmatch(p.stem[5:]) for p in cache.glob("data-*.bin"))
+            or (cache / "train-logs").is_dir()):
+        return root, "0.1.0（按旧版备份结构识别）", True
+    raise ValueError("请选择包含当前存储版本标记或 0.1.0 平铺数据的工程根目录")
 
 
 def _policy(value, key):
@@ -99,12 +123,32 @@ def _scan_options(key):
     return _policy({}, key)
 
 
-def _registry(root, name):
-    path = check_path(root / ".cache/workspaces" / (name + ".json"))
+def _registry_path(root, name, legacy):
+    if not legacy:
+        return check_path(root / ".cache/workspaces" / (name + ".json"))
+    base = root / ".cache"
+    if name == "qq":
+        return check_path(base / "qq_workspaces.json")
+    if not (base / "workspaces.json").exists() and (base / "workspace.json").is_file():
+        return check_path(base / "workspace.json")
+    return check_path(base / "workspaces.json")
+
+
+def _registry(root, name, legacy=False):
+    path = _registry_path(root, name, legacy)
     items = [] if name == "agent" else {}
     data = read_json(path) if path.exists() else {"workspaces": items}
+    if path.name == "workspace.json" and isinstance(data, dict) and data.get("id") and data.get("path"):
+        last = data.get("last_session") or {}
+        if not isinstance(last, dict):
+            raise ValueError(f"旧工作区的会话指针无效：{path}")
+        data = {"workspaces": [data], "last_chat_session": last.get("chat", ""),
+                "last_agent_session": {data["id"]: last.get("agent", "")},
+                "last_agent_workspace": data["id"]}
     if not isinstance(data, dict) or not isinstance(data.get("workspaces"), type(items)):
         raise ValueError(f"工作区注册表格式错误：{path}")
+    if name == "agent" and not isinstance(data.get("last_agent_session", {}), dict):
+        raise ValueError(f"工作区会话指针无效：{path}")
     return data
 
 
@@ -128,7 +172,8 @@ def _qq_root(root, data):
     path = (root / raw).absolute()
     # 只允许独立工作区，不能把程序目录当成可移动的文件集合。
     if (path == path.parent or path == root or path in root.parents
-            or any(p.casefold() in EXCLUDED for p in path.parts)
+            or any(p.casefold() in EXCLUDED for p in
+                   (path.relative_to(root).parts if root in path.parents else path.parts))
             or any(_overlap(path, root / name) for name in
                    (".cache", "code", "web", "model", "res", "properties", "script", DEFAULT_DIR))):
         raise ValueError(f"QQ 根工作区不能与工程数据目录重叠：{path}")
@@ -170,6 +215,22 @@ def _session_files(folder, root, sid):
             yield path
 
 
+def _flat_session_files(root, sid, target, dest):
+    """一份平铺 JSON 对应四个目标分片，只将源文件计数、清理一次。"""
+    base = root / ".cache"
+    yield base / f"session-{sid}.json", target / "history.json"
+    for name in session_store.PARTS[1:]:
+        yield None, target / name
+    for source, name in ((base / "attachments" / sid, "attachments"),
+                         (base / "dsh_imports" / sid / "media", "media")):
+        for path in files_under(source):
+            yield path, target / name / path.relative_to(source)
+    for suffix in (".json", ".started.json", ".pending.json"):
+        p = base / "agent_runtime" / (sid + suffix)
+        if p.is_file():
+            yield p, dest / ".cache/runtime/agent" / p.name
+
+
 @dataclass
 class Unit:
     key: str
@@ -196,11 +257,11 @@ class Unit:
 
 class Plan:
     def __init__(self, raw, options=None):
-        self.src, self.version = _source(raw)
+        self.src, self.version, self.legacy = _source(raw)
         self.dst = check_path(ROOT)
         self.scan = options is None
         self.options = options if not self.scan else {key: _scan_options(key) for key in LABELS}
-        self.rows = {key: dict(key=key, label=LABELS[key], default=key not in BULK,
+        self.rows = {key: dict(key=key, label=LABELS[key], default=key not in BULK and key != "dlqq",
                                count=0, bytes=0, conflicts=0, skipped=0, workspaces=0,
                                sessions=0, workspace_files=0, workspace_bytes=0, exists=False,
                                copy_bytes=0, remove=0, discard=0, parts={})
@@ -209,7 +270,8 @@ class Plan:
         self.chat_ids = set()
         self.state = {}
         self._hash = hashlib.sha256()
-        self._track([str(self.src), self.version, self.options])
+        self._track([str(self.src), self.version, self.legacy, self.options])
+        self.old_roots = {self.src}
         self._ordinary()
         if "cache" in self.rows:
             self._cache()
@@ -253,8 +315,22 @@ class Plan:
                 row["remove"] += count
 
     def _ordinary(self):
+        if "dlqq" in self.rows:
+            for relative in DLQQ_DIRS:
+                folder = self.src / relative
+                for path in files_under(folder):
+                    if path.name.lower().endswith((".lock", ".lck")):
+                        continue
+                    item = File(path, self.dst / path.relative_to(self.src))
+                    self._add(Unit("dlqq", self.options["dlqq"], [item], folder))
+            self.rows["dlqq"]["note"] = "按原位置迁移 .dlqq 和 .runtime/.dlqq，跳过锁文件。请先退出相关程序。"
         for key in ("model", "res", "properties", "config"):
             if key not in self.rows:
+                continue
+            if self.legacy and key == "config":
+                for old, new in layout.CONFIG.items():
+                    if new.startswith("config/"):
+                        self._flat_item(key, old, new)
                 continue
             folder = self.src / (".cache/config" if key == "config" else key)
             paths = ((folder / name for name in CONFIG if (folder / name).is_file())
@@ -272,9 +348,45 @@ class Plan:
                 items = [File(p, self.dst / p.relative_to(self.src)) for p in group]
                 self._add(Unit(key, self.options[key], items, folder))
 
+    def _flat_item(self, key, old, new, part=None):
+        base = self.src / ".cache"
+        if (base / old).is_file():
+            file = File(base / old, self.dst / ".cache" / new)
+            self._add(Unit(key, self.options[key], [file], base), part)
+
+    def _legacy_cache(self, base, rule):
+        if "training" in rule["include"]:
+            tags = {p.stem[5:] for pat in ("data-*.bin", "meta-*.json") for p in base.glob(pat)
+                    if layout.TAG.fullmatch(p.stem[5:])}
+            for tag in sorted(tags):
+                pair = [base / f"data-{tag}.bin", base / f"meta-{tag}.json"]
+                if not all(p.is_file() for p in pair):
+                    row = self.rows["cache"]
+                    row["incomplete"] = row.get("incomplete", 0) + 1
+                    continue
+                dest = self.dst / ".cache/training" / tag
+                files = [File(pair[0], dest / "data.bin"), File(pair[1], dest / "meta.json")]
+                self._add(Unit("cache", rule, files, base), "training")
+        for old, new in layout.CONFIG.items():
+            part = new.split("/")[0]
+            if part in ("logs", "detection") and part in rule["include"]:
+                self._flat_item("cache", old, new, part)
+        if "logs" in rule["include"]:
+            self._flat_item("cache", "launcher.log", "logs/launcher/previous.log", "logs")
+            for path in files_under(base / "train-logs"):
+                if path.suffix.lower() != ".log":
+                    continue
+                rel = path.relative_to(base / "train-logs")
+                if len(rel.parts) == 1:
+                    rel = Path("train") / rel
+                if rel.parts[0] in LOG_TYPES:
+                    self._flat_item("cache", path.relative_to(base), Path("logs") / rel, "logs")
+
     def _cache(self):
         base = self.src / ".cache"
         rule = self.options["cache"]
+        if self.legacy:
+            return self._legacy_cache(base, rule)
 
         def add(paths, part):
             files = [File(p, self.dst / p.relative_to(self.src)) for p in paths]
@@ -302,10 +414,10 @@ class Plan:
                         add([path], "logs")
 
     def _registries(self, name):
-        source, current = _registry(self.src, name), _registry(self.dst, name)
+        source, current = _registry(self.src, name, self.legacy), _registry(self.dst, name)
         self.state[name] = (source, current)
         for root, data in ((self.src, source), (self.dst, current)):
-            self._track([name, data, stamp(root / ".cache/workspaces" / (name + ".json"))])
+            self._track([name, data, stamp(_registry_path(root, name, self.legacy and root == self.src))])
         return source, current
 
     def _workspace_files(self, key, source, dest, exclude=()):
@@ -314,7 +426,9 @@ class Plan:
         self._track([source, dest])
         if source == dest or "files" not in self.options[key]:
             return
-        if _overlap(source, dest) or _overlap(source, self.dst) or _overlap(dest, self.src):
+        inside_backup = self.dst / ".ai_res/temp" in self.src.parents and self.src in source.parents
+        if (_overlap(source, dest) or (_overlap(source, self.dst) and not inside_backup)
+                or _overlap(dest, self.src)):
             raise ValueError("工作区与迁移目标互相包含，请检查路径")
         if not source.is_dir():
             row["note"] = "来源工作区目录不存在，可迁移注册表和会话"
@@ -339,6 +453,20 @@ class Plan:
     def _sessions(self):
         base = self.src / ".cache/sessions"
         self.agent_map, self.qq_map = {}, {}
+        if self.legacy:
+            self.flat = {}
+            for path in sorted(base.parent.glob("session-*.json")):
+                sid = path.stem[8:]
+                if not SID.fullmatch(sid):
+                    continue
+                record = read_json(path)
+                if not isinstance(record, dict) or record.get("id") != sid:
+                    raise ValueError(f"旧会话 ID 与文件名不一致：{path.name}")
+                kind = record.get("kind") or "chat"
+                owner = str(record.get("workspace_id") or "default") if kind == "agent" else ""
+                if kind not in ("chat", "agent") or not isinstance(record.get("history", []), list):
+                    raise ValueError(f"旧会话格式错误：{path.name}")
+                self.flat.setdefault(owner, []).append((sid, path))
         if "chat" in self.rows:
             self._scan_folder("chat", base / "chat")
             self.chat_ids = self.seen.copy()
@@ -348,15 +476,26 @@ class Plan:
             default = self.src / DEFAULT_DIR
             existing = self.dst / DEFAULT_DIR
             default_id = new.get(existing, {}).get("id") or workspace_id(str(existing))
+            defaults = {default}
+            if self.legacy:
+                # 备份中的绝对路径可能仍指向原安装目录。只用它识别归属，绝不沿旧路径取文件。
+                defaults.update(p for p in old if p == self.src or Path(*p.parts[-2:]) == DEFAULT_DIR)
+                self.old_roots.update(p.parent.parent for p in defaults if p != self.src)
             if "agent_default" in self.rows:
                 # 嵌套注册的外部项目也不能作为默认工作区的一部分被迁入或清理。
                 exclude = {p for p in old if default in p.parents}
+                exclude.update(default / p.relative_to(d) for d in defaults for p in old
+                               if d != self.src and d in p.parents)
                 exclude.update(default / p.relative_to(existing) for p in new if existing in p.parents)
                 self._workspace_files("agent_default", check_path(default), check_path(existing), exclude)
                 self.agent_map["default"] = ("agent_default", default_id, existing)
                 self.agent_map[workspace_id(str(default))] = ("agent_default", default_id, existing)
+                if self.legacy:
+                    for old_id in (workspace_id(str(self.src)),
+                                   hashlib.sha256(str(self.src).encode()).hexdigest()[:16]):
+                        self.agent_map[old_id] = self.agent_map["default"]
             for path, record in old.items():
-                key = "agent_default" if path == default else "agent_nondefault"
+                key = "agent_default" if path in defaults else "agent_nondefault"
                 if key not in self.rows:
                     continue
                 target = existing if key == "agent_default" else path
@@ -369,7 +508,13 @@ class Plan:
                 self._scan_folder(key, base / "agent" / wid, new_id)
         if "qq" in self.rows:
             source, current = self._registries("qq")
-            old, new = _qq_root(self.src, source), _qq_root(self.dst, current)
+            source_root = source
+            if self.legacy and isinstance(source.get("root"), str):
+                saved = Path(source["root"])
+                if Path(*saved.parts[-2:]) == QQ_DIR:
+                    self.old_roots.add(saved.parent.parent)
+                    source_root = dict(source, root=str(QQ_DIR))
+            old, new = _qq_root(self.src, source_root), _qq_root(self.dst, current)
             self.qq_map = _qq_sessions(source, old)
             self.qq_existing = _qq_sessions(current, new)
             targets = {p["target"].casefold(): wid for wid, p in current["workspaces"].items()}
@@ -387,6 +532,12 @@ class Plan:
                         self._session("qq", None, wid, sid)
 
     def _scan_folder(self, key, parent, wid=""):
+        if self.legacy:
+            for sid, path in self.flat.get("" if key == "chat" else parent.name, []):
+                if key == "qq" and self.qq_map.get(sid) != wid:
+                    raise ValueError(f"旧 QQ 会话未登记到对应工作区：{sid}")
+                self._session(key, path, wid, sid)
+            return
         check_path(parent)
         for folder in sorted(parent.glob("*")):
             if not SID.fullmatch(folder.name) or not folder.is_dir():
@@ -418,24 +569,42 @@ class Plan:
             raise ValueError(f"目标会话目录未登记，请先检查：{target}")
         members = {}
         if folder:
-            for src in _session_files(folder, self.src, sid):
-                dst = (target / src.relative_to(folder) if folder in src.parents
-                       else self.dst / src.relative_to(self.src))
-                members[dst] = File(src, dst)
+            if self.legacy:
+                for src, dst in _flat_session_files(self.src, sid, target, self.dst):
+                    members[dst] = File(src, dst)
+            else:
+                for src in _session_files(folder, self.src, sid):
+                    dst = (target / src.relative_to(folder) if folder in src.parents
+                           else self.dst / src.relative_to(self.src))
+                    members[dst] = File(src, dst)
             if current == target:
                 # 覆盖时同时替换旧附件、媒体与恢复记录，不能混用两份会话。
                 for dst in _session_files(target, self.dst, sid):
                     if dst not in members:
                         members[dst] = File(None, dst)
         conflict = bool(current or (key == "qq" and sid in self.qq_existing))
-        self._add(Unit(key, self.options[key], list(members.values()), self.src / ".cache/sessions",
+        boundary = self.src / (".cache" if self.legacy else ".cache/sessions")
+        self._add(Unit(key, self.options[key], list(members.values()), boundary,
                        sid, wid, target, conflict))
 
     def preview(self):
-        return {"old_root": str(self.src), "version": self.version, "schema": layout.SCHEMA,
+        return {"old_root": str(self.src), "version": self.version, "schema": "legacy" if self.legacy else layout.SCHEMA,
                 "categories": list(self.rows.values()), "revision": self.revision}
 
     def prepare_session(self, unit):
+        if self.legacy and unit.files:
+            source = unit.files[0].src
+            data = read_json(source)
+            if data.get("id") != unit.sid:
+                raise ValueError(f"旧会话 ID 已变化：{source}")
+            data.update(workspace_id=unit.wid, kind="agent" if unit.wid else "chat")
+            parts = session_store.split_parts(self._rebase(data, unit))
+            for item in unit.files:
+                if item.dst.parent == unit.session:
+                    item.payload = encode(parts[item.dst.name])
+                elif item.src and item.src.parent == self.src / ".cache/agent_runtime":
+                    item.payload = encode(self._rebase(read_json(item.src), unit))
+            return
         for item in unit.files:
             if not item.src or item.src.suffix != ".json":
                 continue
@@ -446,6 +615,12 @@ class Plan:
                 data = session_store.normalize_paths(data, self.src / ".cache", unit.sid,
                                                      unit.session / "attachments")
                 item.payload = encode(data)
+
+    def _rebase(self, data, unit):
+        for root in self.old_roots:
+            data = session_store.normalize_paths(data, root / ".cache", unit.sid,
+                                                 unit.session / "attachments")
+        return data
 
     def registry_updates(self, removed):
         # 工作区注册表是多个分类共用的文件，只改动实际选中的记录。
@@ -543,9 +718,17 @@ class Plan:
         for name, pair in updates.items():
             if pair[index] == self.state[name][index]:
                 continue
-            path = root / ".cache/workspaces" / (name + ".json")
-            item = File(None, path, encode(pair[index]))
-            if _registry(root, name) != self.state[name][index]:
+            legacy = self.legacy and index == 0
+            path = _registry_path(root, name, legacy)
+            data = pair[index]
+            if path.name == "workspace.json":
+                # 单工作区旧版保留工作区本身，只清理对应会话指针。
+                data = copy.deepcopy(self.state[name][0]["workspaces"][0])
+                data["last_session"] = dict(data.get("last_session") or {},
+                    chat=pair[index]["last_chat_session"],
+                    agent=pair[index]["last_agent_session"].get(data["id"], ""))
+            item = File(None, path, encode(data))
+            if _registry(root, name, legacy) != self.state[name][index]:
                 raise ValueError(f"注册表已变化，请重新扫描：{path}")
             items.append(item)
         return items
@@ -630,7 +813,7 @@ class Plan:
             if unit.move:
                 for item in unit.files:
                     item.current = stamp(check_path(item.dst))
-                    if item.src and item.current is None:
+                    if (item.src or item.payload is not None) and item.current is None:
                         raise ValueError(f"目标文件缺失，已停止清理：{item.dst}")
             for item in unit.files:
                 item.payload = None  # 大会话转换后的 JSON 只保留到本组提交完成。
@@ -641,17 +824,22 @@ class Plan:
         # 最后提交工作区索引。目标提交或检查失败，绝不执行来源清理。
         install(registers)
         for name, (source, _) in self.state.items():
-            if _registry(self.src, name) != source:
+            if _registry(self.src, name, self.legacy) != source:
                 raise ValueError("来源工作区信息在迁移期间发生变化，已保留来源文件")
         removed = set()
         for unit in pending:
             if unit.sid and unit.files:
                 source_dir = unit.files[0].src.parent
-                expected = {item.src for item in unit.files}
-                if (set(_session_files(source_dir, self.src, unit.sid)) != expected
-                        or any(p not in expected for p in files_under(source_dir))):
+                expected = {item.src for item in unit.files if item.src}
+                if self.legacy:
+                    changed = {p for p, _ in _flat_session_files(self.src, unit.sid, unit.session, self.dst)
+                               if p} != expected
+                else:
+                    changed = (set(_session_files(source_dir, self.src, unit.sid)) != expected
+                               or any(p not in expected for p in files_under(source_dir)))
+                if changed:
                     issues.append(f"会话目录有额外文件，保留来源：{source_dir}")
-                    self.rows[unit.key]["retained"] += len(unit.files)
+                    self.rows[unit.key]["retained"] += len(expected)
                     continue
             count, left = prune(unit.files, unit.boundary)
             row = self.rows[unit.key]
@@ -675,7 +863,7 @@ class Plan:
 
 
 def scan_migration(raw):
-    root, version = _source(raw)
+    root, version, legacy = _source(raw)
     try:
         return Plan(raw).preview()
     except (ValueError, OSError):
@@ -687,7 +875,7 @@ def scan_migration(raw):
             except (ValueError, OSError) as exc:
                 rows.append(dict(key=key, label=label, error=str(exc), exists=False,
                                  bytes=0, count=0, parts={}))
-        return {"old_root": str(root), "version": version, "schema": layout.SCHEMA,
+        return {"old_root": str(root), "version": version, "schema": "legacy" if legacy else layout.SCHEMA,
                 "categories": rows}
 
 

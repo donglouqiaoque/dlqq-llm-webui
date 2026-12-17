@@ -21,7 +21,9 @@ from urllib.parse import urlsplit
 import uuid
 
 import agent_tools
+import mcp_client
 import qq_client
+import webui_permissions as permissions
 
 from webui_mcp import ensure_mcp_client, load_mcp_servers
 from qq_workspaces import QQ_SPACES
@@ -39,7 +41,7 @@ SEND_FILE_TOOL = {"type": "function", "function": {
         "required": ["path"], "additionalProperties": False},
 }}
 
-QQ_SEND_REPLY_NAME = "qq_send_reply"
+QQ_SEND_REPLY_NAME = permissions.REPLY_TOOL
 QQ_SEND_REPLY_TOOL = {"type": "function", "function": {
     "name": QQ_SEND_REPLY_NAME,
     "description": "在当前 QQ 会话中主动发送一条文本消息。",
@@ -54,6 +56,7 @@ QQ_HISTORY_DEFAULT_BYTES = 16 * 1024
 QQ_COMMANDS = (
     ("/model", "查看并切换本会话模型"),
     ("/model thinking", "查看/设置思考等级"),
+    ("/permission", "查看/切换当前工作区的资源权限和操作权限"),
     ("/reply", "回复模式：off/read/at/all [条数]"),
     ("/history", "设置历史条数和内容长度"),
     ("/show", "显示等级：simple/reply/tools/think/all"),
@@ -89,7 +92,7 @@ def _qq_keyboard(buttons, per_row=3):
 
 def _qq_help_text():
     return "QQ 机器人指令：\n" + "\n".join(
-        f"{name}：desc" for name, desc in QQ_COMMANDS)
+        f"{name}：{desc}" for name, desc in QQ_COMMANDS)
 
 
 def _qq_show_config(values):
@@ -280,6 +283,8 @@ class QQTurn:
                 text = data.get("text") or ""
                 if not text:
                     return
+                if data.get("commentary"):
+                    text += "\n\n"
                 force = not self.steps or self.steps[-1]["type"] != kind
                 if force:
                     self.steps.append({"type": kind, "chunks": [], "ts": stamp})
@@ -986,6 +991,13 @@ class QQService:
         else:
             matches = [k for k, m in model_map.items()
                        if choice in (m.get("label"), m.get("model"))]
+            if not matches:
+                def compact(value):
+                    return "".join(c for c in str(value or "").casefold()
+                                   if not c.isspace() and c not in "-_")
+                query = compact(choice)
+                matches = [k for k, m in model_map.items() if query and
+                           query in (compact(m.get("label")), compact(m.get("model")))]
             if len(matches) != 1:
                 return self._command_reply(
                     send_text, "未找到唯一匹配的模型，请发送 /model 并按编号选择")
@@ -993,6 +1005,50 @@ class QQService:
         self.edit_session(wid, sid, "model", {"model": key})
         return self._command_reply(
             send_text, "本会话当前模型：" + (model_map[key].get("label") or key))
+
+    def _permission_command(self, wid, sid, arg, send_text):
+        parts = arg.lower().split()
+        dimensions = {"resource": "resource_mode", "资源": "resource_mode",
+                      "operation": "operation_mode", "操作": "operation_mode"}
+        labels = {"resource_mode": "资源权限", "operation_mode": "操作权限"}
+        category = dimensions.get(parts[0]) if parts else None
+        if category and len(parts) == 1:
+            key = category.removesuffix("_mode")
+            levels = permissions.LEVELS[category]
+            buttons = [{"label": label, "command": f"/permission {key} {mode}"}
+                       for mode, label in levels.items()]
+            lines = [f"{labels[category]} · /permission {key} <等级>"]
+            lines.extend(f"{mode}  {label}" for mode, label in levels.items())
+            lines.append("提升权限需要在服务器端批准。")
+            return self._command_reply(send_text, "\n".join(lines), self._command_keyboard(buttons))
+
+        changes = None
+        if category and len(parts) == 2:
+            changes = {category: parts[1]}
+        elif parts and not category and len(parts) <= 2:
+            changes = dict(zip(("resource_mode", "operation_mode"), parts))
+        if parts and (not changes or any(v not in permissions.LEVELS[k]
+                                         for k, v in changes.items())):
+            return self._command_reply(
+                send_text, "权限参数无效。发送 /permission resource 或 /permission operation 查看等级。")
+        try:
+            values = permissions.workspace_permissions(wid, sid, changes)
+        except (mcp_client.MCPError, OSError, ValueError) as exc:
+            self.log("warn", f"MCP 权限请求失败：{exc}", {"workspace_id": wid, "session_id": sid})
+            # MCP 报错可能包含本机路径，QQ 只返回处理结果。
+            message = ("服务器拒绝了权限请求。" if "拒绝" in str(exc)
+                       else "无法确认 MCP 权限，请检查服务器状态后用 /permission 重新查询。")
+            return self._command_reply(send_text, message)
+        lines = ["已更新当前工作区权限" if changes else "当前工作区权限"]
+        buttons = []
+        for key, label in labels.items():
+            mode = values[key]
+            value = f"{permissions.LEVELS[key][mode]}（{mode}）" if mode else "服务器未返回"
+            lines.append(f"{label}：{value}")
+            buttons.append({"label": label, "command": "/permission " + key.removesuffix("_mode")})
+        lines.extend(["同一工作区的会话共享权限，提权需要在服务器端批准。",
+                      "/permission resource <等级>", "/permission operation <等级>"])
+        return self._command_reply(send_text, "\n".join(lines), self._command_keyboard(buttons))
 
     def _handle_command(self, kind, target, wid, sid, text, display_name, send_text):
         parts = text.strip().split(maxsplit=1)
@@ -1004,6 +1060,8 @@ class QQService:
             return self._session_command(kind, target, arg, display_name, send_text)
         if name == "/model":
             return self._model_command(wid, sid, arg, send_text)
+        if name in qq_client.PERMISSION_COMMANDS:
+            return self._permission_command(wid, sid, arg, send_text)
         if name == "/reply":
             return self._reply_command(wid, sid, arg, send_text)
         if name == "/history":
@@ -1406,6 +1464,11 @@ class QQService:
                         except ValueError:
                             continue
                         if event == "token":
+                            if data.get("commentary"):
+                                # 进度已记入 WebUI 时间线，不拼进发给 QQ 的最终回答。
+                                if show.get("reply") == "all":
+                                    self._send_aux(send_text, str(data.get("text") or ""))
+                                continue
                             chunk = str(data.get("text") or "")
                             answer += chunk
                             answer_part += chunk
@@ -1426,6 +1489,8 @@ class QQService:
                             name = str(data.get("name") or "")
                             is_error = bool(data.get("is_error"))
                             text_value = str(data.get("text") or "")
+                            if name == agent_tools.READ_IMAGE:
+                                text_value = text_value.split("\n/session-media/", 1)[0]
                             if name:
                                 if is_error:
                                     self.log("warn", f"工具失败：{name} · {text_value[:400]}")
@@ -1472,8 +1537,6 @@ def qq_thinking_levels(model):
     if info.get("supported") is False:
         return ["default"]
     values = model.get("reasoning_efforts") or info.get("values")
-    if not values and info.get("supported") is True:
-        values = ["off", "low", "medium", "high"]
     return list(dict.fromkeys(["default", *(values or [])]))
 
 

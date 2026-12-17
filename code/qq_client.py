@@ -38,6 +38,7 @@ TEXT_LIMIT = 4500
 FILE_CHUNK_THRESHOLD = 5 * 1024 * 1024
 FILE_SIZE_LIMIT = 100 * 1024 * 1024
 USER_AGENT = "dlqq-llm-qqbot/1.0"
+PERMISSION_COMMANDS = ("/permission", "/perm", "/权限")
 # QQ 资料接口分别限制为群 30 QPM、用户 10 QPS，独立排队以免互相阻塞。
 PROFILE_ENDPOINTS = {"group": ("groups", "group_name", 2.05),
                      "c2c": ("users", "username", 0.11)}
@@ -413,7 +414,8 @@ class QQBotClient:
         self._ws = None
         self._thread = None
         self._queue = queue.Queue()
-        self._worker = None
+        self._permission_queue = queue.Queue()
+        self._workers = []
         self._seen = set()
         self._seen_lock = threading.Lock()
 
@@ -423,10 +425,13 @@ class QQBotClient:
         self._stop.clear()
         self._thread = threading.Thread(
             target=self._run, name="qq-gateway", daemon=True)
-        self._worker = threading.Thread(
-            target=self._work, name="qq-agent", daemon=True)
+        self._workers = [
+            threading.Thread(target=self._work, args=(jobs,), name=name, daemon=True)
+            for name, jobs in (("qq-agent", self._queue), ("qq-permission", self._permission_queue))
+        ]
         self._thread.start()
-        self._worker.start()
+        for worker in self._workers:
+            worker.start()
         if self.observe_name:
             for kind in PROFILE_ENDPOINTS:
                 worker = threading.Thread(target=self._refresh_profiles, args=(kind,),
@@ -436,19 +441,15 @@ class QQBotClient:
 
     def stop(self):
         self._stop.set()
-        for jobs in self._profile_queues.values():
+        for jobs in (self._queue, self._permission_queue, *self._profile_queues.values()):
             jobs.put(None)
-        try:
-            self._queue.put_nowait(None)
-        except Exception:
-            pass
         ws = self._ws
         if ws:
             try:
                 ws.close()
             except Exception:
                 pass
-        for thread in (self._thread, self._worker, *self._profile_workers):
+        for thread in (self._thread, *self._workers, *self._profile_workers):
             if thread and thread.is_alive():
                 thread.join(timeout=4)
 
@@ -693,18 +694,23 @@ class QQBotClient:
                 not (data.get("msg_elements") or data.get("message_type") == 103) or
                 (kind != "group" and not reply_allowed)):
             return
-        try:
-            self._queue.put_nowait({
-                "kind": kind, "target": target, "sender": sender,
-                "msg_id": msg_id, "content": content,
-                "attachments": attachments,
-                "mentioned": bool(mentioned),
-                "display_name": None if self.observe_name else display_name,
-                "sender_name": sender_name,
-                "raw": data,
-            })
-        except Exception:
-            pass
+        item = {
+            "kind": kind, "target": target, "sender": sender,
+            "msg_id": msg_id, "content": content,
+            "attachments": attachments,
+            "mentioned": bool(mentioned),
+            "display_name": None if self.observe_name else display_name,
+            "sender_name": sender_name,
+            "raw": data,
+        }
+        if command in PERMISSION_COMMANDS:
+            # 权限指令不能排在长轮次之后，等待 MCP 审批也不能阻塞网关心跳。
+            # 在普通队列中保留一个完成信号，随后到达的消息等权限处理完再开始。
+            item["permission_done"] = threading.Event()
+            self._permission_queue.put_nowait(item)
+            self._queue.put_nowait(item["permission_done"])
+        else:
+            self._queue.put_nowait(item)
 
     def _send_text_preferred(self, kind, target, msg_id, text, sequences=None,
                              keyboard=None):
@@ -716,16 +722,17 @@ class QQBotClient:
             self._log("warn", f"发送 Markdown 消息失败，改为纯文本：{exc}")
         self.api.send_text(kind, target, msg_id, text, sequences)
 
-    def _work(self):
+    def _work(self, jobs):
         while not self._stop.is_set():
-            try:
-                item = self._queue.get(timeout=0.5)
-            except Exception:
-                continue
+            item = jobs.get()
             if item is None:
                 break
             if self._stop.is_set():
                 break
+            if isinstance(item, threading.Event):
+                while not self._stop.is_set() and not item.wait(timeout=0.5):
+                    pass
+                continue
             kind, target, msg_id = item["kind"], item["target"], item["msg_id"]
             sequences = count(1)
             send_file = (partial(self.api.send_file, kind, target, msg_id, sequences)
@@ -752,6 +759,9 @@ class QQBotClient:
                     send_reply_text(f"本轮处理失败：{str(e)[:1000]}")
                 except Exception:
                     pass
+            finally:
+                if "permission_done" in item:
+                    item["permission_done"].set()
 
 
 def is_self_mentioned(event, data, app_id, require_mention):

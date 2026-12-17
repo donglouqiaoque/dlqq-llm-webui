@@ -146,6 +146,42 @@
         <div class="empty">启动时自动检测，或点【检测模型】</div>
       </div>
     </div>
+    <div class="modelcard" id="cliModelEdit" hidden>
+      <div class="row">
+        <label>模型设置</label>
+        <span class="name" id="cliModelLabel"></span>
+        <div class="spacer"></div>
+        <button id="btnCliModelReset">恢复检测值</button>
+        <button class="primary" id="btnCliModelSave">保存模型设置</button>
+      </div>
+      <div class="row">
+        <label for="cliModelContext">上下文</label>
+        <input id="cliModelContext" type="text" placeholder="CLI 默认">
+        <button id="btnCliUseMax">使用最大值</button>
+        <label for="cliModelOutput">最大输出预算</label>
+        <input id="cliModelOutput" type="text" placeholder="自动预留">
+        <label for="cliIdleTimeout">静默超时（秒）</label>
+        <input id="cliIdleTimeout" type="number" min="0" max="86400" step="1" required>
+      </div>
+      <div class="muted" id="cliLimits"></div>
+      <div class="row">
+        <label for="cliModelTool">工具</label>
+        <select id="cliModelTool">
+          <option value="unknown">未知</option>
+          <option value="native">支持</option>
+          <option value="none">不支持</option>
+        </select>
+        <label>输入</label>
+        <label class="muted"><input type="checkbox" checked disabled> 文本</label>
+        <label class="muted"><input type="checkbox" id="cliModelImage"> 图片</label>
+        <label>思考</label>
+        <label class="muted"><input type="checkbox" id="cliModelReason"> 启用推理等级</label>
+        <button id="btnCliModelAddReason">添加档位</button>
+        <span class="muted" id="cliModelReasonState"></span>
+      </div>
+      <div id="cliModelReasonRows"></div>
+      <div class="muted">右侧参数值传给 Codex，off 省略参数。输出预算用于 Agent 和 QQ 预留上下文。静默超时从最后一次 CLI 输出计时，填 0 关闭。</div>
+    </div>
     <div class="row" id="cliLogControls" hidden>
       <label for="cliLogCall">调用</label>
       <select id="cliLogCall"><option value="">跟随最新调用</option></select>
@@ -188,7 +224,7 @@
         <button id="btnQqSave">保存配置</button>
       </div>
       <div class="muted qqhelp">
-        QQ 机器人可调用内置工具和 MCP 工具，也可将当前工作区的文件作为附件回复到群聊或私聊。
+        QQ 机器人可调用内置工具和 MCP 工具。资源权限达到只读后，可读取工作区外的本机图片，发送附件仍限当前工作区。
         凭据只从环境变量读取，不写入配置。修改环境变量后需重启 WebUI。
       </div>
     </div>
@@ -207,6 +243,8 @@
       <div class="chatmain">
         <div class="row" id="qqSessionBar">
           <span id="qqSessionTitle">选择会话</span>
+          <button type="button" class="btn-mcp btn-permissions" id="btnQqPermissions"
+                  aria-haspopup="dialog" aria-controls="permissionDialog" disabled>权限</button>
           <select id="qqModel" hidden></select>
           <select id="qqThinking" hidden></select>
           <div class="qq-model-scroll">
@@ -232,6 +270,8 @@
       <button id="btnApiDelete">删除</button>
       <button id="btnApiDetect">检测模型</button>
       <span class="muted" id="apiState"></span>
+      <div class="spacer"></div>
+      <input type="search" id="apiModelSearch" placeholder="搜索模型名称或 ID" aria-label="搜索 API 模型">
     </div>
     <div class="row">
       <label>名称</label>
@@ -269,6 +309,7 @@
         <select id="apiModelOutputField">
           <option>max_tokens</option>
           <option>max_completion_tokens</option>
+          <option value="max_output_tokens" hidden>max_output_tokens</option>
           <option value="">自定义…</option>
         </select>
         <input id="apiModelCustomOutputField" type="text" aria-label="自定义输出字段名" placeholder="输入请求字段名" hidden>
@@ -291,7 +332,7 @@
         <span class="muted" id="apiModelReasonState"></span>
       </div>
       <div id="apiModelReasonRows"></div>
-      <div class="muted" style="padding:0 2px 8px">
+      <div class="muted" id="apiModelReasonHint" style="padding:0 2px 8px">
         选择“自定义…”可以输入档位名称。右侧的 API 参数值写入 reasoning_effort，off 省略该字段。
       </div>
     </div>
@@ -443,11 +484,11 @@
   </section>
 
   <section id="migration">
-    <div class="muted migrationhelp">从其他工程迁入当前 WebUI。仅支持当前 .cache 结构，请先退出来源程序。迁移完成后后端会自动重启。</div>
+    <div class="muted migrationhelp">支持当前工程和 0.1.0 系列。请选择包含 .cache 的工程或旧版备份根目录，先退出来源程序。迁移后后端会自动重启。</div>
     <div class="row">
       <label for="migrationOldPath">来源工程</label>
       <input type="text" id="migrationOldPath" class="migrationpath"
-             placeholder="选择包含 code 和 .cache 的工程根目录" autocomplete="off" spellcheck="false">
+             placeholder="选择包含 .cache 的工程或旧版备份根目录" autocomplete="off" spellcheck="false">
       <button id="btnMigrationBrowse" type="button">浏览目录</button>
       <button class="primary" id="btnMigrationScan" type="button">扫描</button>
     </div>
@@ -542,6 +583,8 @@
             <button id="btnAgentModel" class="btn-model" type="button"
                     title="模型与思考等级">选择模型 ▾</button>
             <button id="btnAgentMcp" class="btn-mcp" type="button" title="工具列表">工具 ▾</button>
+            <button type="button" class="btn-mcp btn-permissions" id="btnAgentPermissions"
+                    aria-haspopup="dialog" aria-controls="permissionDialog" disabled>权限</button>
             <div class="spacer"></div>
             <button id="btnAgentQueue" class="btn-busy-action" type="button"
                     title="排队发送（Enter）" hidden>排队</button>
@@ -1088,6 +1131,32 @@ SOFTWARE.</pre>
 
 <div id="toast"></div>
 
+<dialog id="permissionDialog" class="modal-card permission-card" aria-labelledby="permissionTitle">
+  <div class="permission-heading">
+    <h3 class="modal-title" id="permissionTitle">工作区权限</h3>
+    <button type="button" id="permissionRefresh">刷新</button>
+  </div>
+  <div id="permissionScope"></div>
+  <div class="modal-desc" id="permissionPath"></div>
+  <label class="permission-field">
+    <span><b>资源权限</b><small>文件、目录、命令及内置工具</small></span>
+    <select id="permissionResource" aria-label="资源权限" disabled></select>
+  </label>
+  <label class="permission-field">
+    <span><b>操作权限</b><small>鼠标、键盘、屏幕与外设</small></span>
+    <select id="permissionOperation" aria-label="操作权限" disabled></select>
+  </label>
+  <div class="permission-note">
+    <div id="permissionHint"></div>
+    同一工作区的会话共享权限，提权需在 MCP 服务器窗口批准。
+  </div>
+  <div id="permissionStatus" role="status" aria-live="polite"></div>
+  <div class="modal-actions">
+    <button type="button" id="permissionCancel">关闭</button>
+    <button type="button" class="primary" id="permissionSave" disabled>保存权限</button>
+  </div>
+</dialog>
+
 <dialog id="agentQueueEditor" class="modal-card queue-editor" aria-labelledby="queueEditTitle">
   <div class="queue-edit-head">
     <div class="modal-title" id="queueEditTitle">编辑排队消息</div>
@@ -1277,7 +1346,7 @@ SOFTWARE.</pre>
             title="关闭工具列表（Esc）">关闭 ×</button>
   </div>
   <div class="muted popnote">
-    RAGFlow 内置工具和 MCP 工具可以在下面分别开关；内置工具不依赖 MCP。
+    读取图片和 RAGFlow 检索可单独开关，资源权限至少需要只读。读取本机图片还需要模型支持图片输入。
   </div>
   <div class="pophead">内置工具</div>
   <div class="agent-tool-list" id="agentLocalToolList"></div>
@@ -1334,6 +1403,7 @@ SOFTWARE.</pre>
 <script src="/assert/js/cache.js"></script>
 <script src="/assert/js/rag.js"></script>
 <script src="/assert/js/qq.js"></script>
+<script src="/assert/js/permissions.js"></script>
 <script src="/assert/js/theme.js"></script>
 <script src="/assert/js/main.js"></script>
 </body>

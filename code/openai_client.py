@@ -21,6 +21,9 @@ from urllib.parse import urlsplit
 import urllib.error
 import urllib.request
 
+import openai_models
+import openai_responses
+
 ENV_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 VERSION_RE = re.compile(r"/v\d+(?:\.\d+)?$")
 MODEL_OVERRIDES_FILENAME = "model_overrides.json"
@@ -267,13 +270,31 @@ def open_chat(api, payload, timeout=DEFAULT_CHAT_TIMEOUT):
     """返回 (connection, response)，调用方负责 close。"""
     override = (api.get("model_overrides") or {}).get(payload.get("model"))
     field = override.get("output_field") if isinstance(override, dict) else None
+    if openai_models.official(api) and field in (None, "", "max_output_tokens"):
+        field = "max_completion_tokens"
     if field and ("max_tokens" in payload or "max_completion_tokens" in payload):
         budget = payload.get(field, payload.get("max_completion_tokens", payload.get("max_tokens")))
         payload = dict(payload)
         payload.pop("max_tokens", None)
         payload.pop("max_completion_tokens", None)
         payload[field] = budget
-    url = chat_url(api)
+    return _post_chat(api, chat_url(api), payload, timeout)
+
+
+def open_webui_chat(api, payload, timeout=DEFAULT_CHAT_TIMEOUT, turn=None):
+    """WebUI 管理的生成请求。桥接服务透传的第三方工具仍走 open_chat。"""
+    if not openai_models.responses(api, payload["model"]):
+        return open_chat(api, payload, timeout=timeout)
+    url = chat_url(api).removesuffix("/chat/completions") + "/responses"
+    return _post_chat(api, url, openai_responses.request(payload, turn), timeout)
+
+
+def webui_completion(api, model, raw, turn=None):
+    data = json.loads(raw)
+    return openai_responses.completion(data, turn) if openai_models.responses(api, model) else data
+
+
+def _post_chat(api, url, payload, timeout):
     conn, path = _connection(url, timeout)
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     headers = _headers(api, "text/event-stream, application/json")
@@ -380,8 +401,8 @@ def _level_list(values):
 def _thinking_info(item):
     """解析 /models 里可选的思考能力字段。
 
-    标准 OpenAI /models 没有这些字段，返回 supported=None；调用方按
-    “获取不到支持/等级 → 默认四档”处理。true/false 档位只用于旧接口明确
+    标准 OpenAI /models 没有这些字段，返回 supported=None，由官方规格表补充。
+    true/false 档位只用于旧接口明确
     返回布尔 values 的情况。
     """
     supported = None
@@ -602,19 +623,24 @@ def list_model_infos(api, timeout=20):
             output, output_default = _output_limit(item)
             thinking = _thinking_info(item)
             tool_use = _tool_use(item)
-            out.append({"name": name,
-                        "kind": "embedding" if _looks_non_chat(name) else "chat",
-                        "context": context,
-                        "context_default": context_default,
-                        "context_source": "unknown" if context_default else "detected",
-                        "output": output,
-                        "output_default": output_default,
-                        "output_source": "unknown" if output_default else "detected",
-                        "tool_use": tool_use,
-                        "supports_tools": tool_use == "native",
-                        "input_modalities": _input_modalities(item),
-                        "reasoning_efforts": _reasoning_efforts(item, thinking),
-                        "thinking": thinking})
+            model = {"name": name,
+                     "kind": "embedding" if _looks_non_chat(name) else "chat",
+                     "context": context,
+                     "context_default": context_default,
+                     "context_source": "unknown" if context_default else "detected",
+                     "output": output,
+                     "output_default": output_default,
+                     "output_source": "unknown" if output_default else "detected",
+                     "tool_use": tool_use,
+                     "supports_tools": tool_use == "native",
+                     "input_modalities": _input_modalities(item),
+                     "reasoning_efforts": _reasoning_efforts(item, thinking),
+                     "thinking": thinking}
+            if openai_models.official(api):
+                model["modalities_detected"] = any(isinstance(item.get(k), list) and item[k]
+                                                   for k in ("input_modalities", "input", "modalities"))
+                model = openai_models.apply_profile(api, model)
+            out.append(model)
         return out
     finally:
         conn.close()
