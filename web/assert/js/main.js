@@ -732,6 +732,10 @@ async function send() {
         const active = isActive();
         const stick = active ? chatAtBottom() : false;
         if (ev[1] === 'meta') { CHAT_INFO = data.info; }
+        else if (ev[1] === 'compaction') {
+          renderCompactionProgress(out, data);
+          chatScrollIf(stick);
+        }
         else if (ev[1] === 'inject') {
           agentRenderInjections(out, data.items || []);
           chatScrollIf(stick);

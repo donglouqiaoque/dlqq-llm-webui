@@ -502,24 +502,7 @@ async function agentSend(options) {
             toast('部分 MCP 服务器工具加载失败：' + data.tool_errors.join('；'));
           }
         } else if (ev[1] === 'compaction') {
-          const id = data.id ? String(data.id) : '';
-          if (id && data.status === 'none') {
-            out.flow.querySelectorAll('.agent-inject-step').forEach(node => {
-              if (node.dataset.compactionId === id) node.remove();
-            });
-          } else if (id) {
-            agentUpsertInjectCard(out, {
-              kind: 'compaction',
-              id,
-              status: data.status || 'running',
-              mode: data.mode || 'summary',
-              label: '上下文压缩',
-              content: data.status === 'error'
-                ? '上下文压缩失败'
-                : '正在压缩上下文…',
-              tag: data.status === 'error' ? '失败' : '压缩中',
-            });
-          }
+          renderCompactionProgress(out, data);
           agentScrollIf(stick);
         } else if (ev[1] === 'inject') {
           agentRenderInjections(out, data.items || []);
@@ -768,7 +751,13 @@ function fillThinkingSelect(select, info) {
 }
 
 function estimateTextTokens(text) {
-  return Math.ceil(String(text || '').length / 4);
+  // 与服务端 _text_tokens 同口径，中文按码点计，ASCII 每四个字符约一个 token。
+  let ascii = 0, other = 0;
+  for (const ch of String(text || '')) {
+    if (ch.charCodeAt(0) < 128) ascii++;
+    else other++;
+  }
+  return other + Math.ceil(ascii / 4);
 }
 
 function estimateMessagesTokens(messages) {
@@ -838,26 +827,26 @@ function statusContextValues(kind) {
       ? ((typeof qqModels !== 'undefined'
           ? qqModels.find(x => x.name === $('#qqModel').value) : null) || {})
       : (AGENT_MODELS.find(x => x.name === $('#agentModel').value) || {}));
-  const data = isChat ? CHAT_CONTEXT_DATA
+  const snapshot = isChat ? CHAT_CONTEXT_DATA
     : (isQq ? (typeof QQ_CONTEXT_DATA !== 'undefined' ? QQ_CONTEXT_DATA : null)
       : AGENT_CONTEXT_DATA);
+  const data = snapshot?.model && c.name && snapshot.model !== c.name ? null : snapshot;
   const cli = c.backend === 'cli';
-  const total = Number(cli && c.usable_context || data?.total || c.context || 1000000);
-  const output = cli ? c.output || Math.min(256000, Math.floor(total / 4))
-    : Number(data ? data.output : (c.output || 256000)) || 0;
-  let used = data ? Math.max(0, Number(data.used) || 0) : 0;
-  if (!data) {
-    used = isChat ? estimateMessagesTokens(HISTORY) : 0;
-    if (kind === 'agent') {
-      let chars = 0;
-      agentSelectedToolObjects().forEach(tool => {
-        chars += JSON.stringify(tool).length;
-      });
-      used += Math.ceil(chars / 4);
-    }
+  const total = Number(data?.total || c.usable_context || c.context || 1000000);
+  const configured = Number(c.output || (cli ? Math.min(256000, Math.floor(total / 4)) : 256000));
+  const output = Number(data?.output || (c.backend === 'openai'
+    ? Math.min(configured, Math.max(1, Math.floor(total / 2))) : configured));
+  let used = Math.max(0, Number(data?.used) || 0);
+  if (!data && isChat) used = estimateMessagesTokens(HISTORY);
+  if (!data && kind === 'agent') {
+    used = estimateMessagesTokens(AGENT_HISTORY);
+    agentSelectedToolObjects().forEach(tool => {
+      used += estimateTextTokens(JSON.stringify(tool));
+    });
   }
   return {
     used, total, output, cli, window: c.context, maximum: c.max_context,
+    measured: !!data, threshold: data?.threshold, limit: data?.limit,
     contextDefault: c.context_default !== false,
     outputDefault: c.output_default !== false,
   };
@@ -896,8 +885,9 @@ function openStatusDetail(kind, anchor, which) {
       `<b>${contextLabel(v.total, v.contextDefault)}</b>（${pct.toFixed(1)}%）<br>` +
       (v.cli && v.window ? `CLI 窗口 <b>${contextLabel(v.window)}</b>` +
         (v.maximum ? ` · 目录最大 <b>${contextLabel(v.maximum)}</b>` : '') + '<br>' : '') +
-      `${v.cli ? '输出预算' : '输出上限'} <b>${contextLabel(v.output, v.outputDefault)}</b><br>` +
-      `按字符数估算，图片按固定视觉 token 计，不是供应商计费值。`;
+      `输出预算 <b>${contextLabel(v.output, v.outputDefault)}</b><br>` +
+      (v.threshold ? `自动压缩阈值 <b>${contextLabel(v.threshold)}</b> · 输入预算 <b>${contextLabel(v.limit)}</b><br>` : '') +
+      '按请求内容估算，图片按固定视觉 token 计。实际用量以供应商返回值为准。';
   } else if (which === 'cache') {
     pop.appendChild(el('div', 'pophead', '缓存命中'));
     detail.innerHTML =
@@ -974,41 +964,14 @@ function renderContextMeter(id, used, total, output, contextDefault, outputDefau
 }
 
 function updateChatContextMeter(extra) {
-  const c = selectedChatConfig($('#chatConfig').value) || {};
-  if (CHAT_CONTEXT_DATA) {
-    renderContextMeter('#chatContextMeter', CHAT_CONTEXT_DATA.used,
-                       c.usable_context || CHAT_CONTEXT_DATA.total, CHAT_CONTEXT_DATA.output,
-                       c.context_default !== false, c.output_default !== false,
-                       CHAT_USAGE, CHAT_SESSION_USAGE);
-    return;
-  }
-  const total = c.usable_context || c.context || 1000000;
-  const output = c.output || 256000;
-  const used = estimateMessagesTokens(HISTORY) + estimateTextTokens(extra || '');
-  renderContextMeter('#chatContextMeter', used, total, output,
-                     c.context_default !== false, c.output_default !== false,
-                     CHAT_USAGE, CHAT_SESSION_USAGE);
+  const v = statusContextValues('chat');
+  renderContextMeter('#chatContextMeter', v.used + (v.measured ? 0 : estimateTextTokens(extra)),
+                     v.total, v.output, v.contextDefault, v.outputDefault, CHAT_USAGE, CHAT_SESSION_USAGE);
 }
 
 function updateAgentContextMeter(extra) {
-  const m = AGENT_MODELS.find(x => x.name === $('#agentModel').value) || {};
-  if (AGENT_CONTEXT_DATA) {
-    renderContextMeter('#agentContextMeter', AGENT_CONTEXT_DATA.used,
-                       m.usable_context || AGENT_CONTEXT_DATA.total, AGENT_CONTEXT_DATA.output,
-                       m.context_default !== false, m.output_default !== false,
-                       AGENT_USAGE, AGENT_SESSION_USAGE);
-    return;
-  }
-  const total = m.usable_context || m.context || 1000000;
-  const output = m.output || 256000;
-  let toolsChars = 0;
-  agentSelectedToolObjects().forEach(tool => {
-    toolsChars += JSON.stringify(tool).length;
-  });
-  const used = estimateMessagesTokens(AGENT_HISTORY) +
-               estimateTextTokens(extra || '') + Math.ceil(toolsChars / 4);
-  renderContextMeter('#agentContextMeter', used, total, output,
-                     m.context_default !== false, m.output_default !== false,
-                     AGENT_USAGE, AGENT_SESSION_USAGE);
+  const v = statusContextValues('agent');
+  renderContextMeter('#agentContextMeter', v.used + (v.measured ? 0 : estimateTextTokens(extra)),
+                     v.total, v.output, v.contextDefault, v.outputDefault, AGENT_USAGE, AGENT_SESSION_USAGE);
 }
 

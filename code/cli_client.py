@@ -35,6 +35,8 @@ class _CodexEvents:
         self.answer = ""
         self.pending = {}
         self.reasoning_tokens = None
+        self.usage = None
+        self.failure = ""
 
     def __call__(self, line):
         if not line.startswith("{"):
@@ -45,14 +47,27 @@ class _CodexEvents:
             return
         if not isinstance(event, dict):
             return
+        if event.get("type") in ("turn.failed", "error"):
+            # 失败详情可能比日志末尾保留的 600 字符更长，保留错误码供宿主判断是否超窗。
+            error = event.get("error") or event
+            if isinstance(error, dict):
+                self.failure = " ".join(str(error.get(k) or "") for k in ("code", "message")).strip()
+            else:
+                self.failure = str(error)
+            return
         if event.get("type") == "turn.completed":
             # 推理用量和公开摘要独立上报。缺少统计时不能当作 0。
             usage = event.get("usage")
+            if isinstance(usage, dict) and type(usage.get("input_tokens")) is int:
+                # input_tokens 已包含缓存命中量，转成和 Chat Completions 一样的总输入口径。
+                self.usage = {"prompt_tokens": usage["input_tokens"],
+                              "completion_tokens": usage.get("output_tokens"),
+                              "prompt_tokens_details": {"cached_tokens": usage.get("cached_input_tokens")}}
             tokens = usage.get("reasoning_output_tokens") if isinstance(usage, dict) else None
             if type(tokens) is int and tokens >= 0:
                 self.reasoning_tokens = tokens
             return
-        if event.get("type") not in ("item.started", "item.updated", "item.completed"):
+        if not self.emit or event.get("type") not in ("item.started", "item.updated", "item.completed"):
             return
         item = event.get("item")
         if not isinstance(item, dict):
@@ -106,7 +121,7 @@ class _CodexEvents:
                 self.emit("tool_pending", {"name": call["name"], "index": index})
 
 
-def _split_cli_images(messages):
+def _split_cli_images(messages, *, estimate=False):
     """把消息里的 data URL 图片拆出来，文本消息改写成纯文本提示。"""
     clean = []
     images = []
@@ -123,7 +138,8 @@ def _split_cli_images(messages):
                 if part.get("type") == "image_url":
                     image = part.get("image_url")
                     url = image.get("url") if isinstance(image, dict) else ""
-                    if isinstance(url, str) and url.startswith("data:image/"):
+                    if isinstance(url, str) and (url.startswith("data:image/") or
+                                                 (estimate and url.startswith("dlqq-media://"))):
                         images.append(url)
                     parts.append({"type": "text", "text": "[图片]"})
                 elif part.get("type") == "text":
@@ -267,10 +283,20 @@ def _codex_path():
     return shutil.which("codex.exe")
 
 
-def _codex_reply(executable, model, messages, tools, poll, effort, log, on_event=None,
-                 images=None, context=None, idle_timeout=DEFAULT_IDLE_SECONDS):
+def codex_prompt(messages, tools):
+    """估算与执行使用相同的宿主协议和序列化格式。"""
     request = {"messages": messages}
     instructions = "Answer the latest user message using the supplied conversation history."
+    if tools:
+        request["tools"] = tools
+        instructions += (" Use only the listed host tools. To request a call, return its"
+                         " name and JSON-encoded object arguments. Otherwise return the"
+                         " answer in content with an empty calls array.")
+    return instructions + "\n" + json.dumps(request, ensure_ascii=False)
+
+
+def _codex_reply(executable, model, messages, tools, poll, effort, log, on_event=None,
+                 images=None, context=None, idle_timeout=DEFAULT_IDLE_SECONDS):
     with tempfile.TemporaryDirectory(prefix="dlqq-cli-") as folder:
         answer = Path(folder) / "answer.txt"
         image_paths = _write_cli_images(folder, images)
@@ -293,7 +319,7 @@ def _codex_reply(executable, model, messages, tools, poll, effort, log, on_event
             args.extend(["-c", f"model_context_window={context}"])
         if effort:
             args.extend(["-c", "model_reasoning_effort=" + json.dumps(effort)])
-        if on_event is not None:
+        if getattr(on_event, "emit", on_event):
             # Agent 和 QQ 的时间线需要公开摘要。推理等级本身不会开启摘要。
             args.extend(["-c", 'model_reasoning_summary="auto"'])
         for feature in ("shell_tool", "unified_exec", "apps", "plugins", "hooks",
@@ -301,10 +327,6 @@ def _codex_reply(executable, model, messages, tools, poll, effort, log, on_event
                         "image_generation"):
             args.extend(["--disable", feature])
         if tools:
-            request["tools"] = tools
-            instructions += (" Use only the listed host tools. To request a call, return its"
-                             " name and JSON-encoded object arguments. Otherwise return the"
-                             " answer in content with an empty calls array.")
             call_schema = {"type": "object", "additionalProperties": False,
                            "properties": {"name": {"type": "string"},
                                           "arguments": {"type": "string"}},
@@ -316,7 +338,7 @@ def _codex_reply(executable, model, messages, tools, poll, effort, log, on_event
             schema_path = Path(folder) / "response.json"
             schema_path.write_text(json.dumps(schema), encoding="utf-8")
             args.extend(["--output-schema", str(schema_path)])
-        prompt = (instructions + "\n" + json.dumps(request, ensure_ascii=False)).encode("utf-8")
+        prompt = codex_prompt(messages, tools).encode("utf-8")
         log.write(f"[WebUI] 静默超时 {str(idle_timeout) + ' 秒' if idle_timeout else '已关闭'} · "
                   f"上下文 {context or 'CLI 默认'} · 遵循系统代理设置\r\n")
         try:
@@ -328,10 +350,11 @@ def _codex_reply(executable, model, messages, tools, poll, effort, log, on_event
         if result is None:
             return {}
         code, detail = result
+        failure = getattr(on_event, "failure", "")[:600]
         if code:
-            raise RuntimeError(f"Codex CLI 退出码 {code}：{detail.strip()}")
+            raise RuntimeError(f"Codex CLI 退出码 {code}：{failure or detail.strip()}")
         if not answer.is_file() or not (text := answer.read_text(encoding="utf-8").strip()):
-            raise ValueError("Codex CLI 未返回回答")
+            raise ValueError(f"Codex CLI 未返回回答：{failure}" if failure else "Codex CLI 未返回回答")
         if not tools:
             return {"content": text}
         result = json.loads(text)
@@ -560,12 +583,14 @@ def reply(name, messages, tools, poll, thinking=None, source="对话", on_event=
             effort = thinking if thinking in (info["thinking"].get("values") or []) else None
             if effort:
                 effort = None if effort == "off" else (info.get("reasoning_efforts") or {}).get(effort, effort)
-            events = _CodexEvents(on_event, bool(tools)) if on_event else None
+            events = _CodexEvents(on_event, bool(tools))
             response = generate(executable, info["model"], messages, tools, poll, effort, log,
                             on_event=events, images=images,
                             context=info.get("context") if info.get("context_source") == "manual" else None,
                             idle_timeout=info.get("idle_timeout", DEFAULT_IDLE_SECONDS))
-            if events and response:
+            if response and events.usage:
+                response["usage"] = events.usage
+            if on_event and response:
                 response["_sent_text"] = events.answer
                 response["_sent_calls"] = events.pending
                 response["_reasoning_tokens"] = events.reasoning_tokens

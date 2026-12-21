@@ -180,7 +180,7 @@
         <span class="muted" id="cliModelReasonState"></span>
       </div>
       <div id="cliModelReasonRows"></div>
-      <div class="muted">右侧参数值传给 Codex，off 省略参数。输出预算用于 Agent 和 QQ 预留上下文。静默超时从最后一次 CLI 输出计时，填 0 关闭。</div>
+      <div class="muted">右侧参数值传给 Codex，off 省略参数。对话、Agent 和 QQ 都会按输出预算预留上下文。静默超时从最后一次 CLI 输出计时，填 0 关闭。</div>
     </div>
     <div class="row" id="cliLogControls" hidden>
       <label for="cliLogCall">调用</label>
@@ -255,7 +255,12 @@
           <button id="btnQqUseSession" disabled>设为当前会话</button>
         </div>
         <div class="msgs" id="qqChat"></div>
-        <div class="statusdock" id="qqContextMeter"></div>
+        <div class="qq-status">
+          <div class="statusdock" id="qqContextMeter"></div>
+          <button type="button" id="btnQqUninjected" aria-haspopup="dialog" disabled>
+            未注入历史会话 <span id="qqUninjectedCount" aria-live="polite">0</span>
+          </button>
+        </div>
       </div>
     </div>
     <div class="srvpane log" id="qqLog" style="display:none"></div>

@@ -1039,6 +1039,7 @@ def _save_session(body):
         "mcp_enabled": bool(mcp_enabled),
         "model_history": ((old or {}).get("model_history")
                           if kind == "agent" else None),
+        "chat_checkpoint": ((old or {}).get("chat_checkpoint") if kind == "chat" else None),
         "last_usage": (old or {}).get("last_usage"),
         "last_context": ((old or {}).get("last_context")
                          if isinstance((old or {}).get("last_context"), dict)
@@ -1050,6 +1051,7 @@ def _save_session(body):
         "last_time_context": (old or {}).get("last_time_context"),
         # 仿 DSH tokenMeter 的 provider usage 校准系数；普通保存不能覆盖。
         "token_scale": (old or {}).get("token_scale"),
+        "token_scale_model": (old or {}).get("token_scale_model"),
         # 工具目录快照：下一轮用于判断新增/移除了哪些工具。
         "tool_catalog_snapshot": (
             (old or {}).get("tool_catalog_snapshot")

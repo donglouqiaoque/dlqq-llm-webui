@@ -333,7 +333,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | POST | `/api/rag/retrieve` | 调用 RAGFlow `/api/v1/retrieval` 测试检索，返回命中片段 |
 | GET | `/api/agent/configs` | Agent 可用的工具模型 + MCP 服务器 + 检测结果 |
 | GET | `/api/agent/tools?server=<id>` | 获取某个 MCP 服务器的工具（供 Agent 多选）；每项同时返回原始 `name` 和模型侧 `public_name`（`mcp__<serverName>__<rawName>`） |
-| POST | `/api/agent/chat` | Agent 工具循环，SSE：`meta` / `inject` / `steer` / `compaction` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`；API 模型的 `done.usage`/`done.session_usage` 带本轮和会话累计统计，`compact=true` 时手动压缩；`servers` 为本次启用的多台 MCP 服务器 id 列表（旧前端只传 `server`），`mcp_enabled=false` 时不发送任何服务器和 `tools`；`meta.servers` / `meta.tool_errors` 返回服务器名和加载失败信息；`inject.items` 只在本轮真正追加 AGENTS.md / runtime-context / 时钟快照 / 工具目录变化 / 模型切换，或首次/更新系统提示词、工具定义时发送，描述新增的上下文内容和“首次注入/已更新/新快照/模型切换”标签；`compaction` 表示自动压缩 running/none/error 进度，最终结果仍通过 `inject.items`（`kind=compaction`，带同一 id）显示；`steer` 表示运行中插话消息已注入当前步骤边界 |
+| POST | `/api/agent/chat` | Agent 工具循环，SSE：`meta` / `inject` / `steer` / `compaction` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`；API 和 CLI 模型的 `done.usage`/`done.session_usage` 带本轮和会话累计统计，`compact=true` 时手动压缩；`servers` 为本次启用的多台 MCP 服务器 id 列表（旧前端只传 `server`），`mcp_enabled=false` 时不发送任何服务器和 `tools`；`meta.servers` / `meta.tool_errors` 返回服务器名和加载失败信息；`inject.items` 只在本轮真正追加 AGENTS.md / runtime-context / 时钟快照 / 工具目录变化 / 模型切换，或首次/更新系统提示词、工具定义时发送，描述新增的上下文内容和“首次注入/已更新/新快照/模型切换”标签；`compaction` 表示自动压缩 running/none/error 进度，最终结果仍通过 `inject.items`（`kind=compaction`，带同一 id）显示；`steer` 表示运行中插话消息已注入当前步骤边界 |
 | POST | `/api/agent/inbox` | 运行中 Agent 的插话收件箱：`session_id` + `content`（字符串或 OpenAI content 数组）+ 可选 `ts` / `request_id`；当前轮次仍接受插话时返回 `accepted=true, placement=steering, id=<稳定ID>`，否则 `accepted=false, placement=queue`，由前端转为排队；同一内容同时插话按 id 对账 |
 | POST | `/api/agent/stop` | 显式停止某个 Agent 轮次：请求体 `session_id`；设置该轮次取消标志，后台循环在步骤边界落盘并结束，返回 `stopped` 和尚未 claim 的 `pending_steering`。浏览器关闭 SSE 不等于停止 |
 | GET | `/api/qq/config` | 读取机器人配置、Agent 模型、QQ 根目录、聊天工作区树和运行状态 |
@@ -350,7 +350,8 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | QQ 指令 | `/stop`（也接受 `/停止`） | 无需 @，按当前聊天的选中会话取消对应的 Agent 轮次，停止后不补发回复 |
 | QQ 指令 | `/help` | 列出所有 QQ 指令；回复附带可点击填入输入框的指令按钮 |
 | GET | `/api/qq/workspaces`、`/api/qq/history` | 读取 QQ 工作区树；按工作区与会话 ID 校验归属后读取历史。`/api/qq/history` 支持 `history_page=1&history_turns=8&history_before=<索引>`，返回分页历史和用户轮次大纲 |
-| SSE | `qq-turn` | 按工作区、会话、轮次 ID 和序号推送思考摘要、回答增量、工具状态及插话。`commentary` 标记独立进度消息，`tool.tool_id` 标识本轮内的一次调用。`steer_pending` 和 `steer` 共享插话 ID。页面重连或序号跳跃时通过 `/api/qq/history` 补齐运行中的轮次 |
+| SSE | `qq-inbox` | 按工作区和会话 ID 通知待注入消息变化。用 `/api/qq/history?workspace=<wid>&session=<sid>&pending_only=1` 只读获取 `uninjected`，不领取插话、不下载附件 |
+| SSE | `qq-turn` | 按工作区、会话、轮次 ID 和序号推送思考摘要、回答增量、工具状态及插话。`commentary` 标记独立进度消息，`tool.tool_id` 标识本轮内的一次调用。仅在领取插话后通过 `steer` 推送正文和插话 ID。页面重连或序号跳跃时通过 `/api/qq/history` 补齐运行中的轮次 |
 | POST | `/api/qq/root`、`/api/qq/session` | 移动根目录（`mode=none/overwrite/skip`；`none` 只切换路径，`overwrite/skip` 选择同名文件策略；`keep_source` 决定复制后保留旧目录还是移动后删除，默认 true；`keep_failed` 仅在移动时决定覆盖失败或被跳过的文件是否留在旧目录，默认 true；旧目录删除尽力而为，删不掉的保持原样；`force` 允许使用没有 `.dlqq-qqbot` 标记的目标目录并写入标记）；在选定聊天新建或切换会话 |
 | POST | `/api/qq/workspace/name` | 保存工作区显示名；留空恢复 QQ 事件提供的群名或私聊昵称。子目录始终以目标 ID 命名 |
 | SSE | `qq-workspace-name` | 网关收包或后台资料查询发现名称变化时更新树，不重载会话历史。启动和打开 QQ 页时按已登记的目标 ID 刷新，群/私聊查询按各自限频合并排队 |
@@ -367,7 +368,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | POST | `/api/env/install` | 用项目 Python 安装 torch / numpy / transformers；`torch_type=cpu|gpu|xpu|auto`，`torch_version` / `numpy_version` / `transformers_version` 可留空；`torch_index` 支持 `auto` / `cpu` / `xpu` / 任意 `cuNNN` / `rocmX.Y` / wheel 索引 URL；Apple MPS 用空 index 走默认 PyPI；原始输出走 `env-raw` |
 | POST | `/api/env/stop` | 停止正在运行的依赖安装，连同 pip 子进程树一起强制结束；返回 `stopped` |
 | POST | `/api/train/start` `train/stop` | 启动 / 停止训练子进程 |
-| POST | `/api/chat` | 对话，返回 SSE：`context` / `inject` / `meta` / `reasoning` / `token` / `tool` / `tool_result` / `done` / `error`；`web_search=true` 时向支持工具的 API / Ollama 模型提供 `dlqq-mcp` 的 `dlqq_deepseek_web_search` 和 `dlqq_deepseek_web_fetch` 工具定义，由模型发起工具调用，结果以 tool 消息返回后继续回答；固定以 `.runtime\default_workspace` 作为 MCP 工作区；系统提示词/时间只在首次或变化时注入，工具定义/变更只在开关或 schema 变化时注入；工具失败只返回失败结果并继续回答 |
+| POST | `/api/chat` | 对话，返回 SSE：`context` / `compaction` / `inject` / `meta` / `reasoning` / `token` / `tool` / `tool_result` / `done` / `error`；`web_search=true` 时向支持工具的 API / Ollama 模型提供 `dlqq-mcp` 的 `dlqq_deepseek_web_search` 和 `dlqq_deepseek_web_fetch` 工具定义，由模型发起工具调用，结果以 tool 消息返回后继续回答；固定以 `.runtime\default_workspace` 作为 MCP 工作区；系统提示词/时间只在首次或变化时注入，工具定义/变更只在开关或 schema 变化时注入；工具失败只返回失败结果并继续回答 |
 | POST | `/api/server/start` `server/stop` | 启停桥接服务 |
 | POST | `/api/sign` | `mode=compute|verify`，跑签名工具 |
 
@@ -493,19 +494,20 @@ QQ 仍先按会话限制筛选。不要用供应商显示名或第三方服务�
 
 API 页点击模型行可手工覆盖上述字段，保存在 `.cache/config/api/model_overrides.json`，
 自动检测不会覆盖手工值。上下文上限从 `/models` 的 `context_length` / `context_window` /
-`max_model_len` 等字段读取。API 请求会按上下文预留输出空间后压缩历史：使用 DSH 风格
-80% 阈值和 16% 近期保留预算，把旧历史替换为检查点摘要；摘要请求复用原 system prompt、
-tools 和旧消息前缀，压缩指令追加在末尾，尽量复用 provider 热前缀。压力超过阈值时先按
-DSH 工具结果 pruner 的 8192 字符阈值、head 4096 + tail 1024 策略裁剪，再决定是否摘要；
-摘要失败时退回按工具调用组裁剪，`tool_calls` / `tool_result` 必须成对保留。上下文
-溢出错误会强制压缩并重试一次。中文/非 ASCII 先按约 1 字符/token 保守估算；provider 返回
-`prompt_tokens` 后用实际值平滑校准 `token_scale`（仿 DSH tokenMeter 的 usage 基线），
-并给 `max_tokens` 加上“上下文 − 当前输入 − 安全余量”的上限。系统提示词、上下文注入和压缩摘要的提示词均使用中文描述，但不强制模型使用中文；输出语言跟随对话中的主要语言（Chat API 自动压缩、Agent 和 QQ 共用同一套摘要提示词）。
+`max_model_len` 等字段读取。
+
+**上下文预算与压缩**
+
+- `ContextWindow` 统一检查对话（含联网工具前后）、Agent 和 QQ 的 API / CLI 请求。按实际发送的消息、前缀、工具和图片估算。Codex 用 `usable_context` 和 `codex_prompt`，Responses 按投影后的 `input`、`tools` 和本轮重放项计数。ASCII 每四个字符约一 token，非 ASCII 每字符约一 token，图片每张约 1200。按模型保存 `token_scale_model` 与 `token_scale`，用实际输入量平滑校准。Codex 从 `turn.completed.usage` 读取总输入、缓存读和输出，缓存读已经包含在输入中。
+- 在可用窗口的 80% 与扣除输出预算和安全余量后的输入预算中取较小值作为阈值。API 为输出最多预留半个窗口，保留小于 1024 的用户设置。`context` 事件返回 `threshold` 和 `limit`。超过阈值先裁剪超过 8192 字符的工具结果，保留开头 4096 和末尾 1024 字符。仍超限时为近期历史预留约 16% 的空间，按完整工具组分段摘要。每段带上前段检查点并独立核算预算。API 摘要沿用对应接口和工具定义，Codex 单独调用同一模型且不挂载宿主工具。摘要调用不得执行工具。
+- 保留本轮实际用户输入、恢复和运行中注入的插话以及最新待处理工具组。摘要不可用时按完整组裁剪。重注入的工作区、指令和时钟也计入预算。发送前复核，必要内容超限时明确报错。只有上游报告上下文溢出、当前步骤无可见输出且请求确实变短时，才重试该模型步骤一次。禁止重放已执行的工具。
+- 对话页的 `chat_checkpoint` 只保存替换的历史前缀，用模型标识和原消息前缀摘要校验，在合并分页历史后复用。浏览器保存和分页读取不得覆盖或回传此字段。Agent 和 QQ 继续用 `model_history` 及运行时检查点保存压缩结果，界面历史独立保留。三个页面使用同一压缩进度卡片，按 ID 替换为最终结果，展示压缩前后估算量。
+- 系统提示词、上下文注入和共享压缩提示词使用中文。输出语言跟随会话的主要语言。
 摘要默认使用中文结构（主要请求与意图、关键技术概念、文件与代码、错误与修复、待办任务、当前工作、下一步、关键上下文），非中文对话可翻译章节标题并保持结构；文件路径、命令、报错和标识符保持原样；摘要通过
 `inject.items`（`kind=compaction`）显示为 DSH 风格 marker：折叠显示压缩项数和估算 token，
 展开后 Markdown 渲染摘要；手动 `/compact` 同样显示。工具结果裁剪和历史裁剪也使用该 marker，
 但分别显示“工具结果裁剪 / 历史裁剪”；只有 `prune` 不生成摘要、不清上下文快照、不重注入。
-Agent 输入框支持 `/compact`，也可从输入框【＋】→「压缩上下文」
+Agent 使用 API 或 CLI 模型时，输入框支持 `/compact`，也可从输入框【＋】→「压缩上下文」
 执行同样的手动压缩。手动压缩先显示“正在压缩”卡片，完成后同一张卡片更新为摘要/裁剪结果；
 手动压缩只在空闲时可用，运行中由自动压缩在步骤边界执行。摘要压缩重注入工作区、当前时间和
 工作目录下所有 `AGENTS.md` / `CLAUDE.md`；仅工具结果裁剪不注入这些上下文。
@@ -528,7 +530,7 @@ Markdown（先不跑 KaTeX，公式显示为 `$...$` 原文），结束后再做
 打开会话后仍保留。流式请求对非 Ollama API 尝试
 `stream_options.include_usage`，代理不支持时自动去掉重试一次。
 
-**CLI 模型设置**保存在 `.cache/config/cli/model_overrides.json`，按模型叠加到检测结果。区分 `context_window`、`max_context_window` 和有效比例。手动上下文通过 `model_context_window` 传给 Codex。输出预算只用于 Agent 和 QQ 上下文管理。没有可选档位时，模型菜单提示使用模型默认思考等级。生成按子进程输出刷新静默计时，默认 1800 秒，0 关闭。目录检测单独限时。
+**CLI 模型设置**保存在 `.cache/config/cli/model_overrides.json`，按模型叠加到检测结果。区分 `context_window`、`max_context_window` 和有效比例。手动上下文通过 `model_context_window` 传给 Codex。对话、Agent 和 QQ 共用输出预算，未知时预留可用窗口的四分之一，上限 256K。没有可选档位时，模型菜单提示使用模型默认思考等级。生成按子进程输出刷新静默计时，默认 1800 秒，0 关闭。目录检测单独限时。
 
 **工作区权限**。Agent 输入区和 QQ 会话栏共用 `permissions.js`。启动恢复、切换会话和收到 `mcp-permissions` 时从服务器取值。`webui_permissions.py` 校验归属并从注册表解析路径。界面、QQ 指令和模型调用共用 `tools/call` 的 `params._meta`，传入 `dsh/sessionId`、`dsh/agentId` 和绝对路径 `dsh/workspace`。用 `dlqq_workspace_permission_get` 加空参数读取 `resource_mode` 和 `operation_mode`，包括 `chat` 模式。用 `dlqq_workspace_permission_set` 仅提交变更项，提权由 MCP 审批，保存后重新查询核对。权限按工作区共享，WebUI 不直接读写权限文件，也不根据拒绝文案推断权限。
 
@@ -576,7 +578,9 @@ QQ 图片消息从事件的 `attachments` 下载，转成 `image_url` data URL �
 
 QQ 接收线程按顺序分发消息，模型轮次在后台按会话独立运行。发送回调绑定入站消息的目标、消息 ID 和序号。`/` 指令可以在生成期间处理，权限指令保留原有审批顺序。所有普通消息先经过 `/reply` 规则，默认 `all`。`off` 忽略，`read` 只记录，群聊 `at` 等待 @机器人或 @全体成员，`all [条数]` 等待阈值或 @。触发后将历史和当前消息一起提交，已有活动轮次时复用 Agent 插话收件箱。
 
-`QQTurn` 在 `meta` 前暂存插话，恢复旧记录后通过 `_agent_steer` 提交到对应运行时。入箱和领取共用轮次锁。`pending_steering` 只在实时快照中展示，前端复用 Agent 右侧插话组件并按 ID 确认，收到 `steer` 后才保存为 `user` 步骤。`/stop` 直接调用 `_agent_cancel`，取消当前会话的轮次，未领取的插话保留到下一次触发。收件箱已关闭时，新轮次等待上轮保存结束。
+`QQTurn` 在 `meta` 前暂存插话，恢复旧记录后通过 `_agent_steer` 提交到对应运行时。入箱和领取共用轮次锁。QQ 页右下角「未注入历史会话」合并当前会话的待触发历史、待开始消息、待领取插话和停止恢复记录。批量触发的 `qq_previews` 在待注入记录中保留各条消息的时间和预览，停止后也能逐条显示。按工作区、会话和请求序号丢弃过期响应。禁止从日志追加气泡或把预览写回模型历史。
+
+未满足回复条件的消息按 `/history` 限制保留，在空闲和运行中都显示普通气泡。触发的插话等到 `steer` 确认后才显示为右侧插话并保存为 `user` 步骤。`/stop` 直接调用 `_agent_cancel`。上轮尚未领取的消息按普通用户气泡展示，下次触发时恢复。收件箱已关闭时，新轮次等待上轮保存结束。
 
 `/show reply all` 逐条转发 Codex CLI 完整的进度和正文，包括带工具调用的结构化回答。流式 API 按工具、插话和结束事件分段，隐藏工具详情不影响发送。`done` 不重发已发送的正文。`reply final` 只转发最终回答，`simple` 仅由 `qq_send_reply` 主动发言，`tools`、`think` 和 `all` 按原设置追加相应信息。
 

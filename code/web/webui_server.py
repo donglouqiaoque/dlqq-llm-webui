@@ -818,6 +818,92 @@ def _chat_mcp_meta(body):
     }
 
 
+class _ChatContext:
+    """对话页的 UI 历史保持完整，只在发送时替换已经压缩且原文没有变化的前缀。"""
+    def __init__(self, handler, body, messages, model, *, api=None, cli_info=None, turn=None):
+        self.handler = handler
+        self.sid = _session_id(body.get("session_id"))
+        self.history = merge_session_history(self.sid, messages, body.get("history_start"))
+        session = (load_session(self.sid) if self.sid else None) or {}
+        key = openai_model_name(api, model) if api else model
+        self.window = ContextWindow(api, model, key=key, cli_info=cli_info, turn=turn,
+                                    session=session, prefix=_chat_apply_context([], body))
+        self.current = next((m for m in reversed(self.history) if m.get("role") == "user"), None)
+        self.messages = list(self.history)
+        self.checkpoint = None
+        saved = session.get("chat_checkpoint") or {}
+        count = saved.get("count") if isinstance(saved, dict) else None
+        if (type(count) is int and 0 < count < len(self.history) and saved.get("model") == key
+                and isinstance(saved.get("messages"), list)
+                and self._digest(count) == saved.get("digest")):
+            self.messages = saved["messages"] + self.history[count:]
+            self.checkpoint = saved
+        self.usage = None
+        self.context = None
+        self.visible = False
+        self.last_ping = time.monotonic()
+
+    def _digest(self, count):
+        data = json.dumps(self.history[:count], ensure_ascii=False, sort_keys=True)
+        return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+    def _remember(self):
+        # 只存被替换的前缀，不重复保存近期图片、本轮问题和临时联网工具结果。
+        if not self.history or self.current is not self.history[-1]:
+            return
+        count = len(self.history)
+        end = next((i + 1 for i, row in enumerate(self.messages) if row is self.current), 0)
+        if not end:
+            return
+        while end and count and self.messages[end - 1] is self.history[count - 1]:
+            end -= 1
+            count -= 1
+        if count:
+            self.checkpoint = {"count": count, "digest": self._digest(count),
+                               "model": self.window.key, "messages": self.messages[:end]}
+
+    def heartbeat(self):
+        if time.monotonic() - self.last_ping >= 15:
+            self.handler._sse("keepalive", {})
+            self.last_ping = time.monotonic()
+        return False
+
+    def call(self, send, tools=None):
+        self.visible = False
+        for attempt in range(2):
+            previous = self.messages
+            self.messages = compact_request(
+                self.window, previous, tools, emit=self.handler._sse, protected=[self.current],
+                force=bool(attempt), poll=self.heartbeat)
+            if self.messages is not previous:
+                self._remember()
+            context = self.window.check(self.messages, tools)
+            if attempt and context["used"] >= self.context["used"]:
+                raise ValueError("上下文超限，没有更多可安全压缩的历史。请缩短本次输入或调整模型预算。")
+            self.context = context
+            self.handler._sse("context", context)
+            try:
+                result, usage = send(self.window.prefix + self.messages)
+            except (ChatStreamError, RuntimeError, ValueError) as exc:
+                if attempt or self.visible or not _is_context_overflow_text(getattr(exc, "body", exc)):
+                    raise
+                continue
+            self.window.calibrate(usage, self.messages, tools)
+            self.usage = _merge_usage(self.usage, usage)
+            return result
+
+    def done(self, text, reasoning=""):
+        data = {"text": text, "reasoning": reasoning}
+        totals = update_session_usage(self.sid, self.usage, "chat", self.window.key, {
+            "last_context": self.context, "chat_checkpoint": self.checkpoint,
+            "token_scale": self.window.scale, "token_scale_model": self.window.key})
+        if self.usage:
+            data["usage"] = _usage_event(self.usage)
+        if totals:
+            data["session_usage"] = totals
+        self.handler._sse("done", data)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "dlqq-webui/1.0"
 
@@ -1025,6 +1111,7 @@ class Handler(BaseHTTPRequestHandler):
                 # 完整模型历史只给后端续聊用，不回传浏览器；导入会话可能很大。
                 data = dict(data)
                 data.pop("model_history", None)
+                data.pop("chat_checkpoint", None)
                 # 工具声明快照只给后端复用缓存前缀，不把完整 schema 回传浏览器。
                 data.pop("tool_snapshot", None)
                 data["running"] = _agent_session_running(sid)
@@ -1213,6 +1300,8 @@ class Handler(BaseHTTPRequestHandler):
             sid = (qs.get("session") or [""])[0]
             if not QQ_SPACES.owns(wid, sid):
                 return self._err(404, "此 QQ 工作区没有该会话")
+            if (qs.get("pending_only") or [""])[0] == "1":
+                return self._json({"ok": True, "uninjected": qq_service.QQ.uninjected(wid, sid)})
             history = qq_service.qq_history(sid)
             if (qs.get("history_page") or [""])[0]:
                 page = session_history_page(
@@ -1993,6 +2082,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             raw = resp.read().decode("utf-8", errors="replace")
             if resp.status < 200 or resp.status >= 300:
+                if backend == "openai":
+                    raise ChatStreamError(resp.status, raw)
                 raise ValueError(f"模型返回 HTTP {resp.status}：{raw[:500]}")
             data = openai_client.webui_completion(api, model, raw, turn)
         finally:
@@ -2039,9 +2130,11 @@ class Handler(BaseHTTPRequestHandler):
             if not text:
                 return self._err(400, "消息为空")
             msgs = [{"role": "user", "content": text}]
-        msgs = merge_session_history(
-            _session_id(body.get("session_id")), msgs, body.get("history_start"))
-        msgs = _chat_apply_context(msgs, body)
+        turn = openai_responses.Turn() if openai_models.responses(api, model) else None
+        chat = _ChatContext(self, body, msgs, model, api=api, turn=turn) if is_api else None
+        if not chat:
+            msgs = _chat_apply_context(merge_session_history(
+                _session_id(body.get("session_id")), msgs, body.get("history_start")), body)
         context = body.get("_chat_context") or {}
         tools = context.get("tools") or []
         self._sse_start()
@@ -2052,12 +2145,22 @@ class Handler(BaseHTTPRequestHandler):
             _chat_send_injections(self, body)
             self._sse("meta", {"model": label, "config": raw_cfg,
                                "info": {"backend": backend, "tools": len(tools)}})
-            payload = self._chat_search_payload(
-                backend, api, model, msgs, tools, body)
-            turn = openai_responses.Turn() if openai_models.responses(api, model) else None
-            data, message = self._chat_search_request(
-                backend, api, model, payload, turn)
-            usage_total = _usage_from_obj(data) or usage_total
+            def request(selected):
+                def send(rows):
+                    payload = self._chat_search_payload(backend, api, model, rows, selected, body)
+                    if chat:
+                        chat.window.cap_output(payload)
+                    data, result = self._chat_search_request(backend, api, model, payload, turn)
+                    return result, _usage_from_obj(data)
+                if chat:
+                    message = chat.call(send, selected)
+                    return message, chat.usage
+                message, usage = send(msgs)
+                return message, usage or usage_total
+
+            message, usage_total = request(tools)
+            if chat:
+                msgs = chat.messages
             content = str(message.get("content") or "")
             reasoning = str(message.get("reasoning_content") or "")
             if reasoning:
@@ -2097,11 +2200,7 @@ class Handler(BaseHTTPRequestHandler):
                         "content": text,
                     })
                 # 最终回答不再给工具，避免模型继续重复调用。
-                payload = self._chat_search_payload(
-                    backend, api, model, msgs, [], body)
-                data, message = self._chat_search_request(
-                    backend, api, model, payload, turn)
-                usage_total = _usage_from_obj(data) or usage_total
+                message, usage_total = request([])
                 content = str(message.get("content") or "")
                 reasoning = str(message.get("reasoning_content") or "")
                 if reasoning:
@@ -2110,6 +2209,8 @@ class Handler(BaseHTTPRequestHandler):
                 if content:
                     parts.append(content)
                     self._sse("token", {"text": content})
+            if chat:
+                return chat.done("".join(parts), "".join(reasoning_parts))
             done = {"text": "".join(parts),
                     "reasoning": "".join(reasoning_parts)}
             usage = _usage_event(usage_total)
@@ -2130,23 +2231,20 @@ class Handler(BaseHTTPRequestHandler):
             msgs = [{"role": "user", "content": body["text"]}]
         if not isinstance(msgs, list) or not msgs:
             return self._err(400, "消息为空")
-        msgs = merge_session_history(_session_id(body.get("session_id")), msgs,
-                                     body.get("history_start"))
-        msgs = _chat_apply_context(msgs, body)
         self._sse_start()
         try:
             _chat_send_injections(self, body)
             self._sse("meta", {"model": name, "config": name, "info": {"backend": "cli"}})
 
-            def heartbeat():
-                # fetch 中止后，下一次心跳触发断线清理并结束 CLI 子进程。
-                self.wfile.write(b": ping\n\n")
-                self.wfile.flush()
-                return False
+            chat = _ChatContext(self, body, msgs, name, cli_info=cli_client.model_info(name))
 
-            answer = cli_client.reply(name, msgs, [], heartbeat, body.get("thinking"))["content"]
+            def send(rows):
+                reply = cli_client.reply(name, rows, [], chat.heartbeat, body.get("thinking"))
+                return reply["content"], _usage_from_obj(reply)
+
+            answer = chat.call(send)
             self._sse("token", {"text": answer})
-            self._sse("done", {"text": answer})
+            chat.done(answer)
         except (BrokenPipeError, ConnectionResetError):
             return
         except (OSError, RuntimeError, ValueError) as exc:
@@ -2225,107 +2323,46 @@ class Handler(BaseHTTPRequestHandler):
             if not text:
                 return self._err(400, "消息为空")
             msgs = [{"role": "user", "content": text}]
-        msgs = merge_session_history(
-            _session_id(body.get("session_id")), msgs, body.get("history_start"))
-        msgs = _chat_apply_context(msgs, body)
-        payload = {"model": model, "messages": msgs, "stream": True}
-        for key in ("temperature", "top_p"):
-            if key in body and body[key] is not None:
-                payload[key] = body[key]
-        output_budget = openai_output_budget(api, model)
-        if body.get("max_completion_tokens") is not None:
-            payload["max_completion_tokens"] = body["max_completion_tokens"]
-        elif body.get("max_tokens") is not None:
-            payload["max_tokens"] = body["max_tokens"]
-        elif openai_send_output_budget(api, model):
-            payload["max_tokens"] = output_budget
-        thinking_info = openai_model_thinking(api, model) if "thinking" in body else {}
-        level = _thinking_level(body.get("thinking"), thinking_info)
-        payload.update(openai_thinking_payload(thinking_info, level, api=api))
-        overflow_retries = 0
-        while True:
-            payload["messages"] = compact_for_context(
-                api, model, msgs, openai_model_context(api, model),
-                output_budget, body.get("tools"),
-                force=overflow_retries > 0)
-            try:
-                conn, resp = _open_chat_stream(
-                    api, payload, timeout=openai_client.chat_timeout(api))
-            except ChatStreamError as e:
-                if overflow_retries < 1 and _is_context_overflow_text(e.body):
-                    overflow_retries += 1
-                    continue
-                return self._err(e.status, f"API 返回错误：{e.body[:500]}")
-            except Exception as e:
-                return self._err(502, f"无法连接 API：{type(e).__name__}: {e}")
-            if resp.status < 200 or resp.status >= 300:
-                try:
-                    raw = resp.read().decode("utf-8", errors="replace")
-                except Exception:
-                    raw = ""
-                conn.close()
-                if overflow_retries < 1 and _is_context_overflow_text(raw):
-                    overflow_retries += 1
-                    continue
-                return self._err(resp.status, f"API 返回错误：{raw[:500]}")
-            break
-
         self._sse_start()
-        parts = []
-        reasoning_parts = []
-        usage_total = None
         try:
+            chat = _ChatContext(self, body, msgs, model, api=api)
+            payload = self._chat_search_payload("openai", api, model, [], [], body)
+            payload["stream"] = True
+            chat.window.cap_output(payload)
             _chat_send_injections(self, body)
-            self._sse("context", {
-                "used": context_tokens(payload.get("messages")),
-                "total": openai_model_context(api, model),
-                "output": openai_output_budget(api, model),
-            })
-            self._sse("meta", {"model": f"{api['name']}/{model}", "config": f"{api['name']}/{model}",
+            self._sse("meta", {"model": f"{api['name']}/{model}", "config": chat.window.key,
                                "info": {"backend": "openai",
-                                        "thinking": level not in ("off", "default")}})
-            for obj in _model_events(api, model, resp):
-                if openai_models.responses(api, model) and obj.get("error"):
-                    self._sse("error", {"error": str(obj["error"])})
-                    return
-                part = _usage_from_obj(obj)
-                if part:
-                    usage_total = part
-                reason = ollama.delta_reasoning(obj)
-                if reason:
-                    reasoning_parts.append(reason)
-                    self._sse("reasoning", {"text": reason})
-                piece = ollama.delta_text(obj)
-                if piece:
-                    parts.append(piece)
-                    self._sse("token", {"text": piece})
-            done = {"text": "".join(parts),
-                    "reasoning": "".join(reasoning_parts)}
-            usage = _usage_event(usage_total)
-            if usage:
-                done["usage"] = usage
-                totals = update_session_usage(
-                    _session_id(body.get("session_id")), usage_total, "chat",
-                    model=model)
-                if totals:
-                    done["session_usage"] = totals
-            self._sse("done", done)
-        except OSError as exc:
-            if openai_models.responses(api, model):
+                                        "thinking": bool(payload.get("reasoning_effort"))}})
+
+            def send(rows):
+                payload["messages"] = rows
+                conn, resp = _open_chat_stream(api, payload, timeout=openai_client.chat_timeout(api))
+                parts, reasoning = [], []
+                usage = None
                 try:
-                    self._sse("error", {"error": f"OpenAI 连接中断：{exc}"})
-                except OSError:
-                    pass
-        except Exception as e:
-            try:
-                self._sse("error", {"error": f"{type(e).__name__}: {e}"})
-            except OSError:
-                pass
-        finally:
-            try:
-                conn.close()
-            except OSError:
-                pass
+                    if not 200 <= resp.status < 300:
+                        raise ChatStreamError(resp.status, resp.read().decode("utf-8", errors="replace"))
+                    for obj in _model_events(api, model, resp):
+                        if obj.get("error"):
+                            raise ValueError(str(obj["error"]))
+                        usage = _usage_from_obj(obj) or usage
+                        for event, chunk, chunks in (
+                            ("reasoning", ollama.delta_reasoning(obj), reasoning),
+                            ("token", ollama.delta_text(obj), parts),
+                        ):
+                            if chunk:
+                                chat.visible = True
+                                chunks.append(chunk)
+                                self._sse(event, {"text": chunk})
+                    return ("".join(parts), "".join(reasoning)), usage
+                finally:
+                    conn.close()
+
+            chat.done(*chat.call(send))
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except (OSError, RuntimeError, ValueError, ChatStreamError) as exc:
+            self._sse("error", {"error": f"API 请求失败：{exc}"})
 
     def _server_start(self, body):
         c = STATE["server"]
@@ -2954,6 +2991,8 @@ class Handler(BaseHTTPRequestHandler):
                         return conn, resp
                     except ChatStreamError as e:
                         status = int(getattr(e, "status", 0) or 0)
+                        if _is_context_overflow_text(e.body):
+                            raise
                         if status == 429:
                             code = "RATE_LIMIT"
                         elif status >= 500:
@@ -3000,7 +3039,7 @@ class Handler(BaseHTTPRequestHandler):
                                     "tool_catalog_snapshot", "tool_snapshot",
                                     "last_context", "last_usage", "usage_totals",
                                     "system_prompt_hash",
-                                    "tools_schema_hash", "token_scale"):
+                                    "tools_schema_hash", "token_scale", "token_scale_model"):
                             if key in cp_updates:
                                 session[key] = cp_updates[key]
                     stored_history = _repair_interrupted_tool_results(
@@ -3127,18 +3166,20 @@ class Handler(BaseHTTPRequestHandler):
                                      if x not in tool_catalog_names]
                     tool_catalog_message = _render_tool_catalog_message(
                         added_tools, removed_tools, tool_catalog_names)
-            last_context_data = (
-                session.get("last_context")
-                if isinstance(session, dict) and
-                isinstance(session.get("last_context"), dict) else None)
-            # 手动压缩和正常请求共用同一个 token_scale；必须在 compact 分支前
-            # 初始化，否则手动压缩会在调用 compact_for_context() 前抛
-            # UnboundLocalError: token_scale。
-            try:
-                token_scale = float((session or {}).get("token_scale") or 1.0)
-            except (TypeError, ValueError):
-                token_scale = 1.0
-            token_scale = max(0.5, min(3.0, token_scale))
+            window = (ContextWindow(api, tag, key=model, session=session, vision=vision,
+                                    cli_info=cli_info if backend == "cli" else None,
+                                    turn=responses_turn)
+                      if backend in ("openai", "cli") else None)
+            token_scale = window.scale if window else 1.0
+            last_ping = time.monotonic()
+
+            def cli_poll():
+                nonlocal last_ping
+                if time.monotonic() - last_ping >= 15:
+                    self._sse("keepalive", {})
+                    last_ping = time.monotonic()
+                return agent_cancelled()
+
             if body.get("compact"):
                 _agent_runtime_deactivate(session_id, agent_runtime)
                 history = (session.get("model_history")
@@ -3146,89 +3187,33 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(history, list) or not history:
                     self._sse("error", {"error": "当前会话还没有可压缩的历史"})
                     return
-                if backend != "openai":
-                    self._sse("error", {"error": "手动压缩只支持 API 模型"})
+                if not window:
+                    self._sse("error", {"error": "手动压缩支持 API 和 CLI 模型"})
                     return
-                ctx = openai_model_context(api, upstream)
-                out_budget = openai_output_budget(api, upstream)
-                before = context_tokens(history, tools, token_scale)
+                before = window.measure(history, tools)
                 compact_meta = {}
                 compacted = compact_for_context(
-                    api, upstream, history, ctx, out_budget, tools, force=True,
-                    meta=compact_meta, scale=token_scale)
-                mode = str(compact_meta.get("mode") or "")
-                manual_files = []
-                manual_paths = []
-                manual_sections = []
-                manual_digest = None
-                manual_items = []
-                if mode != "prune":
-                    # summary/trim 可能已经移除了旧 AGENTS / runtime 快照；
-                    # 必须在本轮压缩结果中立刻补回，不能等用户再发一条消息。
-                    manual_workspace = (workspace.get("path") or
-                                        _default_workspace_dir())
-                    manual_files = _workspace_instruction_files(
-                        manual_workspace, recursive=True)
-                    manual_digest = _instruction_digest(manual_files)
-                    manual_paths = [str(item.get("path") or "").strip()
-                                    for item in manual_files
-                                    if str(item.get("path") or "").strip()]
-                    manual_sections = _runtime_context_sections(
-                        manual_workspace, (workspace or {}).get("title") or "")
-                    manual_time = _agent_time_message(manual_workspace)
-                    manual_time_snapshot = str(
-                        manual_time.get("content") or "")
-                    additions = []
-                    if manual_files:
-                        additions.append(_render_instruction_message(
-                            manual_files, update=True))
-                    additions.append(_render_runtime_context_message(
-                        manual_sections, update=True))
-                    additions.append(manual_time)
-                    insert_at = compact_meta.get("insert_at")
-                    if not isinstance(insert_at, int):
-                        insert_at = 1 if (compacted and
-                                          isinstance(compacted[0], dict) and
-                                          compacted[0].get("role") == "system") else 0
-                    insert_at = max(0, min(len(compacted), insert_at))
-                    compacted = list(compacted)
-                    compacted[insert_at:insert_at] = [
-                        item for item in additions if item is not None]
-                    after = context_tokens(compacted, tools, token_scale)
-                    manual_items = _agent_injection_items(
-                        workspace=workspace, workspace_path=manual_workspace,
-                        instruction_files=manual_files,
-                        instruction_added=bool(manual_files),
-                        runtime_sections=manual_sections,
-                        runtime_added=True,
-                        time_snapshot=manual_time_snapshot,
-                        first_request=False) or []
-                else:
-                    after = context_tokens(compacted, tools, token_scale)
-                last_context_data = {"used": after, "total": ctx,
-                                     "output": out_budget, "model": model}
-                saved = save_session_model_history(
-                    session_id, compacted,
-                    {"last_time_context": (session or {}).get(
-                        "last_time_context"),
-                     # prune 只裁剪工具结果，快照仍有效；summary/trim 已补回
-                     # 当前基线，所以保存当前快照而不是清空。
-                     "context_snapshot": (None if mode == "prune"
-                                          else manual_sections),
-                     "instruction_snapshot": (None if mode == "prune"
-                                              else manual_digest),
-                     "instruction_paths": ([] if mode == "prune"
-                                           else manual_paths),
-                     "tool_catalog_snapshot": tool_catalog_names,
-                     "tool_snapshot": tool_snapshot,
-                     "last_context": last_context_data,
-                     "system_prompt_hash": (session or {}).get(
-                         "system_prompt_hash"),
-                     "tools_schema_hash": (session or {}).get(
-                         "tools_schema_hash"),
-                     "token_scale": token_scale})
-                if saved:
-                    clear_agent_checkpoint(session_id)
+                    window, history, tools, force=True, meta=compact_meta,
+                    workspace=workspace, poll=cli_poll)
+                if compacted is history:
+                    self._sse("error", {"error": "没有可进一步压缩的历史，已保留当前上下文"})
+                    return
+                last_context_data = window.check(compacted, tools)
+                after = last_context_data["used"]
+                mode = compact_meta["mode"]
+                reinjected = compact_meta.get("reinjected", {})
+                manual_items = reinjected.get("items", [])
+                updates = {"tool_catalog_snapshot": tool_catalog_names,
+                           "tool_snapshot": tool_snapshot, "last_context": last_context_data,
+                           "token_scale": token_scale, "token_scale_model": model}
+                if reinjected.get("changed"):
+                    updates.update({key: reinjected[key] for key in
+                                    ("context_snapshot", "instruction_snapshot", "instruction_paths")})
+                    updates["last_time_context"] = time.time()
+                if not save_session_model_history(session_id, compacted, updates):
+                    self._sse("error", {"error": "无法保存压缩后的会话"})
+                    return
+                clear_agent_checkpoint(session_id)
                 summary = str(compact_meta.get("summary") or "")
                 inject_items = [_compaction_injection_item(
                     summary, auto=False,
@@ -3237,6 +3222,7 @@ class Handler(BaseHTTPRequestHandler):
                     mode=mode,
                     pruned_items=compact_meta.get("pruned_items"),
                     pruned_chars=compact_meta.get("pruned_chars"))]
+                inject_items[0].update(before=before, after=after)
                 inject_items.extend(manual_items)
                 self._sse("inject", {"items": inject_items})
                 self._sse("meta", {"model": model_label,
@@ -3246,8 +3232,7 @@ class Handler(BaseHTTPRequestHandler):
                                    "tools": len(allowed_names), "thinking": thinking,
                                    "tool_errors": tool_errors,
                                    "backend": backend})
-                self._sse("context", {"used": after, "total": ctx,
-                                      "output": out_budget})
+                self._sse("context", last_context_data)
                 self._sse("done", {"text": "", "compacted": {
                     "before": before, "after": after,
                     "removed": max(0, before - after)}})
@@ -3355,6 +3340,8 @@ class Handler(BaseHTTPRequestHandler):
                             messages[-1], last_user))):
                     messages.append(last_user)
                     added_user = True
+                elif last_user is not None:
+                    last_user = messages[-1]
                 if model_switch_message is not None:
                     messages.append(model_switch_message)
                 # 新快照只追加，不删除旧快照；最新快照的正文明确说明它取代
@@ -3390,6 +3377,8 @@ class Handler(BaseHTTPRequestHandler):
                 time_snapshot = snapshot["content"]
                 time_context_at = time.time()
                 last_tc = time_context_at
+            # 保留真实用户对象的引用。时钟/指令也用 user 角色，不能靠倒数位置识别任务。
+            protected = [last_user] if last_user is not None else []
             user_query = ""
             # 进程/关机中断前已 accepted 但未注入的插话：从 sidecar 恢复，
             # 放在本轮当前 user 消息之前，保证下一轮先处理这些插话。
@@ -3405,10 +3394,11 @@ class Handler(BaseHTTPRequestHandler):
                         # 时间/工作区快照也可能使用 user 角色，QQ 恢复时定位实际入站消息。
                         if (isinstance(messages[idx], dict) and
                                 messages[idx].get("role") == "user" and
-                                (not qq_request or messages[idx] is last_user)):
+                                messages[idx] is last_user):
                             insert_at = idx
                             break
                     messages[insert_at:insert_at] = recovered
+                    protected.extend(recovered)
                 clear_agent_pending_steering(session_id)
             # 前端收到 meta 后才提交本轮插话，避免与上次中断的恢复记录混在一起。
             self._sse("meta", {"model": model_label,
@@ -3661,7 +3651,6 @@ class Handler(BaseHTTPRequestHandler):
             stream_retries = 0
             context_compacted = False
             model_history_saved = False
-            last_compaction_summary = ""
             started_tool_calls = set()
             last_checkpoint_signature = None
             last_context_data = (
@@ -3730,6 +3719,7 @@ class Handler(BaseHTTPRequestHandler):
                          "system_prompt_hash": system_prompt_hash,
                          "tools_schema_hash": tools_schema_hash,
                          "token_scale": token_scale,
+                         "token_scale_model": model,
                          **ui_updates})
                     if saved:
                         clear_agent_checkpoint(session_id)
@@ -3765,7 +3755,7 @@ class Handler(BaseHTTPRequestHandler):
                      "last_context": last_context_data,
                      "system_prompt_hash": system_prompt_hash,
                      "tools_schema_hash": tools_schema_hash,
-                     "token_scale": token_scale},
+                     "token_scale": token_scale, "token_scale_model": model},
                     started_tool_calls)
                 if saved:
                     last_checkpoint_signature = signature
@@ -3788,6 +3778,7 @@ class Handler(BaseHTTPRequestHandler):
                     if content in (None, "", []):
                         continue
                     messages.append({"role": "user", "content": content})
+                    protected.append(messages[-1])
                     inserted = True
                     try:
                         self._sse("steer", {"content": content,
@@ -3797,93 +3788,37 @@ class Handler(BaseHTTPRequestHandler):
                         raise
                 return inserted
 
-            def apply_context_compaction(compacted, compact_meta):
-                """压缩后同轮补回 AGENTS/runtime，并更新快照与时间线。"""
-                nonlocal messages, context_compacted, last_compaction_summary
-                nonlocal instruction_digest, runtime_sections
-                nonlocal known_instruction_paths
+            def compact_with_progress(force=False):
+                nonlocal messages, context_compacted, last_context_data
+                nonlocal instruction_digest, runtime_sections, known_instruction_paths
                 nonlocal last_tc, time_snapshot, time_context_at
-                if compacted is messages:
-                    return messages
+                meta = {}
+                result = compact_request(
+                    window, messages, tools, emit=self._sse, protected=protected,
+                    poll=cli_poll, workspace=workspace, force=force, meta=meta)
+                if result is messages:
+                    return False
+                messages = result
                 context_compacted = True
-                reinjected = reinject_context_after_compaction(
-                    compacted, compact_meta, workspace, workspace_path)
+                last_context_data = window.check(messages, tools)
+                reinjected = meta.get("reinjected", {})
                 if reinjected.get("changed"):
                     instruction_digest = reinjected["instruction_snapshot"]
                     runtime_sections = reinjected["context_snapshot"]
                     known_instruction_paths = reinjected["instruction_paths"]
-                    if reinjected.get("time_snapshot"):
-                        time_snapshot = reinjected["time_snapshot"]
-                        last_tc = time.time()
-                        time_context_at = last_tc
-                summary = str(compact_meta.get("summary") or "")
-                mode = str(compact_meta.get("mode") or "")
-                marker = summary or ("trim:" + mode)
-                if marker != last_compaction_summary:
-                    last_compaction_summary = marker
-                    compact_item = _compaction_injection_item(
-                        summary, auto=True,
-                        items=compact_meta.get("items"),
-                        tokens=compact_meta.get("tokens"),
-                        mode=mode,
-                        pruned_items=compact_meta.get("pruned_items"),
-                        pruned_chars=compact_meta.get("pruned_chars"))
-                    if compact_meta.get("compaction_id"):
-                        compact_item["id"] = compact_meta["compaction_id"]
-                        compact_item["status"] = "done"
-                    items = [compact_item]
-                    items.extend(reinjected.get("items") or [])
-                    self._sse("inject", {"items": items})
-                elif compact_meta.get("compaction_id"):
-                    # 同一摘要重复出现时 marker 去重会跳过发送，但自动压缩
-                    # 的 running 卡片仍需要终态；只补终态，不重复追加摘要正文。
-                    compact_item = _compaction_injection_item(
-                        summary, auto=True,
-                        items=compact_meta.get("items"),
-                        tokens=compact_meta.get("tokens"),
-                        mode=mode,
-                        pruned_items=compact_meta.get("pruned_items"),
-                        pruned_chars=compact_meta.get("pruned_chars"))
-                    compact_item["id"] = compact_meta["compaction_id"]
-                    compact_item["status"] = "done"
-                    self._sse("inject", {"items": [compact_item]})
-                messages = reinjected["messages"]
-                return messages
+                    time_snapshot = reinjected["time_snapshot"]
+                    last_tc = time_context_at = time.time()
+                checkpoint_agent_runtime(force=True)
+                return meta["after"] < meta["before"]
 
-            def compact_with_progress(current_messages, context_total,
-                                      output_total, tool_list=None,
-                                      force=False):
-                """自动压缩时先推送 running 卡片，再发送最终摘要/裁剪结果。"""
-                compact_id = "compaction-" + uuid.uuid4().hex[:12]
-                compact_meta = {}
-
-                def started():
-                    self._sse("compaction", {
-                        "id": compact_id,
-                        "status": "running",
-                        "mode": "summary",
-                    })
-
-                try:
-                    compacted = compact_for_context(
-                        api, upstream, current_messages, context_total,
-                        output_total, tool_list, force=force,
-                        meta=compact_meta, scale=token_scale,
-                        on_start=started)
-                except Exception:
-                    self._sse("compaction", {
-                        "id": compact_id, "status": "error",
-                        "mode": "summary",
-                    })
-                    raise
-                if compacted is current_messages:
-                    self._sse("compaction", {
-                        "id": compact_id, "status": "none",
-                        "mode": "summary",
-                    })
-                    return compacted
-                compact_meta["compaction_id"] = compact_id
-                return apply_context_compaction(compacted, compact_meta)
+            def recover_overflow(error):
+                # 仅重试当前尚未产生可见输出的模型步骤，绝不能回放已经执行过的工具。
+                nonlocal overflow_retries
+                if (not window or overflow_retries or agent_cancelled()
+                        or not _is_context_overflow_text(error)):
+                    return False
+                overflow_retries += 1
+                return compact_with_progress(force=True)
 
             # 初始 user/上下文在进入第一个 step 前也先落 checkpoint。
             checkpoint_agent_runtime()
@@ -3919,70 +3854,32 @@ class Handler(BaseHTTPRequestHandler):
                             self._sse("inject", {"items": late_items})
                     except (OSError, TypeError, ValueError):
                         pass
-                base_output_budget = (openai_output_budget(api, upstream)
-                                      if backend == "openai" else 256000)
-                output_budget = base_output_budget
+                if window:
+                    compact_with_progress()
+                    last_context_data = window.check(messages, tools)
+                    output_budget = window.output
+                else:
+                    # 本地 Ollama 保持原有裁剪方式和调用协议。
+                    context_total = ollama.model_context(tag) or 1000000
+                    output_budget = 256000
+                    if context_tokens(messages, tools) > max(1024, context_total - output_budget):
+                        messages = _trim_for_context(messages, context_total, output_budget)
+                    used_now = context_tokens(messages, tools)
+                    output_budget = min(output_budget, max(
+                        1024, context_total - used_now - _context_safety(context_total)))
+                    if used_now >= max(1024, context_total - 1024):
+                        messages = _trim_for_context(messages, context_total, output_budget)
+                        used_now = context_tokens(messages, tools)
+                        output_budget = min(output_budget, max(
+                            1024, context_total - used_now - _context_safety(context_total)))
+                    last_context_data = {"used": used_now, "total": context_total,
+                                         "output": output_budget, "model": model}
+                if agent_cancelled():
+                    continue
                 payload = {"model": tag, "messages": messages,
                            "stream": True, "max_tokens": output_budget}
                 if tools:
                     payload["tools"] = tools
-                context_total = 1000000
-                if backend == "openai":
-                    context_total = openai_model_context(api, upstream)
-                elif backend == "ollama":
-                    context_total = ollama.model_context(tag) or context_total
-                elif backend == "cli":
-                    context_total = cli_info.get("usable_context") or cli_info.get("context") or context_total
-                    output_budget = cli_info.get("output") or min(output_budget, context_total // 4)
-                    payload["max_tokens"] = output_budget
-                if backend == "openai":
-                    compacted = compact_with_progress(
-                        messages, context_total, base_output_budget,
-                        payload.get("tools"))
-                    payload["messages"] = compacted
-                    messages = compacted
-                elif context_tokens(messages, payload.get("tools"),
-                                    token_scale) > max(
-                        1024, context_total - output_budget):
-                    messages = _trim_for_context(
-                        messages, context_total, output_budget,
-                        scale=token_scale)
-                    payload["messages"] = messages
-                # 即使压缩估算有偏差，也不能请求“输入 + 本次最大输出”超过上下文；
-                # 把 max_tokens 压到当前剩余空间，作为最后一道保险。
-                used_now = context_tokens(payload.get("messages"),
-                                          payload.get("tools"),
-                                          token_scale)
-                available = max(1024, context_total - used_now
-                                - _context_safety(context_total))
-                if output_budget > available:
-                    output_budget = available
-                    payload["max_tokens"] = output_budget
-                if used_now >= max(1024, context_total - 1024):
-                    if backend == "openai":
-                        compacted = compact_with_progress(
-                            messages, context_total, output_budget,
-                            payload.get("tools"), force=True)
-                        payload["messages"] = compacted
-                        messages = compacted
-                    else:
-                        messages = _trim_for_context(
-                            messages, context_total, output_budget,
-                            scale=token_scale)
-                        payload["messages"] = messages
-                    used_now = context_tokens(payload.get("messages"),
-                                              payload.get("tools"),
-                                              token_scale)
-                    available = max(1024, context_total - used_now
-                                    - _context_safety(context_total))
-                    output_budget = min(output_budget, available)
-                    payload["max_tokens"] = output_budget
-                last_context_data = {
-                    "used": used_now,
-                    "total": context_total,
-                    "output": output_budget,
-                    "model": model,
-                }
                 self._sse("context", last_context_data)
                 payload["messages"] = agent_request_messages(payload["messages"], session_id, vision)
                 if backend == "openai":
@@ -3999,37 +3896,33 @@ class Handler(BaseHTTPRequestHandler):
                             return
                         conn, resp = stream_pair
                     except ChatStreamError as e:
-                        if (overflow_retries < 1 and
-                                _is_context_overflow_text(e.body)):
-                            overflow_retries += 1
-                            before = context_tokens(messages, tools, token_scale)
-                            compacted = compact_with_progress(
-                                messages, openai_model_context(api, upstream),
-                                output_budget, tools, force=True)
-                            messages = compacted
-                            if context_tokens(messages, tools, token_scale) < before:
-                                continue
+                        if recover_overflow(e.body):
+                            continue
                         persist_agent_model_history()
                         self._sse("error", {"error": f"API 返回错误：{e.body[:500]}"})
                         return
                 elif backend == "cli":
                     qq_turn = getattr(self, "_qq_turn", None)
-                    last_ping = time.monotonic()
+                    cli_visible = False
 
-                    def cli_poll():
-                        nonlocal last_ping
-                        if time.monotonic() - last_ping >= 15:
-                            self._sse("keepalive", {})
-                            last_ping = time.monotonic()
-                        return agent_cancelled()
+                    def forward_cli(event, data):
+                        nonlocal cli_visible
+                        cli_visible = True
+                        self._sse(event, data)
 
-                    delta = cli_client.reply(model, payload["messages"], tools, cli_poll,
-                                             body.get("thinking"), source="QQ" if qq_turn else "Agent",
-                                             on_event=self._sse)
+                    try:
+                        delta = cli_client.reply(
+                            model, payload["messages"], tools, cli_poll, body.get("thinking"),
+                            source="QQ" if qq_turn else "Agent", on_event=forward_cli)
+                    except (RuntimeError, ValueError) as exc:
+                        if not cli_visible and recover_overflow(exc):
+                            continue
+                        raise
                     if qq_turn and model.partition("/")[0] == "cli:codex":
                         qq_turn.add_codex_usage(delta.get("_reasoning_tokens"))
                     finish = "tool_calls" if delta.get("tool_calls") else "stop"
-                    events = [{"choices": [{"delta": delta, "finish_reason": finish}]}]
+                    events = [{"choices": [{"delta": delta, "finish_reason": finish}],
+                               "usage": delta.get("usage")}]
                     conn = None
                 else:
                     payload.update(ollama_thinking_payload(
@@ -4038,16 +3931,8 @@ class Handler(BaseHTTPRequestHandler):
                 if conn is not None and not 200 <= resp.status < 300:
                     raw = resp.read().decode("utf-8", errors="replace")
                     conn.close()
-                    if (backend == "openai" and overflow_retries < 1 and
-                            _is_context_overflow_text(raw)):
-                        overflow_retries += 1
-                        before = context_tokens(messages, tools, token_scale)
-                        compacted = compact_with_progress(
-                            messages, openai_model_context(api, upstream),
-                            output_budget, tools, force=True)
-                        messages = compacted
-                        if context_tokens(messages, tools, token_scale) < before:
-                            continue
+                    if recover_overflow(raw):
+                        continue
                     persist_agent_model_history()
                     self._sse("error", {"error": f"{backend} {resp.status}：{raw[:500]}"})
                     return
@@ -4064,17 +3949,16 @@ class Handler(BaseHTTPRequestHandler):
                     for obj in events:
                         if agent_cancelled():
                             break
-                        if backend == "openai":
+                        if window:
                             part = _usage_from_obj(obj)
                             if part:
                                 call_usage = part
                         error_obj = obj.get("error") if isinstance(obj, dict) else None
                         if error_obj:
                             if isinstance(error_obj, dict):
-                                stream_error = str(error_obj.get("message")
-                                                   or json.dumps(
-                                                       error_obj,
-                                                       ensure_ascii=False))
+                                stream_error = str(error_obj.get("message") or error_obj)
+                                if error_obj.get("code") == "context_length_exceeded":
+                                    stream_error = "context_length_exceeded " + stream_error
                             else:
                                 stream_error = str(error_obj)
                             break
@@ -4134,29 +4018,16 @@ class Handler(BaseHTTPRequestHandler):
                                        "end_reason": "user_stopped"})
                     return
                 if stream_error:
-                    if (backend == "openai" and overflow_retries < 1 and
-                            _is_context_overflow_text(stream_error)):
-                        overflow_retries += 1
-                        before = context_tokens(messages, tools, token_scale)
-                        compacted = compact_with_progress(
-                            messages, openai_model_context(api, upstream),
-                            output_budget, tools, force=True)
-                        messages = compacted
-                        if context_tokens(messages, tools, token_scale) < before:
-                            continue
+                    if not parts and not reasoning_parts and not calls and recover_overflow(stream_error):
+                        continue
                     persist_agent_model_history()
                     self._sse("error", {"error": f"API 返回错误：{stream_error[:500]}"})
                     return
-                if backend == "openai":
+                overflow_retries = 0
+                if window:
                     if call_usage:
-                        # 仿 DSH tokenMeter：provider 上报的 prompt_tokens 是比字符
-                        # 启发式更可靠的基线；用它与本地估算的比值校准下一轮压力。
-                        actual_prompt = _usage_int(call_usage.get("prompt_tokens"))
-                        estimated = context_tokens(messages, tools, 1.0)
-                        if actual_prompt and estimated > 0:
-                            ratio = actual_prompt / float(estimated)
-                            token_scale = max(
-                                0.5, min(3.0, token_scale * 0.5 + ratio * 0.5))
+                        window.calibrate(call_usage, messages, tools)
+                        token_scale = window.scale
                         turn_usage = _merge_usage(turn_usage, call_usage)
                     else:
                         turn_usage_missing = True
@@ -4382,7 +4253,7 @@ class Handler(BaseHTTPRequestHandler):
                 if drain_agent_steering(finishing=True):
                     continue
                 done = {"text": text, "end_reason": "completed"}
-                usage = _usage_event(turn_usage) if backend == "openai" else None
+                usage = _usage_event(turn_usage) if window else None
                 if usage:
                     if turn_usage_missing:
                         usage["cache_hit"] = None
@@ -4400,6 +4271,10 @@ class Handler(BaseHTTPRequestHandler):
                         text, "".join(reasoning_parts))
                 self._sse("done", done)
                 return
+        except CompactionCancelled:
+            if "persist_agent_model_history" in locals():
+                persist_agent_model_history()
+            self._sse("done", {"text": "", "stopped": True, "end_reason": "user_stopped"})
         except (BrokenPipeError, ConnectionResetError, OSError) as exc:
             # 用户停止/关闭页面时客户端先断开，必须把已经完成的 tool 轮次和
             # 用户消息写回 model_history；否则下一轮会从旧检查点继续，丢掉中断段。

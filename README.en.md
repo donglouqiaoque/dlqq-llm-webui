@@ -315,7 +315,7 @@ WebUI passes `features.respect_system_proxy=true` to each `codex exec` generatio
 
 Click a row in **CLI → Models** to set context, output budget, idle timeout, tool support, image input and reasoning levels. Saved changes survive catalog refreshes. Use **恢复检测值** to clear overrides. When no levels are configured, the model picker explains that the model default applies.
 
-- The catalog default and maximum context are shown separately. To request the maximum, click **使用最大值** and save. WebUI passes the chosen value to Codex. Agent estimates usable space from the catalog's effective percentage. The output budget reserves room in Agent and QQ and does not guarantee an output limit from Codex.
+- The catalog lists the default and maximum context windows separately. Click **使用最大值** and save to pass the maximum to Codex. Chat, Agent and QQ use the catalog’s effective percentage and reserve room for output. If neither a setting nor the catalog provides an output budget, WebUI reserves a quarter of the usable window, capped at 256K. Codex controls the actual response length.
 - The idle timeout defaults to 1800 seconds. Each chunk of process output resets the timer. Set it to 0 to disable the timer. Manual stop remains available.
 
 **Agent and QQ workspace permissions.** Open **权限 (Permissions)** next to Tools in the Agent composer or between the session title and model in QQ. Check the workspace path, refresh the levels, or change resource and operation permissions separately. WebUI calls `dlqq_workspace_permission_get` at startup, when switching workspaces and after saving. Both levels are available even in `chat` mode. Saving sends only changed fields. Approve any increase in the MCP server window. Sessions in the same workspace share permissions. In QQ, changes apply to the selected group or private chat’s workspace.
@@ -1270,7 +1270,11 @@ The status dock shows context usage, cache hit rates and input/output token coun
 
 **Steer a running turn.** Each session’s `/reply` rules still apply. With `/reply at` in a group, ordinary messages accumulate until someone mentions the bot or everyone. With `/reply all 3`, the third message triggers the whole batch, and a mention can trigger it earlier. `off` ignores ordinary messages and `read` only records them. Receiving all group messages requires the corresponding QQ Open Platform permission.
 
-During a running turn, eligible messages appear on the right of the QQ timeline as pending (“插话注入中”). At the next model or tool step boundary, Agent accepts the input, marks the same message as delivered (“插话已注入”) and continues the turn. Images and quotes are supported. After a session switch, new messages go to the selected session only.
+Open **未注入历史会话** in the lower right of **QQ → 会话** to see messages that have yet to enter the selected session’s model context. The count shows individual messages. Entries include arrival time, sender, text, quotes and image count. If a turn stops before accepting a batch, the list still shows each message separately. Opening the list leaves messages in place and never triggers a reply.
+
+- Messages below the `/reply` threshold appear as ordinary user bubbles. They neither start a turn nor steer a running one. The waiting history follows the count and byte limits set by `/history`.
+- Once the condition is met, an idle session starts a new turn. During generation, eligible messages wait in the list until Agent accepts them at a step boundary. They then leave the list and appear on the right of the timeline as delivered steering messages.
+- When a turn ends or stops, unclaimed messages appear as ordinary bubbles until the next trigger. Messages arriving after the turn closes follow the rules for a new turn. Switching sessions also switches the list.
 
 Commands starting with `/` run while the model is busy. Send `/stop` or `/停止` without a mention to stop the selected session’s turn. The bot will not resend earlier progress. Unclaimed messages are saved for the next model trigger.
 
@@ -1609,29 +1613,23 @@ detects every saved API. The model list shows type, tool support, input types, r
 and the context limit. Ollama chat requests use a 600-second timeout while other providers use
 300 seconds. Context is read from `/models` fields such as `context_length`, `context_window`,
 `max_model_len` and `top_provider.context_length`. If both metadata and a known profile are missing, the UI shows
-`unknown (provider default)` while a conservative internal budget is used. Request history is
-compacted against the context after reserving output space using the DSH-style 80% threshold and
-16% recent-retention budget: old history is replaced by a checkpoint summary, the summary request
-reuses the original system prompt, tools, and old-message prefix and appends the compaction
-instruction at the end so the provider's prompt cache can still help. Oversized tool results are
-pruned first with the DSH 8192-character threshold and head/middle/tail policy (4096 head + 1024
-tail); if summarization fails the code falls back to deterministic trimming while keeping
-`tool_calls` / `tool_result` paired. A context-overflow error forces one compact-and-retry.
-Chinese/non-ASCII text is estimated conservatively at about one token per character; after a
-provider response, the reported `prompt_tokens` value smoothly calibrates a `token_scale` used by
-the next pressure estimate (modeled on DSH's token-meter usage baseline). Each request also caps
-the output budget at `context window − current input − safety margin` as a final guard.
-System prompts, context injections, and compaction prompt descriptions are written in Chinese, but
-the model is not required to answer in Chinese; output language follows the conversation's main
-language (shared by Chat API automatic compaction, Agent, and QQ). The summary uses Chinese section
+`unknown (provider default)` while WebUI uses an internal estimate.
+
+**Context compaction in Chat, Agent and QQ**
+
+WebUI checks input size before each Codex CLI or API model request, including the request after a web tool returns its results. Click the context ring to inspect the latest request’s usable window, output budget, compaction threshold and input budget.
+
+- The input budget subtracts output space and a safety margin from the usable window. API models reserve at most half of the window for output and respect manual output budgets below 1024 tokens.
+- If the estimate exceeds 80% of the window or the input budget, WebUI first shortens tool results over 8192 characters to their first 4096 and last 1024 characters. If needed, it summarizes older messages in batches, targeting about 16% of the window after output reservation for recent history.
+- Estimates include system instructions, tool definitions, images, the Codex prompt wrapper and items replayed during OpenAI Responses tool turns. Initial estimates use about one token per Chinese character and 1200 per image. Reported input usage calibrates later estimates for the same model. Cached tokens count toward total input once.
+- Compaction keeps the current question, delivered steering and the tool results awaiting processing. If a summary is unavailable, trimming preserves complete tool call and result groups. If required content still exceeds the budget, WebUI asks you to shorten the input or select fewer tools. After a provider overflow, WebUI retries the model step once only if it has produced no visible output and compaction reduced the request. The retry never repeats executed tools.
+- The timeline keeps the full conversation. Chat stores the compacted prefix separately and reuses it only when the model and the original history prefix match. Agent and QQ save the result in model history. Idle Agent sessions also support `/compact` for API and CLI models.
+
+System, context and compaction instructions use Chinese. Chat, Agent and QQ share the summary prompt and follow the main language of the conversation. The summary uses Chinese section
 headings by default (primary request and intent, key technical concepts, files and code, errors and
 fixes, pending jobs, current work, next step, and critical context); for non-Chinese conversations
 the headings may be translated while keeping the structure and order. File paths, commands, errors,
-and identifiers remain verbatim. A generated
-compaction summary is shown as a DSH-style **Context compaction** marker: collapsed it shows the
-compacted item count and estimated tokens, and expanding it renders the summary as Markdown; manual
-`/compact` shows the same marker. Tool-result pruning and history trimming use distinct titles; a
-tool-result-only prune does not generate a summary and does not clear or re-inject context snapshots.
+and identifiers remain verbatim. Expand the compaction card to read the Markdown summary. The card shows how many items were processed and the estimated size before and after compaction. Tool-result pruning and history trimming have distinct titles. Pruning alone keeps the existing context snapshots.
 While Agent is running, Enter queues a message and Ctrl+Enter steers it into the current turn at
 the nearest step boundary; once the composer has content, **Queue** and **Steer** buttons appear
 next to the stop button (the primary button still stops generation). Queued messages are sent

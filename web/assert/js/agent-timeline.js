@@ -100,6 +100,10 @@ function agentInjectCard(item) {
               ? (item.pruned_items ? `已裁剪 ${item.pruned_items} 项` : '仅裁剪工具结果')
               : '未生成摘要');
     filter.appendChild(el('span', 'agent-inject-tag', counts));
+    if (Number.isFinite(item.before) && Number.isFinite(item.after)) {
+      filter.appendChild(el('span', 'agent-inject-size',
+        usageTokenLabel(item.before) + ' → ' + usageTokenLabel(item.after) + ' tokens'));
+    }
   } else {
     filter.appendChild(el('span', 'agent-inject-tag',
       item.tag || (item.added === false ? '历史前缀' : '本次注入')));
@@ -141,6 +145,24 @@ function agentUpsertInjectCard(out, item) {
   const card = agentInjectCard(item);
   out.flow.appendChild(card);
   return card;
+}
+
+function renderCompactionProgress(out, data) {
+  if (!data.id) return;
+  const id = String(data.id);
+  if (data.status === 'none') {
+    out.flow.querySelectorAll('.agent-inject-step').forEach(node => {
+      if (node.dataset.compactionId === id) node.remove();
+    });
+    return;
+  }
+  const failed = data.status === 'error';
+  agentUpsertInjectCard(out, {
+    kind: 'compaction', id, status: data.status || 'running',
+    mode: data.mode || 'summary', label: '上下文压缩',
+    content: failed ? '上下文压缩失败' : '正在压缩上下文…',
+    tag: failed ? '失败' : '压缩中',
+  });
 }
 
 function agentRenderInjections(out, items) {

@@ -261,6 +261,7 @@ class QQTurn:
         self.runtime = None
         self.ready = False
         self.pending = {}
+        self.initial = None  # Agent 尚未登记时的首批入站消息。
         self.cancelled = threading.Event()
         self.done = threading.Event()
         self.ts = _qq_stamp()
@@ -282,6 +283,7 @@ class QQTurn:
     def start(self, runtime):
         with self.lock:
             self.runtime = runtime
+            self.initial = None
             with AGENT_INBOX_LOCK:
                 runtime["qq_turn"] = self
             if self.cancelled.is_set():
@@ -296,20 +298,20 @@ class QQTurn:
 
     def _post(self, item):
         return webui_agent._agent_steer(
-            self.sid, item["content"], item["ts"], item["id"], expected=self.runtime)
+            self.sid, item["content"], item["ts"], item["id"], expected=self.runtime,
+            qq_previews=item.get("qq_previews"))
 
-    def steer(self, content, ts):
-        """先显示待注入气泡。和 Agent 页一样，收到 meta 后才能写入本轮收件箱。"""
+    def steer(self, content, ts, previews=None):
+        """待注入内容由 QQ 页单独展示。和 Agent 页一样，收到 meta 后才写入收件箱。"""
         with self.lock:
             if self.ended or self.cancelled.is_set():
                 return False
             item = {"id": uuid.uuid4().hex, "content": content, "ts": ts}
+            if previews:
+                item["qq_previews"] = previews
             if self.ready and not self._post(item):
                 return False
             self.pending[item["id"]] = item
-            if self.runtime:
-                self.seq += 1
-                self.publish(steer_pending=item)
             return True
 
     def close_request(self):
@@ -317,6 +319,9 @@ class QQTurn:
             self.ended = True
             self.runtime = None
             # 请求在 meta 之前失败或被停止时，插话还没交给 Agent 的恢复机制。
+            if self.initial:
+                self.pending = {self.id: self.initial, **self.pending}
+                self.initial = None
             if self.pending and not self.ready:
                 previous = webui_agent.load_agent_pending_steering(self.sid)
                 saved = {item["id"] for item in previous}
@@ -469,8 +474,6 @@ class QQTurn:
             message["session_usage"] = self.session_usage
         if running:
             message["running"] = True
-            if self.pending:
-                message["pending_steering"] = list(self.pending.values())
         elif not completed:
             message.update(failed="stopped" if stopped else True,
                            label="已停止" if stopped else "已中断")
@@ -835,6 +838,42 @@ class QQService:
         if mode not in ("off", "read", "at", "all"):
             mode = "all"
         return mode
+
+    def _message_previews(self, items):
+        return [{"ts": item.get("ts"), "content": self._format_message(item),
+                 "images": len(self._items_images([item]))} for item in items]
+
+    def uninjected(self, wid, sid):
+        """只投影当前会话，绝不为查看列表领取插话、下载附件或清空 /history。"""
+        if not QQ_SPACES.owns(wid, sid):
+            return []
+        with self._lock:
+            turn = self._active_requests.get(sid)
+            if turn is None:
+                waiting = QQ_SPACES.qq_messages(wid, sid)
+        batches = {}
+        recover = True
+        if turn:
+            if turn.wid != wid:
+                return []
+            # 与转交插话使用同一把锁，避免把刚转交的一批消息同时计入历史和插话。
+            with turn.lock:
+                waiting = QQ_SPACES.qq_messages(wid, sid)
+                if turn.initial:
+                    batches[turn.id] = (turn.initial, "starting")
+                state = "recovered" if turn.ended else "steering"
+                batches.update((key, (item, state)) for key, item in turn.pending.items())
+                # Agent 已写入本轮历史时，不重复显示上轮恢复文件。
+                recover = not turn.runtime and not turn.ready
+        if recover:
+            for item in webui_agent.load_agent_pending_steering(sid):
+                batches.setdefault(item["id"], (item, "recovered"))
+        items = []
+        for item, state in batches.values():
+            previews = item.get("qq_previews") or [item]
+            items.extend(dict(row, state=state) for row in previews)
+        items.extend(dict(row, state="waiting") for row in self._message_previews(waiting))
+        return sorted(items, key=lambda item: str(item.get("ts") or ""))
 
     def _allowed_models(self, cfg):
         models = qq_models()
@@ -1341,6 +1380,7 @@ class QQService:
             if self._stopping:
                 return ""
             self._active += 1
+        inbox_changed = False
         try:
             quote = self._remember_message(kind, target, sender, text, display_name, raw,
                                            sender_name or "")
@@ -1366,6 +1406,7 @@ class QQService:
                          dict(meta, direction="in", ignored=True))
                 return ""
             items = QQ_SPACES.append_qq_message(wid, sid, current)
+            inbox_changed = True
             trigger = mode == "at" and (kind != "group" or at_event)
             if mode == "all":
                 threshold = max(1, int(cfg.get("reply_threshold") or 1))
@@ -1384,8 +1425,11 @@ class QQService:
                 if error:
                     self.log("warn", error, meta)
                     return error
-                if previous.steer(content, current["ts"]):
-                    QQ_SPACES.clear_qq_messages(wid, sid)
+                with previous.lock:
+                    accepted = previous.steer(content, current["ts"], self._message_previews(items))
+                    if accepted:
+                        QQ_SPACES.clear_qq_messages(wid, sid)
+                if accepted:
                     self.log("chat", message, dict(meta, direction="in", steering=True))
                     return ""
 
@@ -1404,6 +1448,9 @@ class QQService:
                     self.log("warn", error, meta)
                     return error
             turn = QQTurn(wid, sid, model, send_text, send_file)
+            turn.ts = current["ts"]
+            turn.initial = {"id": turn.id, "ts": turn.ts, "content": content,
+                            "qq_previews": self._message_previews(items)}
             turn.show = _qq_show_config(cfg)
             worker = threading.Thread(
                 target=self._run_turn, args=(turn, previous.done if previous else None,
@@ -1412,7 +1459,6 @@ class QQService:
             with self._lock:
                 if self._stopping:
                     return ""
-                self.log("chat", message, dict(meta, direction="in"))
                 self._active_requests[sid] = turn
                 self._active += 1
                 try:
@@ -1424,11 +1470,14 @@ class QQService:
                     else:
                         self._active_requests.pop(sid, None)
                     raise
-            QQ_SPACES.clear_qq_messages(wid, sid)
+                QQ_SPACES.clear_qq_messages(wid, sid)
+            self.log("chat", message, dict(meta, direction="in"))
             return ""
         finally:
             with self._lock:
                 self._active -= 1
+            if inbox_changed:
+                HUB.push("qq-inbox", {"workspace_id": wid, "session_id": sid})
 
     def _run_turn(self, turn, previous_done, content, thinking, meta):
         try:
@@ -1457,6 +1506,9 @@ class QQService:
                         self._active_requests.pop(turn.sid)
                     self._active -= 1
                     turn.done.set()
+                # 在 Agent 登记前停止或启动失败也要刷新尚未领取的插话。
+                if not turn.ready:
+                    HUB.push("qq-inbox", {"workspace_id": turn.wid, "session_id": turn.sid})
 
     def _send_aux(self, send_text, text):
         if not send_text or not str(text or "").strip():

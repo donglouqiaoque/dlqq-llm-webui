@@ -370,7 +370,7 @@ def openai_model_context(api, model):
     for item in openai_models_for(api):
         if item.get("name") == model:
             try:
-                return max(1024, int(item.get("context") or 1000000))
+                return max(1, int(item.get("context") or 1000000))
             except (TypeError, ValueError):
                 return 1000000
     return 1000000
@@ -380,7 +380,7 @@ def openai_model_output(api, model):
     for item in openai_models_for(api):
         if item.get("name") == model:
             try:
-                return max(1024, int(item.get("output") or 256000))
+                return max(1, int(item.get("output") or 256000))
             except (TypeError, ValueError):
                 return 256000
     return 256000
@@ -390,7 +390,7 @@ def openai_output_budget(api, model):
     context = openai_model_context(api, model)
     output = openai_model_output(api, model)
     # 单轮输出不能超过上下文；给输入至少保留一半空间。
-    return min(output, max(1024, context // 2))
+    return min(output, max(1, context // 2))
 
 
 def openai_send_output_budget(api, model):
@@ -406,8 +406,8 @@ def _context_strip_images(value):
     if isinstance(value, list):
         out = []
         for item in value:
-            if isinstance(item, dict) and item.get("type") == "image_url":
-                out.append({"type": "image_url", "image_url": {"url": "<image>"}})
+            if isinstance(item, dict) and item.get("type") in ("image_url", "input_image"):
+                out.append({"type": item["type"], "image_url": {"url": "<image>"}})
             else:
                 out.append(_context_strip_images(item))
         return out
@@ -420,6 +420,11 @@ def _context_strip_images(value):
                 out[key] = _context_strip_images(item)
         return out
     return value
+
+
+def _text_tokens(text):
+    ascii_chars = len(text.encode("ascii", "ignore"))
+    return (ascii_chars + 3) // 4 + len(text) - ascii_chars
 
 
 def context_tokens(messages, tools=None, scale=1.0):
@@ -435,9 +440,7 @@ def context_tokens(messages, tools=None, scale=1.0):
         text = json.dumps(clean, ensure_ascii=False)
         if tools:
             text += json.dumps(tools, ensure_ascii=False)
-        non_ascii = len(text) - len(text.encode("ascii", "ignore"))
-        ascii_chars = len(text) - non_ascii
-        text_tokens = (ascii_chars + 3) // 4 + non_ascii
+        text_tokens = _text_tokens(text)
         images = 0
         stack = [messages or []]
         while stack:
@@ -445,7 +448,7 @@ def context_tokens(messages, tools=None, scale=1.0):
             if isinstance(value, list):
                 stack.extend(value)
             elif isinstance(value, dict):
-                if value.get("type") == "image_url":
+                if value.get("type") in ("image_url", "input_image"):
                     images += 1
                 else:
                     stack.extend(value.values())
@@ -969,10 +972,10 @@ def _usage_totals_add(total, usage):
     return out
 
 
-def update_session_usage(sid, usage, kind="agent", model=""):
-    """把本轮 usage 累加到会话并返回会话总量。"""
+def update_session_usage(sid, usage, kind="agent", model="", updates=None):
+    """在一次会话锁内保存对话检查点和用量；允许后端只返回上下文。"""
     clean_sid = _session_id(sid)
-    if not clean_sid or not usage:
+    if not clean_sid or not (usage or updates):
         return None
     path = _session_path(clean_sid)
     if not path:
@@ -980,13 +983,19 @@ def update_session_usage(sid, usage, kind="agent", model=""):
     with SESSION_LOCK:
         data = load_session(clean_sid) or {"id": clean_sid}
         data.setdefault("kind", "agent" if kind == "agent" else "chat")
-        last = _usage_event(usage)
-        totals = _usage_totals_add(data.get("usage_totals"), usage)
-        if model:
-            last["model"] = str(model)
-            data["usage_model"] = str(model)
-        data["last_usage"] = last
-        data["usage_totals"] = totals
+        if data["kind"] != kind:
+            return None
+        if updates:
+            data.update(updates)
+        totals = None
+        if usage:
+            last = _usage_event(usage)
+            totals = _usage_totals_add(data.get("usage_totals"), usage)
+            if model:
+                last["model"] = str(model)
+                data["usage_model"] = str(model)
+            data["last_usage"] = last
+            data["usage_totals"] = totals
         data["updated_at"] = time.time()
         try:
             SESSION_STORE.save(data)
@@ -1041,6 +1050,75 @@ def _context_safety(context):
     return min(65536, max(2048, int(context * 0.0625)))
 
 
+class ContextWindow:
+    """一次请求的实际路由、预算和校准。模型步骤与摘要都按各自要发送的内容计数。"""
+    def __init__(self, api, model, *, cli_info=None, session=None, key=None,
+                 vision=None, turn=None, prefix=None):
+        self.api, self.model = api, model
+        self.key = key or model
+        self.cli = cli_info is not None
+        self.vision, self.turn = vision, turn
+        self.prefix = list(prefix or [])
+        if self.cli:
+            self.total = cli_info.get("usable_context") or cli_info.get("context") or 1000000
+            self.output = cli_info.get("output") or min(256000, self.total // 4)
+        else:
+            self.total = openai_model_context(api, model)
+            self.output = openai_output_budget(api, model)
+        # 小窗口也要给输入留下空间，不能让固定 2048 的安全余量吃掉整个窗口。
+        self.safety = min(_context_safety(self.total), self.total // 8)
+        self.output = min(self.output, max(1, self.total - self.safety - 1))
+        self.summary_output = min(65536, self.output, max(256, self.total // 8))
+        self.limit = self.total - self.output - self.safety
+        self.threshold = min(int(self.total * 0.8), self.limit)
+        session = session or {}
+        self.scale = 1.0
+        if (session.get("token_scale_model") or session.get("last_request_model")) == self.key:
+            try:
+                self.scale = max(0.5, min(3.0, float(session.get("token_scale") or 1)))
+            except (TypeError, ValueError):
+                pass
+
+    def measure(self, messages, tools=None, *, summary=False, calibrated=True):
+        rows = self.prefix + list(messages)
+        if not summary and self.vision is not None:
+            # 与发送时相同的工具图片投影，不在估算阶段读取导入会话的媒体文件。
+            rows = agent_request_messages(rows, "", self.vision)
+        if self.cli:
+            clean, images = cli_client._split_cli_images(rows, estimate=True)
+            count = _text_tokens(cli_client.codex_prompt(clean, tools)) + 1200 * len(images)
+        elif openai_models.responses(self.api, self.model):
+            # 原生检索会把定义移入 tool_search_output，并在同轮重放推理项。
+            request = openai_responses.request(
+                {"model": self.model, "messages": rows, "tools": tools},
+                None if summary else self.turn)
+            count = context_tokens(request["input"], request.get("tools"))
+        else:
+            count = context_tokens(rows, tools)
+        return max(1, round(count * (self.scale if calibrated else 1.0)))
+
+    def cap_output(self, payload):
+        for field in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
+            if field in payload:
+                payload[field] = min(self.output, int(payload[field]))
+
+    def check(self, messages, tools=None):
+        used = self.measure(messages, tools)
+        if used > self.limit:
+            raise ValueError(
+                f"上下文空间不足。必要消息和工具约需 {used} tokens，可用输入预算 {self.limit} "
+                f"（窗口 {self.total}，预留输出 {self.output}，安全余量 {self.safety}）。"
+                "请减少工具、缩短本轮输入或调整模型预算。已保留本轮任务和插话。")
+        return {"used": used, "total": self.total, "output": self.output, "model": self.key,
+                "limit": self.limit, "threshold": self.threshold}
+
+    def calibrate(self, usage, messages, tools=None):
+        actual = _usage_int((usage or {}).get("prompt_tokens"))
+        if actual:
+            estimated = self.measure(messages, tools, calibrated=False)
+            self.scale = max(0.5, min(3.0, (self.scale + actual / estimated) / 2))
+
+
 def _prune_surface_tool_results(messages, threshold=8192,
                                 head_chars=4096, tail_chars=1024, stats=None):
     """按 DSH compaction-tool-result-pruner 的 head/middle/tail 策略裁剪工具结果。
@@ -1058,17 +1136,19 @@ def _prune_surface_tool_results(messages, threshold=8192,
             out.append(msg)
             continue
         content = msg.get("content")
-        if not isinstance(content, str) or len(content) <= threshold:
+        text = _message_content_text(msg) if isinstance(content, list) else content
+        if not isinstance(text, str) or len(text) <= threshold:
             out.append(msg)
             continue
-        item = dict(msg)
-        item["content"] = (
-            content[:head_chars]
-            + "\n\n[... tool result middle pruned ...]\n\n"
-            + content[-tail_chars:]
-        )
+        shorter = text[:head_chars] + "\n\n[... tool result middle pruned ...]\n\n" + text[-tail_chars:]
+        if isinstance(content, list):
+            media = [p for p in content if isinstance(p, dict) and p.get("type") != "text"]
+            value = [{"type": "text", "text": shorter}, *media]
+        else:
+            value = shorter
+        item = dict(msg, content=value)
         pruned_items += 1
-        pruned_chars += max(0, len(content) - len(item["content"]))
+        pruned_chars += len(text) - len(shorter)
         out.append(item)
         changed = True
     if isinstance(stats, dict):
@@ -1099,16 +1179,6 @@ def _trim_for_context(messages, context, reserve=256000, scale=1.0):
     return [m for g in system + list(reversed(kept)) for m in g]
 
 
-def _trim_compacted(messages, context, output, scale, meta):
-    """裁剪并记录插入位置：摘要/AGENTS 必须插在 system 之后、保留消息之前。"""
-    trimmed = _trim_for_context(messages, context, output, scale=scale)
-    if isinstance(meta, dict):
-        meta["mode"] = "trim"
-        meta["insert_at"] = 1 if (trimmed and isinstance(trimmed[0], dict)
-                                  and trimmed[0].get("role") == "system") else 0
-    return trimmed
-
-
 def _message_content_text(msg):
     content = msg.get("content") if isinstance(msg, dict) else ""
     if isinstance(content, list):
@@ -1130,8 +1200,6 @@ def _message_groups(messages):
         group = [msg]
         if (isinstance(msg, dict) and msg.get("role") == "assistant"
                 and isinstance(msg.get("tool_calls"), list) and msg["tool_calls"]):
-            ids = {str(c.get("id") or "") for c in msg["tool_calls"]
-                   if isinstance(c, dict)}
             j = i + 1
             while j < len(messages):
                 nxt = messages[j]
@@ -1155,34 +1223,8 @@ def _group_text(group):
     return "\n\n".join(parts)
 
 
-def _prune_old_tool_results(old_groups, max_chars=8192):
-    """压缩摘要前截断过大的工具结果，保留头尾便于模型理解。"""
-    head = 4096
-    tail = 1024
-    for group in old_groups:
-        for msg in group:
-            if not isinstance(msg, dict) or msg.get("role") != "tool":
-                continue
-            text = _message_content_text(msg)
-            if len(text) <= max_chars:
-                continue
-            msg["content"] = (text[:head] + "\n\n[... tool result middle pruned ...]\n\n"
-                              + text[-tail:])
-    return old_groups
-
-
-def _summary_history(api, upstream, old_messages, max_output=65536,
-                     prefix=None, tools=None, context=None, scale=1.0):
-    """用原请求前缀 + 旧历史 + 末尾压缩指令生成摘要，尽量复用 prompt cache。"""
-    if not api or not old_messages:
-        return ""
-    if openai_models.official(api):
-        max_output = min(max_output, openai_output_budget(api, upstream))
-    old = []
-    for group in old_messages:
-        old.extend(group)
-    old = agent_request_messages(old, "", False)
-    instruction = {
+def _summary_instruction():
+    return {
         "role": "user",
         "content": (
             "你现在是上下文压缩引擎。请把上面的对话压缩成结构化检查点，"
@@ -1218,52 +1260,109 @@ def _summary_history(api, upstream, old_messages, max_output=65536,
             "将新信息合并到同一结构中。"
         ),
     }
-    payload_messages = list(prefix or []) + old + [instruction]
-    # 摘要请求本身也必须装得进上下文；否则摘要失败会退化为无摘要裁剪。
-    if context:
-        try:
-            context = int(context)
-        except (TypeError, ValueError):
-            context = 0
-        if context > 0:
-            payload_messages = _trim_for_context(
-                payload_messages, context, max_output, scale=scale)
-    payload = {"model": upstream, "stream": False, "messages": payload_messages}
-    if openai_send_output_budget(api, upstream):
-        payload["max_tokens"] = max_output
-    if tools:
-        payload["tools"] = tools
-    try:
-        conn, resp = openai_client.open_webui_chat(
-            api, payload, timeout=openai_client.chat_timeout(api))
-        try:
-            raw = resp.read().decode("utf-8", errors="replace")
-        finally:
-            conn.close()
-        if resp.status < 200 or resp.status >= 300:
-            return ""
-        data = openai_client.webui_completion(api, upstream, raw)
-        choice = (data.get("choices") or [{}])[0]
-        # DSH 对 max-token 截断的摘要 fail closed，避免把不完整 checkpoint 注入。
-        if choice.get("finish_reason") == "length":
-            return ""
-        return str((choice.get("message") or {}).get("content") or "").strip()
-    except Exception:
+
+
+def _summary_history(window, old, prefix, tools, poll):
+    """按完整工具组分段，前一段的摘要作为下一段的检查点。摘要不执行工具。"""
+    if not old:
         return ""
+    instruction = _summary_instruction()
+    summary_tools = None if window.cli else tools
+    max_output = window.summary_output
+    limit = window.total - window.safety - max_output
+    groups = []
+    for group in old:
+        rows = []
+        for message in group:
+            # 旧图片不再交给摘要调用，避免跨模型时带入不支持的图片或重复下载媒体。
+            if isinstance(message.get("content"), list):
+                content = "\n".join("[图片]" if p.get("type") == "image_url"
+                                    else str(p.get("text") or "") for p in message["content"]
+                                    if isinstance(p, dict))
+                message = dict(message, content=content)
+            rows.append(message)
+        groups.append(rows)
+    summary = ""
+    start = 0
+    while start < len(groups):
+        if poll and poll():
+            return ""
+        base = list(prefix)
+        if summary:
+            base.append(_summary_message(summary))
+
+        def fits(rows):
+            return window.measure(base + rows + [instruction], summary_tools, summary=True) <= limit
+
+        # 估算时保留 system、工具、压缩指令和前一段摘要，避免从尾部悄悄丢掉旧任务。
+        end = start
+        batch = []
+        size = window.measure(base + [instruction], summary_tools, summary=True)
+        while end < len(groups):
+            cost = context_tokens(groups[end], scale=window.scale)
+            if batch and size + cost > limit:
+                break
+            size += cost
+            batch.extend(groups[end])
+            end += 1
+        while not fits(batch) and end > start + 1:
+            end -= 1
+            del batch[-len(groups[end]):]
+        if not fits(batch):
+            # 单个超长组只在摘要请求中转成带角色的文本，不能发送半组 tool 消息。
+            first = groups[start][0]
+            raw = (first["content"] if len(groups[start]) == 1 and first.get("role") == "user"
+                   and isinstance(first.get("content"), str) else _group_text(groups[start]))
+            low, high = 0, len(raw)
+            while low < high:
+                middle = (low + high + 1) // 2
+                if fits([{"role": "user", "content": raw[:middle]}]):
+                    low = middle
+                else:
+                    high = middle - 1
+            if not low or (low < 256 and low < len(raw)):
+                return ""
+            batch = [{"role": "user", "content": raw[:low]}]
+            if low < len(raw):
+                groups[start] = [{"role": "user", "content": raw[low:]}]
+                end = start
+        rows = window.prefix + base + batch + [instruction]
+        try:
+            if window.cli:
+                reply = cli_client.reply(window.model, rows, [], poll, source="上下文压缩")
+                summary = str(reply.get("content") or "").strip()
+            else:
+                payload = {"model": window.model, "stream": False, "messages": rows}
+                if openai_send_output_budget(window.api, window.model):
+                    payload["max_tokens"] = max_output
+                if summary_tools:
+                    payload["tools"] = summary_tools
+                conn, resp = openai_client.open_webui_chat(
+                    window.api, payload, timeout=openai_client.chat_timeout(window.api))
+                try:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                finally:
+                    conn.close()
+                if not 200 <= resp.status < 300:
+                    return ""
+                data = openai_client.webui_completion(window.api, window.model, raw)
+                choice = (data.get("choices") or [{}])[0]
+                if choice.get("finish_reason") not in (None, "stop"):
+                    return ""
+                summary = str((choice.get("message") or {}).get("content") or "").strip()
+        except BrokenPipeError:
+            raise
+        except (OSError, ValueError, RuntimeError, KeyError, IndexError, TypeError):
+            return ""
+        if not summary or len(summary) > 48000:
+            return ""
+        start = end
+    return summary
 
 
-def reinject_context_after_compaction(compacted, meta, workspace,
-                                      workspace_path):
-    """压缩后在同一轮补回 AGENTS / runtime-context。
-
-    summary 模式插在摘要之后、最近消息之前；trim 模式插在 system 之后；
-    prune 只裁剪工具结果，不生成摘要，也不重注入。返回新的消息列表、界面
-    卡片和要写回会话的快照，调用方负责更新保存值。
-    """
-    result = list(compacted or [])
-    mode = str((meta or {}).get("mode") or "summary")
-    if mode == "prune":
-        return {"messages": result, "items": [], "changed": False}
+def _compaction_snapshots(workspace):
+    """在选择保留历史之前生成快照，让指令、工作区和时钟也占用真实预算。"""
+    workspace_path = workspace["path"]
     files = _workspace_instruction_files(workspace_path, recursive=True)
     sections = _runtime_context_sections(
         workspace_path, (workspace or {}).get("title") or "")
@@ -1276,13 +1375,6 @@ def reinject_context_after_compaction(compacted, meta, workspace,
     # 摘要/历史裁剪替换了旧上下文；DSH 会在下一次 step 重新投影
     # runtime-context，这里显式补当前时间，避免摘要里的旧时间继续生效。
     additions.append(time_message)
-    insert_at = meta.get("insert_at") if isinstance(meta, dict) else 0
-    if not isinstance(insert_at, int):
-        insert_at = 1 if (result and isinstance(result[0], dict)
-                          and result[0].get("role") == "system") else 0
-    insert_at = max(0, min(len(result), insert_at))
-    result[insert_at:insert_at] = [item for item in additions
-                                   if item is not None]
     items = _agent_injection_items(
         workspace=workspace, workspace_path=workspace_path,
         instruction_files=files, instruction_added=bool(files),
@@ -1292,7 +1384,7 @@ def reinject_context_after_compaction(compacted, meta, workspace,
     paths = [str(item.get("path") or "").strip() for item in files
              if str(item.get("path") or "").strip()]
     return {
-        "messages": result,
+        "messages": additions,
         "items": items,
         "changed": True,
         "time_snapshot": time_snapshot,
@@ -1302,75 +1394,8 @@ def reinject_context_after_compaction(compacted, meta, workspace,
     }
 
 
-def compact_for_context(api, upstream, messages, context, output, tools=None,
-                        force=False, meta=None, scale=1.0, on_start=None):
-    """上下文压缩：优先摘要旧历史；失败时退回确定性裁剪。
-
-    ``meta`` 可选，用于把实际生成的摘要交给界面展示；不参与压缩本身。
-    ``on_start`` 可选，在确定要压缩后、真正做摘要/裁剪前回调，用于先显示
-    “正在压缩”卡片；没有达到阈值时不会调用。
-    """
-    if isinstance(meta, dict):
-        meta.clear()
-    context = max(1024, int(context or 1000000))
-    output = max(0, int(output or 256000))
-    threshold = max(1024, min(int(context * 0.8),
-                             context - output - _context_safety(context)))
-    current_tokens = context_tokens(messages, tools, scale)
-    if current_tokens <= threshold and not force:
-        return messages
-    if on_start is not None:
-        try:
-            on_start()
-        except Exception:
-            pass
-    # DSH 在压力/溢出时先做确定性的工具结果 head/middle/tail 裁剪，再决定是否
-    # 需要摘要；裁剪若已降到阈值以下，就不再消耗一次摘要请求。
-    prune_stats = {}
-    if current_tokens > threshold:
-        pruned = _prune_surface_tool_results(messages, stats=prune_stats)
-        if pruned is not messages:
-            messages = pruned
-            current_tokens = context_tokens(messages, tools, scale)
-            if isinstance(meta, dict):
-                meta["pruned"] = True
-                meta["pruned_items"] = prune_stats.get("pruned_items", 0)
-                meta["pruned_chars"] = prune_stats.get("pruned_chars", 0)
-            if current_tokens <= threshold and not force:
-                if isinstance(meta, dict):
-                    meta["mode"] = "prune"
-                return messages
-    groups = _message_groups(messages)
-    system = [m for m in groups if m and isinstance(m[0], dict)
-              and m[0].get("role") == "system"]
-    rest = [g for g in groups if g not in system]
-    if len(rest) < 2:
-        return _trim_compacted(messages, context, output, scale, meta)
-    retain = max(2048, int(max(0, context - output) * 0.16))
-    keep = []
-    used = 0
-    for group in reversed(rest):
-        n = context_tokens([m for m in group], scale=scale)
-        if used + n > retain and keep:
-            break
-        keep.append(group)
-        used += n
-    keep.reverse()
-    old = rest[:len(rest) - len(keep)]
-    shadowed_items = sum(len(group) for group in old)
-    shadowed_tokens = sum(context_tokens([m for m in group], scale=scale)
-                          for group in old)
-    # 复制旧消息后再修剪工具结果，不能修改调用方仍需持久化的 messages。
-    old = [[dict(m) for m in group] for group in old]
-    old = _prune_old_tool_results(old)
-    prefix = system[0] if system else []
-    summary = _summary_history(api, upstream, old, prefix=prefix,
-                               tools=tools, context=context, scale=scale)
-    if not summary:
-        return _trim_compacted(messages, context, output, scale, meta)
-    summary = summary[:48000]
-    tail = [m for group in keep for m in group]
-    out = list(prefix) + [{
+def _summary_message(summary):
+    return {
         "role": "user",
         "content": (
             "这是自动生成的上下文检查点，压缩了更早的一段对话以释放上下文。"
@@ -1378,19 +1403,127 @@ def compact_for_context(api, upstream, messages, context, output, tools=None,
             "直接从后续消息继续任务，不要提及或确认这个检查点。\n\n"
             "<compacted-summary>\n" + summary + "\n</compacted-summary>"
         ),
-    }] + tail
-    if not force and context_tokens(out, tools, scale) >= context_tokens(
-            messages, tools, scale):
-        return _trim_compacted(messages, context, output, scale, meta)
-    if isinstance(meta, dict):
-        meta["mode"] = "summary"
-        meta["summary"] = summary
-        meta["items"] = shadowed_items
-        meta["tokens"] = shadowed_tokens
-        meta["pruned_items"] = prune_stats.get("pruned_items", 0)
-        meta["pruned_chars"] = prune_stats.get("pruned_chars", 0)
-        meta["insert_at"] = len(prefix) + 1
-    return out
+    }
+
+
+def _workspace_reminder(message):
+    # 只清理会被重新投影的框架快照。用户任务和插话即使包含同样的标记也受保护。
+    content = message.get("content")
+    return (message.get("role") == "user" and isinstance(content, str) and
+            content.startswith("<system-reminder>\n") and content.endswith("</system-reminder>") and
+            content.split("\n", 2)[1].startswith((
+                "工作区指令已变化", "本会话生效的工作区指令", "工作区指令已更新",
+                "以下信息描述当前会话", "本次步骤采样时间")))
+
+
+class CompactionCancelled(Exception):
+    """压缩期间停止会话，保留原上下文。"""
+
+
+def compact_for_context(window, messages, tools=None, *, force=False, meta=None,
+                        protected=(), workspace=None, poll=None, on_start=None):
+    """保留本轮真实输入和完整工具组。所有候选结果都用同一个请求预算复核。"""
+    meta = meta if meta is not None else {}
+    meta.clear()
+    before = window.measure(messages, tools)
+    if before <= window.threshold and not force:
+        return messages
+    if on_start:
+        on_start()
+    stats = {}
+    pruned = _prune_surface_tool_results(messages, stats=stats)
+    meta.update(stats, before=before)
+    current = window.measure(pruned, tools)
+    if current <= window.threshold and not force:
+        meta.update(mode="prune", after=current)
+        return pruned
+
+    pinned = {id(m) for m in protected if m is not None}
+    if not pinned:
+        # 手动压缩没有新请求。时间、工作区等 user 角色的通知不能覆盖最近的用户问题。
+        for msg in reversed(pruned):
+            if (msg.get("role") == "user" and not _workspace_reminder(msg) and
+                    not str(msg.get("content")).startswith(("<system-reminder>", "[模型已切换："))):
+                pinned.add(id(msg))
+                break
+    system, groups = [], []
+    for group in _message_groups(pruned):
+        first = group[0]
+        if first.get("role") == "system":
+            system.extend(group)
+        elif workspace is not None and id(first) not in pinned and _workspace_reminder(first):
+            continue
+        else:
+            groups.append(group)
+
+    required = {i for i, group in enumerate(groups) if id(group[0]) in pinned}
+    if groups:
+        required.add(len(groups) - 1)
+    # 正在等模型消费的工具结果可能跟在时钟或指令更新之前，必须连同调用一起保留。
+    for i in range(len(groups) - 1, -1, -1):
+        if groups[i][0].get("role") == "assistant":
+            if groups[i][0].get("tool_calls") and i >= min(required, default=0):
+                required.add(i)
+            break
+
+    reinjected = _compaction_snapshots(workspace) if workspace is not None else {}
+    additions = reinjected.get("messages", [])
+    optional = [i for i in range(len(groups)) if i not in required]
+
+    def candidate(n, summary=""):
+        start = optional[-n] if n else len(groups)
+        tail = [m for i, group in enumerate(groups) if i >= start or i in required for m in group]
+        return system + ([_summary_message(summary)] if summary else []) + additions + tail
+
+    fixed = candidate(0)
+    fixed_size = window.measure(fixed, tools)
+    if fixed_size > window.limit:
+        if current <= window.limit:
+            meta.update(mode="prune", after=current)
+            return pruned
+        window.check(fixed, tools)
+
+    # 先给检查点和包裹它的提示词留位置，近期组要么原样保留，要么进入摘要。
+    retain = min(max(2048, int((window.total - window.output) * 0.16)),
+                 window.limit - fixed_size - window.summary_output - 128)
+    kept = recent = 0
+    for index in reversed(optional):
+        cost = context_tokens(groups[index], scale=window.scale)
+        if recent + cost > retain or kept + 1 == len(optional):
+            break
+        recent += cost
+        kept += 1
+    old = [groups[i] for i in optional[:len(optional) - kept]]
+    summary = ""
+    if old and window.measure(candidate(kept, "…"), tools) < window.limit:
+        summary = _summary_history(window, old, system, tools, poll)
+    if poll and poll():
+        raise CompactionCancelled()
+    after = window.measure(candidate(kept, summary), tools) if summary else current
+    if not summary or after >= current or after > window.limit:
+        # 摘要不可用时，从完整工具组边界选择最长可用后缀，避免按条数截断工具结果。
+        summary = ""
+        target = min(window.limit, max(fixed_size, int(current * 0.65))) if force else window.threshold
+        low, high = 0, len(optional)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if window.measure(candidate(mid), tools) <= target:
+                low = mid
+            else:
+                high = mid - 1
+        kept = low
+        old = [groups[i] for i in optional[:len(optional) - kept]]
+    result = candidate(kept, summary)
+    after = window.measure(result, tools)
+    if after >= current and current <= window.limit:
+        meta.update(mode="prune", after=current)
+        return pruned
+    window.check(result, tools)
+    meta.update(mode="summary" if summary else "trim", summary=summary,
+                items=sum(len(g) for g in old), after=after,
+                tokens=sum(context_tokens(g, scale=window.scale) for g in old),
+                reinjected=reinjected)
+    return result
 
 
 def _compaction_injection_item(summary, auto=True, items=None, tokens=None,
@@ -1442,13 +1575,49 @@ def _compaction_injection_item(summary, auto=True, items=None, tokens=None,
     }
 
 
+def compact_request(window, messages, tools, *, emit, protected, poll, workspace=None,
+                    force=False, meta=None):
+    """三个入口共用同一个压缩事件生命周期，只有真正改变历史时才保留卡片。"""
+    meta = meta if meta is not None else {}
+    cid = "compaction-" + uuid.uuid4().hex[:12]
+
+    def report(status):
+        emit("compaction", {"id": cid, "status": status, "mode": "summary"})
+
+    try:
+        result = compact_for_context(
+            window, messages, tools, force=force, meta=meta, protected=protected,
+            poll=poll, workspace=workspace, on_start=lambda: report("running"))
+    except CompactionCancelled:
+        report("none")
+        raise
+    except Exception:
+        if meta:
+            report("error")
+        raise
+    if result is messages:
+        if meta:
+            report("none")
+        return messages
+    marker = _compaction_injection_item(
+        meta.get("summary"), items=meta.get("items"), tokens=meta.get("tokens"),
+        mode=meta.get("mode"), pruned_items=meta.get("pruned_items"),
+        pruned_chars=meta.get("pruned_chars"))
+    marker.update(id=cid, status="done", before=meta["before"], after=meta["after"])
+    emit("inject", {"items": [marker, *meta.get("reinjected", {}).get("items", [])]})
+    return result
+
+
 def _is_context_overflow_text(text):
     low = str(text or "").lower()
+    # 不要把输出参数错误或 tokens/minute 限流当成历史超窗。
     return any(x in low for x in (
-        "context_length_exceeded", "maximum context length", "context window",
-        "too many tokens", "token limit", "context length", "reduce the length",
-        "maximum number of tokens",
-    ))
+        "context_length_exceeded", "context_window_exceeded", "maximum context length",
+        "context window exceeded", "contextwindowexceeded", "context length exceeded",
+        "context window is full", "ran out of room in the model's context window",
+        "too many input tokens", "input is too long", "prompt is too long", "input too long",
+        "超出上下文", "超过上下文", "上下文长度超限",
+    )) or bool(re.search(r"(?:exceed\w*|too (?:large|long)|does not fit).{0,90}context (?:window|length)", low))
 
 
 def _agent_runtime_register(session_id):
@@ -1532,6 +1701,19 @@ def _agent_pending_path(session_id):
     return os.path.join(AGENT_RUNTIME_DIR, session_id + ".pending.json")
 
 
+def _pending_item(item):
+    """QQ 批量插话在界面逐条显示。预览只写恢复文件，不进入模型消息。"""
+    result = {"id": str(item.get("id") or ""), "content": item["content"],
+              "ts": str(item.get("ts") or "")}
+    previews = item.get("qq_previews")
+    if isinstance(previews, list):
+        result["qq_previews"] = [
+            {"ts": str(row.get("ts") or ""), "content": row["content"],
+             "images": _usage_int(row.get("images")) or 0}
+            for row in previews if isinstance(row, dict) and isinstance(row.get("content"), str)]
+    return result
+
+
 def _save_agent_pending(session_id, items):
     path = _agent_pending_path(session_id)
     if not path:
@@ -1545,11 +1727,7 @@ def _save_agent_pending(session_id, items):
             content = item.get("content")
             if content in (None, "", []):
                 continue
-            clean.append({
-                "id": str(item.get("id") or ""),
-                "content": content,
-                "ts": str(item.get("ts") or ""),
-            })
+            clean.append(_pending_item(item))
         if not clean:
             try:
                 os.remove(path)
@@ -1561,7 +1739,7 @@ def _save_agent_pending(session_id, items):
         pass
 
 
-def _agent_steer(session_id, content, ts="", request_id="", *, expected=None):
+def _agent_steer(session_id, content, ts="", request_id="", *, expected=None, qq_previews=None):
     """把插话放入正在运行轮次的下一步收件箱；空闲/已结束返回 None。
 
     每一条插话都带稳定 id，前端 pending 气泡和 SSE steer 按 id 对账，
@@ -1579,6 +1757,8 @@ def _agent_steer(session_id, content, ts="", request_id="", *, expected=None):
             "content": content,
             "ts": str(ts or ""),
         }
+        if qq_previews and runtime.get("qq_turn"):
+            item["qq_previews"] = qq_previews
         runtime["inbox"].append(item)
         pending = list(runtime["inbox"])
     _save_agent_pending(session_id, pending)
@@ -1623,9 +1803,7 @@ def load_agent_pending_steering(session_id):
         content = item.get("content")
         if content in (None, "", []):
             continue
-        out.append({"id": str(item.get("id") or ""),
-                    "content": content,
-                    "ts": str(item.get("ts") or "")})
+        out.append(_pending_item(item))
     return SESSION_STORE.resolve_paths(session_id, out)
 
 

@@ -10,6 +10,8 @@ let qqSelected = '';
 let qqHistoryRequest = 0;
 let qqLive = null;
 let qqHistoryPending = null;
+let qqInboxRequest = 0;
+let qqInbox = [];
 let qqTreeRequest = 0;
 let qqNameVersion = 0;
 let QQ_CONTEXT_DATA = null;
@@ -82,13 +84,6 @@ function qqStepStamp(ts, messageStamp) {
     return `${date} ${short[1]}${short[2] || '.000'}`;
   }
   return raw;
-}
-
-function qqSenderName(data) {
-  const info = data || {};
-  if (info.sender_name) return String(info.sender_name);
-  if (info.kind === 'c2c' && info.display_name) return String(info.display_name);
-  return 'QQ用户';
 }
 
 function qqNicknameFromContent(text) {
@@ -287,9 +282,6 @@ function qqRenderHistoryMessages(container, history, startIndex, options) {
       out.turn.querySelector('.agent-turn-head').setAttribute('aria-expanded', 'true');
     }
     if (options.collectLive && m.running) {
-      for (const item of m.pending_steering || []) {
-        agentSteerStep(out, item.content, item.ts, true, item.id);
-      }
       qqLive = {id:m.qq_turn_id, seq:m.seq, out};
     }
   });
@@ -377,6 +369,92 @@ async function qqLoadOlderHistory() {
   }
 }
 
+function qqRenderInbox() {
+  const button = $('#btnQqUninjected');
+  button.disabled = !qqSelectedPeer();
+  button.classList.toggle('has-items', !!qqInbox.length);
+  $('#qqUninjectedCount').textContent = String(qqInbox.length);
+  const list = $('#qqInboxList');
+  if (!list) return;
+  const scroll = list.scrollTop;
+  const follow = list.scrollHeight - list.scrollTop - list.clientHeight < 32;
+  list.replaceChildren();
+  const labels = {waiting:'等待触发回复', steering:'等待插话注入',
+                  starting:'等待本轮开始', recovered:'等待下次触发'};
+  for (const item of qqInbox) {
+    const entry = el('div', 'qq-inbox-entry');
+    const head = el('small');
+    head.append(el('b', '', labels[item.state] || '待注入'), el('time', '', qqTime(item.ts)));
+    const parts = contentParts(item.content);
+    entry.append(head, el('div', '', parts.text));
+    if (parts.images.length) appendMessageImages(entry, parts.images);
+    else if (item.images) entry.append(el('small', '', '图片附件 × ' + item.images));
+    list.append(entry);
+  }
+  if (!qqInbox.length) list.append(el('div', 'popempty', '当前会话没有待注入的消息'));
+  list.scrollTop = follow ? list.scrollHeight : scroll;
+}
+
+function qqOpenInbox() {
+  const button = $('#btnQqUninjected');
+  if (ACTIVE_POP_ANCHOR === button) return closePopover(true);
+  const pop = el('div', 'popmenu qq-inbox');
+  pop.setAttribute('role', 'dialog');
+  pop.setAttribute('aria-label', '未注入历史会话');
+  const head = el('div', 'row', '未注入历史会话');
+  const close = el('button', '', '×');
+  close.setAttribute('aria-label', '关闭');
+  close.onclick = () => closePopover(true);
+  head.append(close);
+  const list = el('div', 'qq-inbox-list');
+  list.id = 'qqInboxList';
+  list.tabIndex = 0;
+  pop.append(head, list);
+  openPopover(button, pop);
+  const top = button.getBoundingClientRect().top;
+  pop.style.top = 'auto';
+  pop.style.bottom = (window.innerHeight - top + 8) + 'px';
+  pop.style.maxHeight = Math.min(520, top - 20) + 'px';
+  qqRenderInbox();
+  list.focus({preventScroll:true});
+  qqRefreshUninjected();
+}
+
+async function qqRefreshUninjected(change) {
+  const sid = qqSelected;
+  const wid = qqSelectedPeer()?.id;
+  if (!wid || !sid || (change && (change.session_id !== sid || change.workspace_id !== wid ||
+      !$('#qq').classList.contains('on')))) return;
+  const request = ++qqInboxRequest;
+  try {
+    const r = await api('qq/history?' + new URLSearchParams({
+      workspace: wid, session: sid, pending_only: '1',
+    }));
+    if (request !== qqInboxRequest || sid !== qqSelected || wid !== qqSelectedPeer()?.id) return;
+    if (!r.ok) throw new Error(r.error || '未注入消息读取失败');
+    qqInbox = r.uninjected || [];
+    qqRenderInbox();
+    const box = $('#qqChat');
+    if (box.dataset.session !== sid) return;
+    const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
+    // 待触发的消息仅投影到时间线末尾，不能回写给模型或改变历史分页索引。
+    box.querySelector('.qq-uninjected-tail')?.remove();
+    const tail = el('div', 'qq-uninjected-tail');
+    for (const item of qqInbox) {
+      if (item.state !== 'steering') qqAppendUserHistory(item.content, qqTime(item.ts), tail);
+    }
+    if (tail.childElementCount) {
+      box.querySelector(':scope > .empty')?.remove();
+      box.append(tail);
+    } else if (!box.querySelector('.msg, .empty')) {
+      box.append(el('div', 'empty', '暂无消息'));
+    }
+    if (stick) box.scrollTop = box.scrollHeight;
+  } catch (e) {
+    if (request === qqInboxRequest) qqSetState(e.message, false);
+  }
+}
+
 function qqUpdateContextMeter() {
   if (typeof statusContextValues !== 'function' ||
       typeof renderContextMeter !== 'function') return;
@@ -428,21 +506,7 @@ function qqOnLog(entry) {
   if (id) QQ_LAST_ID = Math.max(QQ_LAST_ID, id);
   if ($('#qq').classList.contains('on') && ['chat', 'session', 'workspace'].includes(entry.level)) {
     const sid = entry.data && entry.data.session_id;
-    if (entry.level === 'chat' && sid === qqSelected) {
-      // 运行中的插话由 qq-turn 按 ID 确认，待触发的历史不能先渲染成另一轮用户消息。
-      if (entry.data.direction === 'in' && !entry.data.steering &&
-          !(qqLive && (entry.data.stored || entry.data.ignored))) {
-        const text = String(entry.text || '（图片）');
-        // 真正触发 Agent 时，日志里的 text 是发送给模型的合并内容；
-        // 页面上按 [QQ用户: ...] 分段恢复成独立消息显示。
-        const parts = /^\[QQ用户[:：]/.test(text)
-          ? qqSplitUserContent(text)
-          : [`[QQ用户: ${qqSenderName(entry.data)}]\n` + text];
-        parts.forEach(part => {
-          qqRenderUserPart(part, qqTime(entry.ts), $('#qqChat'), []);
-        });
-      }
-    } else {
+    if (entry.level !== 'chat' || sid !== qqSelected) {
       const peer = qqSelectedPeer();
       const follow = entry.level === 'session' && peer && peer.id === entry.data.workspace_id
         && peer.current === qqSelected;
@@ -863,11 +927,10 @@ function qqOnTurn(change) {
     out.title.textContent = change.label;
     qqLive = null;
     qqUpdateContextMeter();
-  } else if (change.steer_pending) {
-    const item = change.steer_pending;
-    agentSteerStep(out, item.content, item.ts, true, item.id);
+    qqRefreshUninjected(change);
   } else if (change.steer) {
     agentDeliverSteer(out, change.steer);
+    qqRefreshUninjected(change);
   } else if (change.kind === 'think') {
     const think = agentEnsureThink(out);
     if (change.ts) {
@@ -890,14 +953,7 @@ function qqOnTurn(change) {
   } else if (change.items) {
     agentRenderInjections(out, change.items);
   } else if (change.compaction) {
-    const item = change.compaction;
-    if (item.status === 'none') {
-      out.flow.querySelectorAll('.agent-inject-step').forEach(node => {
-        if (node.dataset.compactionId === String(item.id || '')) node.remove();
-      });
-    } else {
-      agentUpsertInjectCard(out, Object.assign({kind: 'compaction'}, item));
-    }
+    renderCompactionProgress(out, change.compaction);
   } else if (change.tool) {
     agentRenderToolStep(out, change.tool);
   }
@@ -910,6 +966,12 @@ async function qqLoadHistory() {
   const box = $('#qqChat');
   const sid = qqSelected;
   qqHistoryPending = null;
+  ++qqInboxRequest;
+  if (!peer || box.dataset.session !== sid) {
+    if (ACTIVE_POP_ANCHOR === $('#btnQqUninjected')) closePopover();
+    qqInbox = [];
+    qqRenderInbox();
+  }
   if (!peer) return box.replaceChildren();
   // 请求期间的增量可能已经包含在快照里，回放时按轮次和序号去重。
   const pending = [];
@@ -956,6 +1018,7 @@ async function qqLoadHistory() {
   qqRefreshHistoryMore(box);
   qqBindHistoryLazy();
   qqUpdateContextMeter();
+  qqRefreshUninjected();
   box.scrollTop = stick ? box.scrollHeight : scroll;
   if (typeof positionConversationRail === 'function') positionConversationRail('qq');
   if (typeof renderConversationRail === 'function') renderConversationRail('qq');
@@ -1227,6 +1290,7 @@ async function qqActivate() {
 }
 
 if ($('#btnQqStart')) {
+  $('#btnQqUninjected').onclick = qqOpenInbox;
   $('#btnQqModel').onclick = qqOpenModelMenu;
   $('#btnQqAllowedModels').onclick = qqOpenAllowedModelsMenu;
   $('#btnQqUseSession').onclick = () => qqSessionCommand(false).catch(e => toast(e.message));

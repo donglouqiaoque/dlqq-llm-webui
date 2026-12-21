@@ -133,6 +133,8 @@ def _usage(data):
 def _error(data):
     error = data.get("error")
     if error:
+        if isinstance(error, dict) and error.get("code") == "context_length_exceeded":
+            return "context_length_exceeded " + str(error.get("message") or "")
         return str(error.get("message") or error) if isinstance(error, dict) else str(error)
     if data.get("status") in ("failed", "cancelled"):
         return "OpenAI 响应未完成：" + data["status"]
@@ -202,7 +204,10 @@ def events(stream, turn=None):
                 yield _chunk({"tool_calls": [{**call, "index": index}]})
         elif kind in ("error", "response.failed", "response.incomplete", "response.cancelled"):
             data = event.get("response") or event
-            yield {"error": _error(data) or event.get("message") or "OpenAI 响应未完成"}
+            detail = _error(data) or event.get("message") or "OpenAI 响应未完成"
+            if event.get("code") == "context_length_exceeded":
+                detail = "context_length_exceeded " + detail
+            yield {"error": detail}
             return
         elif kind == "response.completed":
             data = event["response"]

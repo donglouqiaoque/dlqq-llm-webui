@@ -381,7 +381,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | POST | `/api/rag/retrieve` | call RAGFlow `/api/v1/retrieval` for a retrieval test and return matched chunks |
 | GET | `/api/agent/configs` | tool-capable models, MCP servers and detection results for Agent |
 | GET | `/api/agent/tools?server=<id>` | list a server's tools for Agent multi-select; each item returns the raw `name` and the model-facing `public_name` (`mcp__<serverName>__<rawName>`) |
-| POST | `/api/agent/chat` | Agent tool loop; SSE: `meta` / `inject` / `steer` / `compaction` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`; API model `done.usage` / `done.session_usage` carry turn and session totals; `compact=true` compacts manually; `servers` is the list of enabled MCP server ids (legacy clients send only `server`), `mcp_enabled=false` sends no servers or `tools`; `meta.servers` / `meta.tool_errors` report server names and load failures; `inject.items` is sent only when this turn actually appends AGENTS.md / runtime-context / clock-snapshot / tool-catalog-change / model-switch messages, or when the first/updated system prompt and tool definitions are shown, describing the new context and its “first injection / updated / new snapshot / model switch” tag; `compaction` reports automatic-compaction running/none/error progress, with the final result still delivered through `inject.items` (`kind=compaction`, same id); `steer` reports an interjection delivered at a step boundary |
+| POST | `/api/agent/chat` | Agent tool loop; SSE: `meta` / `inject` / `steer` / `compaction` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`; API and CLI model `done.usage` / `done.session_usage` carry turn and session totals; `compact=true` compacts manually; `servers` is the list of enabled MCP server ids (legacy clients send only `server`), `mcp_enabled=false` sends no servers or `tools`; `meta.servers` / `meta.tool_errors` report server names and load failures; `inject.items` is sent only when this turn actually appends AGENTS.md / runtime-context / clock-snapshot / tool-catalog-change / model-switch messages, or when the first/updated system prompt and tool definitions are shown, describing the new context and its “first injection / updated / new snapshot / model switch” tag; `compaction` reports automatic-compaction running/none/error progress, with the final result still delivered through `inject.items` (`kind=compaction`, same id); `steer` reports an interjection delivered at a step boundary |
 | POST | `/api/agent/inbox` | Running-Agent interjection inbox: `session_id` + `content` (string or OpenAI content array) + optional `ts` / `request_id`; returns `accepted=true, placement=steering, id=<stable id>` while the current turn can still accept it, otherwise `accepted=false, placement=queue` so the client queues it; identical messages are reconciled by id |
 | POST | `/api/agent/stop` | explicitly stop one Agent turn: body `session_id`; sets that turn's cancel flag and the background loop persists and exits at the next step boundary, returning `stopped` and any unclaimed `pending_steering`. Closing the browser SSE is not a stop |
 | GET | `/api/qq/config` | read bot settings, Agent models, QQ root, chat workspace tree and runtime status |
@@ -398,7 +398,8 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | QQ command | `/stop` (also `/停止`) | No mention required. Cancel the selected session’s Agent turn and suppress any remaining replies. |
 | QQ command | `/help` | list all QQ commands; the reply carries click-to-fill command buttons |
 | GET | `/api/qq/workspaces`, `/api/qq/history` | read the workspace tree or verify workspace/session ownership and return history. `/api/qq/history` accepts `history_page=1&history_turns=8&history_before=<index>` and returns a history page plus the user-turn outline |
-| SSE | `qq-turn` | Stream reasoning summaries, answer deltas, tool status and steering by workspace, session, turn ID and sequence number. `commentary` marks a separate progress message. `tool.tool_id` identifies one call within the turn. `steer_pending` and `steer` share a steering ID. On reconnect or sequence gaps, reload the active turn via `/api/qq/history`. |
+| SSE | `qq-inbox` | Signals pending input changes by workspace and session ID. Read `uninjected` from `/api/qq/history?workspace=<wid>&session=<sid>&pending_only=1` without claiming steering or downloading attachments. |
+| SSE | `qq-turn` | Stream reasoning summaries, answer deltas, tool status and steering by workspace, session, turn ID and sequence number. `commentary` marks a separate progress message. `tool.tool_id` identifies one call within the turn. Emit the content and steering ID in `steer` only after claiming the message. On reconnect or sequence gaps, reload the active turn via `/api/qq/history`. |
 | POST | `/api/qq/root`, `/api/qq/session` | relocate the root (`mode=none/overwrite/skip`; `none` only switches the path, while `overwrite`/`skip` select the same-name-file policy; `keep_source` chooses copy-with-old-retained versus move-with-old-removed after success, default true; `keep_failed` only applies to moves and decides whether overwrite failures or skipped files stay in the old directory, default true; old-directory deletion is best-effort and undeletable files are left in place; `force` accepts a destination without a `.dlqq-qqbot` marker and writes the marker) or create/switch a session in one chat |
 | POST | `/api/qq/workspace/name` | save a display name; clear it to use the group name or private nickname supplied by QQ. Directories use target IDs |
 | SSE | `qq-workspace-name` | gateway events and profile lookups update the tree without reloading the transcript. Startup and tab entry enqueue saved target IDs with separate rate limits and duplicate suppression for groups and users |
@@ -415,7 +416,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | POST | `/api/env/install` | install torch / numpy / transformers into the project Python; `torch_type=cpu|gpu|xpu|auto`; `torch_version` / `numpy_version` / `transformers_version` may be empty; `torch_index` accepts `auto` / `cpu` / `xpu` / any `cuNNN` / `rocmX.Y` / a wheel index URL; Apple MPS uses an empty index and the default PyPI; raw output via `env-raw` |
 | POST | `/api/env/stop` | stop a running dependency install and force-kill the pip process tree; returns `stopped` |
 | POST | `/api/train/start` `train/stop` | start / stop the training child |
-| POST | `/api/chat` | chat, returns SSE: `context` / `inject` / `meta` / `reasoning` / `token` / `tool` / `tool_result` / `done` / `error`; with `web_search=true` it gives tool-capable API / Ollama models the `dlqq_deepseek_web_search` and `dlqq_deepseek_web_fetch` definitions from `dlqq-mcp`; the model initiates the calls, results return as tool messages and the turn continues. Always uses `.runtime\default_workspace` as the MCP workspace. The system prompt/time are injected only on first request or change; tool definitions/changes only on toggle or schema change; tool failures return a failed result and continue |
+| POST | `/api/chat` | chat, returns SSE: `context` / `compaction` / `inject` / `meta` / `reasoning` / `token` / `tool` / `tool_result` / `done` / `error`; with `web_search=true` it gives tool-capable API / Ollama models the `dlqq_deepseek_web_search` and `dlqq_deepseek_web_fetch` definitions from `dlqq-mcp`; the model initiates the calls, results return as tool messages and the turn continues. Always uses `.runtime\default_workspace` as the MCP workspace. The system prompt/time are injected only on first request or change; tool definitions/changes only on toggle or schema change; tool failures return a failed result and continue |
 | POST | `/api/server/start` `server/stop` | start / stop the bridge child |
 | POST | `/api/sign` | `mode=compute|verify`, runs the signature tool |
 
@@ -558,21 +559,15 @@ requests directly. Model capabilities use automatic detection and manual overrid
 
 Clicking a model row on the API tab overrides these fields in
 `.cache/config/api/model_overrides.json`; later detection does not overwrite manual values. Context is
-read from `/models` fields such as `context_length` / `context_window` / `max_model_len`. API
-requests compact history using the DSH-style 80% threshold and 16% recent-retention budget: old
-history is replaced by a checkpoint summary; the summary request reuses the original system prompt,
-tools and old-message prefix, appending the compaction instruction at the end so the provider's
-warm prefix can still be reused. Oversized tool results are pruned first; if summarization fails the
-code falls back to tool-group-safe trimming, keeping `tool_calls` / `tool_result` paired. A
-context-overflow error forces one compact-and-retry. Under pressure the DSH tool-result-pruner
-policy runs first (8192-character threshold, 4096 head + 1024 tail) before deciding whether a
-summary is still needed. Chinese/non-ASCII text is estimated conservatively at about one token per
-character; provider `prompt_tokens` smoothly calibrates a `token_scale` used by the next pressure
-estimate (modeled on the DSH token-meter usage baseline), and `max_tokens` is capped to
-`context window − current input − safety margin`. System prompts, context injections, and compaction
-prompt descriptions are written in Chinese, but the model is not required to answer in Chinese;
-output language follows the conversation's main language (shared by Chat API automatic compaction,
-Agent, and QQ). Compaction summaries use Chinese section headings by default (primary request and
+read from `/models` fields such as `context_length`, `context_window` and `max_model_len`.
+
+**Context budgets and compaction**
+
+- Use `ContextWindow` for API and CLI requests in Chat (including both sides of web tool calls), Agent and QQ. Count the messages, prefix, tools and images sent on the wire. Codex uses `usable_context` and `codex_prompt`. Responses counts projected `input`, `tools` and replayed items. Start at about one token per four ASCII characters, one per non-ASCII character and 1200 per image. Save `token_scale_model` and `token_scale` for the active model and smooth the estimate using reported input. Codex reports total input, cache reads and output in `turn.completed.usage`. Total input already includes cache reads.
+- Trigger at the smaller of 80% of the usable window and the input budget after output reservation and a safety margin. Reserve at most half of the API window for output and respect settings below 1024. Report `threshold` and `limit` in the `context` event. First shorten tool results over 8192 characters to the first 4096 and last 1024. If necessary, target about 16% for recent history and summarize older tool groups in batches. Budget each batch with the previous checkpoint. API summaries use the matching endpoint and tool definitions. Codex uses a separate invocation of the same model without host tools. Never execute tools during summarization.
+- Preserve the current request, recovered and live steering, and the latest pending tool group. If a summary is unavailable, trim by whole groups. Include refreshed workspace, instruction and clock snapshots in the final preflight check. Fail clearly when required content cannot fit. Retry a model step once only after a provider context overflow, before any visible output, and only with a smaller request. Never replay completed tools.
+- Chat stores only the replaced prefix in `chat_checkpoint`. Validate the model and original prefix digest after merging paginated history. Browser saves must preserve this field and history reads must omit it. Agent and QQ keep compacted messages in `model_history` and runtime checkpoints. Preserve the separate UI history. All three views update the same progress card by ID with estimates before and after compaction.
+- System, context and shared compaction prompts use Chinese. Follow the conversation’s main language for output. Compaction summaries use Chinese section headings by default (primary request and
 intent, key technical concepts, files and code, errors and fixes, pending jobs, current work, next
 step, and critical context); non-Chinese conversations may translate the headings while keeping the
 structure. File paths, commands, errors, identifiers, and other technical tokens remain verbatim.
@@ -585,7 +580,7 @@ keeps context snapshots, and does not re-inject AGENTS/runtime context. Summary 
 re-injects the workspace, current time, and every `AGENTS.md` / `CLAUDE.md` under the working
 directory; tool-result-only pruning does not. Manual compaction first shows a “compacting” card
 and updates that same card with the result; it is available only while idle, while automatic
-compaction still runs at step boundaries. Agent's composer accepts `/compact`, and the
+compaction still runs at step boundaries. For API and CLI models, Agent's composer accepts `/compact`, and the
 same manual compaction is reachable from **＋ → Compact context**. Agent's `max_tokens` defaults to
 256K (a model output field wins, bounded by context); it is a per-response output cap, not the
 context limit. A status bar below the Chat / Agent composer shows an estimated context ring, the
@@ -611,7 +606,7 @@ the session JSON under `usage_totals` and survive reopening. Non-Ollama API stre
 
 **CLI model settings** in `.cache/config/cli/model_overrides.json` overlay detection by model ID. Keep
 `context_window`, `max_context_window` and the effective percentage separate. Pass manual context to Codex
-as `model_context_window`. Output budgets inform Agent and QQ context management. Model menus explain
+as `model_context_window`. Chat, Agent and QQ reserve the configured output budget, defaulting to a quarter of the usable window capped at 256K. Model menus explain
 the default when there are no reasoning levels. Generation resets its idle timer on process output.
 The default is 1800 seconds and 0 disables it. Catalog detection has a separate deadline.
 
@@ -672,7 +667,9 @@ All group messages enter the QQ service regardless of mentions or the author’s
 
 QQ dispatches messages in order and runs model turns in the background per session. Reply callbacks retain the inbound target, message ID and sequence counter. Slash commands run during generation. Permission commands keep the existing approval ordering. Apply `/reply` before deciding whether to start a turn or steer one. The default is `all`. `off` ignores ordinary messages, `read` only records them, `at` in groups requires a bot mention or @all, and `all [count]` triggers at the threshold or on a mention. Submit stored history together with the triggering message.
 
-`QQTurn` holds early steering until `meta`, after recovery, and calls `_agent_steer` for the matching runtime. Posting and claiming share the turn lock. Only live snapshots include `pending_steering`. Reuse Agent’s right-aligned steering component, match by ID and persist a `user` step only on `steer`. `/stop` calls `_agent_cancel` for the selected session. Keep unclaimed inputs for the next trigger. After the inbox closes, the next turn waits for the previous save to finish.
+`QQTurn` holds early steering until `meta`, after recovery, then calls `_agent_steer` for the matching runtime. Posting and claiming share the turn lock. The lower-right **未注入历史会话** list combines the selected session’s waiting history, starting requests, pending steering and unclaimed input from stopped turns. Store individual times and previews in `qq_previews` for pending batches so messages remain separate after a stop. Ignore stale responses by workspace, session and request sequence. Never create bubbles from log text or write previews back into model history.
+
+Show messages below the reply threshold as ordinary bubbles whether idle or running. Apply the `/history` limits. Render a right-aligned steering bubble and persist a `user` step only on `steer` confirmation. `/stop` calls `_agent_cancel` directly. Show unclaimed inputs as regular bubbles and recover them on the next trigger. Once the inbox closes, the next turn waits for the previous save to finish.
 
 `/show reply all` forwards each complete Codex CLI progress message and answer immediately, including structured replies with tool calls. Group API deltas at tool, steering and completion boundaries even when tool details are hidden. Never repeat an already sent answer on `done`. `reply final` forwards only the final answer, `simple` leaves text to `qq_send_reply`, and `tools`, `think` and `all` add their configured details.
 

@@ -552,6 +552,26 @@
   #qqTree .sessionrow:focus-within .acts, #qqTree .sessionrow.on .acts { display:flex; }
   @media (hover:none) { #qqTree .acts { display:flex; } }
   #qqSessionTitle { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .qq-status { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; }
+  .qq-status .statusdock { flex:1 1 auto; min-width:0; }
+  #btnQqUninjected { margin:4px 0 0 auto; display:inline-flex; align-items:center;
+                     gap:7px; padding:3px 6px; font-size:12px; color:var(--muted);
+                     background:transparent; border-color:transparent; }
+  #btnQqUninjected:hover, #btnQqUninjected.has-items { color:var(--fg); border-color:var(--line); }
+  #qqUninjectedCount { padding:1px 6px; border-radius:9px; background:var(--line);
+                       font-variant-numeric:tabular-nums; }
+  #btnQqUninjected.has-items #qqUninjectedCount { background:var(--accent); color:white; }
+  .popmenu.qq-inbox { width:min(430px, calc(100vw - 24px)); box-sizing:border-box;
+                      display:flex; flex-direction:column; overflow:hidden; }
+  .qq-inbox .row { padding:2px 6px 6px; font-weight:600; }
+  .qq-inbox .row button { margin-left:auto; padding:1px 7px; }
+  .qq-inbox-list { min-height:0; overflow:auto; overscroll-behavior:contain; }
+  .qq-inbox-entry { padding:10px 8px; border-top:1px solid var(--line);
+                    white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.6; }
+  .qq-inbox-entry small { display:flex; flex-wrap:wrap; justify-content:space-between;
+                          gap:4px 12px; color:var(--muted); margin-bottom:4px; }
+  .qq-inbox-entry b { color:var(--accent); }
+  .qq-uninjected-tail { display:contents; }
   .qqlogline { white-space:pre-wrap; overflow-wrap:anywhere; font-size:12px;
                line-height:1.55; color:#aab4c4; }
   .qqlogline.error { color:#f0b4b4; }

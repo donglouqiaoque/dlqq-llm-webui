@@ -908,6 +908,7 @@ function bindEvents() {
   });
   es.addEventListener('qq-workspace-name', e => qqWorkspaceName(JSON.parse(e.data)));
   es.addEventListener('qq-turn', e => qqOnTurn(JSON.parse(e.data)));
+  es.addEventListener('qq-inbox', e => qqRefreshUninjected(JSON.parse(e.data)));
   es.addEventListener('session-title', e => {
     try { applySessionTitleEvent(JSON.parse(e.data)); } catch (err) {
       /* 标题更新失败不阻断其它事件 */
