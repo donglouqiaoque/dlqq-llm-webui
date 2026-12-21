@@ -18,7 +18,7 @@ Startup and manual detection use `GET /api/cli` to check executable discovery, l
 
 Each CLI invocation has its own in-memory log in `code/cli_logs.py`. Generation and catalog discovery decode UTF-8 incrementally, preserving carriage returns, backspaces and ANSI sequences. Login checks record the result. Standard input stays out of the log. The local console pages through `GET /api/cli/logs` by call ID and character cursor and replays the stream in xterm. Keep active calls and the latest 24 finished calls, with up to 1,048,576 characters per call.
 
-`_codex_reply` selects the `webui_https` provider through per-process `-c` overrides. Setting `supports_websockets=false` starts Responses requests over HTTPS/SSE. Setting `requires_openai_auth=true` uses the existing Codex login. Leave `base_url` unset so the CLI selects the endpoint for the active sign-in method. Named models use `model_catalog_json` with the full bundled catalog read from the same executable during detection. Legacy default-model sessions keep CLI model selection.
+`_codex_reply` keeps `--ignore-user-config` and the existing Codex login. It passes `-c features.respect_system_proxy=true` to each generation process. The built-in Codex provider selects the endpoint for the active sign-in method and manages WebSocket connections and HTTP fallback. Log only the proxy policy and omit proxy addresses and credentials. Named models use `model_catalog_json` with the full bundled catalog read from the same executable during detection. Legacy default-model sessions keep CLI model selection.
 
 1. **Fixed stack**: Python 3.11+ / PyTorch 2.x / transformers. The backend may use `torch`, `numpy`
    and `transformers`; everything else is stdlib. The frontend may use these local libraries under

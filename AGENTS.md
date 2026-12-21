@@ -18,7 +18,7 @@
 
 CLI 子进程通过 `code/cli_logs.py` 建立独立的内存日志。生成和目录检测按块增量解码 UTF-8，保留回车、退格和 ANSI 序列。登录检测记录结果，标准输入不写入日志。本地控制台的 `GET /api/cli/logs` 按调用 ID 和字符游标分页，CLI 日志页使用 xterm 回放。保留运行中的调用和最近 24 条结束记录，每条最多 1,048,576 个字符。
 
-`_codex_reply` 用进程级 `-c` 参数选择 `webui_https` 提供方。其 `supports_websockets=false` 让 Responses 请求直接走 HTTPS/SSE，`requires_openai_auth=true` 复用 Codex 登录。省略 `base_url` 以保留 CLI 按登录方式选择端点的行为。具名模型通过 `model_catalog_json` 使用同一可执行文件检测时返回的完整内置目录，旧版默认模型会话继续由 CLI 选择模型。
+`_codex_reply` 保留 `--ignore-user-config` 和现有 Codex 登录，通过进程级 `-c features.respect_system_proxy=true` 启用系统代理。由 Codex 内置提供方按登录方式选择端点，管理 WebSocket 连接和 HTTP 回退。日志只说明代理策略，不记录代理地址或凭据。具名模型通过 `model_catalog_json` 使用同一可执行文件检测时返回的完整内置目录，旧版默认模型会话继续由 CLI 选择模型。
 
 1. **技术栈固定**：Python 3.11+ / PyTorch 2.x / transformers。后端允许 `torch`、`numpy`、
    `transformers` 三个第三方库，其余一律标准库；前端以原生 HTML/CSS/JS 为主，

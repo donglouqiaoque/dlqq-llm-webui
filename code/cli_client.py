@@ -265,14 +265,10 @@ def _codex_reply(executable, model, messages, tools, poll, effort, log, on_event
     with tempfile.TemporaryDirectory(prefix="dlqq-cli-") as folder:
         answer = Path(folder) / "answer.txt"
         image_paths = _write_cli_images(folder, images)
-        # 内置 openai 提供方不能覆盖传输设置。单独声明 HTTP/SSE 提供方，
-        # 由 Codex 根据登录方式选择默认端点，避免每个临时进程先重试 WebSocket。
+        # 忽略用户配置时仍显式启用系统代理，让 Codex 自行处理 WebSocket 和 HTTP 回退。
         args = [executable, "exec", "--ephemeral", "--skip-git-repo-check",
                 "--ignore-user-config", "--sandbox", "read-only", "--json",
-                "-c", 'model_provider="webui_https"',
-                "-c", 'model_providers.webui_https={name="OpenAI", wire_api="responses", '
-                      'requires_openai_auth=true, supports_websockets=false, '
-                      'env_http_headers={OpenAI-Organization="OPENAI_ORGANIZATION", OpenAI-Project="OPENAI_PROJECT"}}',
+                "-c", "features.respect_system_proxy=true",
                 "-c", 'web_search="disabled"', "-o", str(answer)]
         for image_path in image_paths:
             args.extend(["--image", str(image_path)])
@@ -310,7 +306,7 @@ def _codex_reply(executable, model, messages, tools, poll, effort, log, on_event
             args.extend(["--output-schema", str(schema_path)])
         prompt = (instructions + "\n" + json.dumps(request, ensure_ascii=False)).encode("utf-8")
         log.write(f"[WebUI] 静默超时 {str(idle_timeout) + ' 秒' if idle_timeout else '已关闭'} · "
-                  f"上下文 {context or 'CLI 默认'}\r\n")
+                  f"上下文 {context or 'CLI 默认'} · 遵循系统代理设置\r\n")
         try:
             result = _run_logged(args + ["-"], log, cwd=folder, prompt=prompt, poll=poll,
                                  timeout=idle_timeout, on_line=on_event)

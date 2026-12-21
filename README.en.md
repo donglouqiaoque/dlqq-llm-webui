@@ -311,6 +311,8 @@ Install Codex CLI under the account that starts the WebUI and sign in with `code
 
 Select a specific model in **Chat**, **Agent**, or **QQ**, for example **Codex/GPT-6.2 Astra（CLI）**. The adapter passes its ID, `gpt-6.2-astra`, to `codex exec --model` and uses the existing login. Images use temporary files and `--image`. Agent and QQ show public reasoning summaries, progress messages and tool status as the CLI emits events. WebUI runs the tools selected for the session. CLI models are also available in the Service bridge and RAG LLM retrieval.
 
+WebUI passes `features.respect_system_proxy=true` to each `codex exec` generation process. No changes to your global `config.toml` are needed. Codex follows system proxy rules and uses its built-in provider's WebSocket support and HTTP fallback. In **CLI → Logs**, “遵循系统代理设置” indicates that WebUI requested this policy. System rules may still select a direct connection. When a specific model is selected, generation reuses the bundled model catalog from the latest detection and skips the per-turn remote catalog refresh.
+
 Click a row in **CLI → Models** to set context, output budget, idle timeout, tool support, image input and reasoning levels. Saved changes survive catalog refreshes. Use **恢复检测值** to clear overrides. When no levels are configured, the model picker explains that the model default applies.
 
 - The catalog default and maximum context are shown separately. To request the maximum, click **使用最大值** and save. WebUI passes the chosen value to Codex. Agent estimates usable space from the catalog's effective percentage. The output budget reserves room in Agent and QQ and does not guarantee an output limit from Codex.
@@ -323,8 +325,6 @@ At resource level `chat`, the only available built-in tool is `qq_send_reply` fo
 **Reading images in Agent and QQ.** With image input enabled, `read_image(file_path)` reads local images accessible to the WebUI process. Absolute paths may be on another drive. Relative paths start at the workspace and can use `..` to reach a parent folder. It accepts regular PNG, JPEG, WebP and GIF files up to 12 MiB and 40 million pixels each, up to four per step. Links, network shares, device paths, `.git` and `.dlqq` are blocked. The original is read-only. Session media stores a copy and subsequent requests include up to four recent tool images. Codex CLI uses temporary files for image input.
 
 **Image privacy.** QQ messages can prompt the model to read images outside the workspace. Remote models receive these images. QQ file delivery through `qq_send_file` stays limited to files inside the current workspace.
-
-WebUI starts Codex generation over HTTPS streaming so each new process skips the WebSocket handshake and fallback delay. This setting applies only to generation processes launched by WebUI. Codex selects the service endpoint for the active sign-in method. When a specific model is selected, generation reuses the bundled model catalog from the latest detection and skips the per-turn remote catalog refresh.
 
 Open **CLI → 日志 (Logs)** to inspect startup checks, manual checks and individual Chat, Agent or QQ calls. The view follows the latest call by default. Pick a call from the menu to follow its output and exit status separately. Progress updates redraw in place. Login checks show only the result to protect account information. WebUI keeps running calls and the latest 24 finished calls in memory, with up to 1,048,576 characters per call. History survives page refreshes and starts fresh when WebUI restarts.
 
