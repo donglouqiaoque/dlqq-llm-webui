@@ -4014,6 +4014,8 @@ class Handler(BaseHTTPRequestHandler):
                     delta = cli_client.reply(model, payload["messages"], tools, cli_poll,
                                              body.get("thinking"), source="QQ" if qq_turn else "Agent",
                                              on_event=self._sse)
+                    if qq_turn and model.partition("/")[0] == "cli:codex":
+                        qq_turn.add_codex_usage(delta.get("_reasoning_tokens"))
                     finish = "tool_calls" if delta.get("tool_calls") else "stop"
                     events = [{"choices": [{"delta": delta, "finish_reason": finish}]}]
                     conn = None

@@ -247,6 +247,15 @@ function qqBuildHistoryOutline(history, start) {
   return outline;
 }
 
+function qqShowCodexReasoning(out, info) {
+  if (!info) return;
+  const parts = [];
+  if (Number.isInteger(info.tokens)) parts.push('推理 ' + info.tokens + ' Token');
+  if (!out.flow.querySelector('.agent-think')) parts.push('Codex 未返回思考摘要');
+  out.status.textContent = parts.join(' · ');
+  out.status.title = out.status.textContent;
+}
+
 function qqRenderHistoryMessages(container, history, startIndex, options) {
   options = options || {};
   history.forEach((m, i) => {
@@ -264,11 +273,12 @@ function qqRenderHistoryMessages(container, history, startIndex, options) {
     }
     if (options.collectMeta) {
       if (m.context) QQ_CONTEXT_DATA = m.context;
-      if (m.usage) QQ_USAGE = m.usage;
+      QQ_USAGE = m.usage || null;
       if (m.session_usage) QQ_SESSION_USAGE = m.session_usage;
     }
     const out = agentRenderSavedTurn(m, index, container);
     if (!m.qq_turn_id) return;
+    qqShowCodexReasoning(out, m.codex_reasoning);
     const previous = options.previous;
     const expand = previous?.id === m.qq_turn_id
       ? !previous.out.turn.classList.contains('collapsed') : false;
@@ -824,7 +834,8 @@ function qqOnTurn(change) {
   }
   const live = qqLive;
   if (live && live.id === change.turn_id && change.seq <= live.seq) return;
-  if (!live || live.id !== change.turn_id || change.seq !== live.seq + 1 || change.pending_tools) {
+  if (!live || live.id !== change.turn_id || change.seq !== live.seq + 1 ||
+      change.pending_tools || (change.tool && !change.tool.tool_id)) {
     qqLoadHistory().catch(e => qqSetState(e.message, false));
     return;
   }
@@ -836,17 +847,22 @@ function qqOnTurn(change) {
     QQ_CONTEXT_DATA = change.context;
     qqUpdateContextMeter();
   }
-  if (change.usage) QQ_USAGE = change.usage;
   if (change.session_usage) QQ_SESSION_USAGE = change.session_usage;
   if (change.ended) {
     flushAgentAnswers(out, true);
-    attachTurnUsage(out, QQ_USAGE);
+    QQ_USAGE = change.usage || null;
+    if (QQ_USAGE) attachTurnUsage(out, QQ_USAGE);
+    qqShowCodexReasoning(out, change.codex_reasoning);
     out.turn.classList.remove('running');
     out.title.textContent = change.label;
     qqLive = null;
     qqUpdateContextMeter();
   } else if (change.kind === 'think') {
     const think = agentEnsureThink(out);
+    if (change.ts) {
+      think.box.dataset.ts = change.ts;
+      think.box.querySelector('.agent-step-time').textContent = change.ts;
+    }
     const node = agentThinkText(think);
     const follow = think.flow.scrollHeight - think.flow.scrollTop - think.flow.clientHeight < 40;
     node.textContent += change.delta;
@@ -854,8 +870,11 @@ function qqOnTurn(change) {
     if (follow) think.flow.scrollTop = think.flow.scrollHeight;
   } else if (change.kind === 'answer') {
     if (!change.delta) return;
-    const answer = agentEnsureAnswer(out);
+    const answer = agentEnsureAnswer(out, !!change.commentary);
+    if (change.ts) answer.body.dataset.time = change.ts;
+    if (change.commentary) answer.body.dataset.commentary = '1';
     answer.raw += change.delta;
+    answer.body.dataset.raw = answer.raw;
     scheduleStreamMarkdown(answer.body, answer.raw);
   } else if (change.items) {
     agentRenderInjections(out, change.items);
@@ -869,13 +888,7 @@ function qqOnTurn(change) {
       agentUpsertInjectCard(out, Object.assign({kind: 'compaction'}, item));
     }
   } else if (change.tool) {
-    const old = out.flow.children[change.pos];
-    agentRenderSavedSteps(out, [change.tool]);
-    if (old) {
-      const card = out.flow.lastElementChild;
-      card.open = old.open;
-      old.replaceWith(card);
-    }
+    agentRenderToolStep(out, change.tool);
   }
   if (stick) box.scrollTop = box.scrollHeight;
 }

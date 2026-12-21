@@ -258,6 +258,7 @@ class QQTurn:
         self.last_save = 0
         self.steps = []
         self.tools = {}
+        self.codex_reasoning = []
         self.context = None
         self.usage = None
         self.session_usage = None
@@ -268,6 +269,11 @@ class QQTurn:
 
     def summary(self, text):
         self.record("reasoning", {"text": text + "\n"})
+
+    def add_codex_usage(self, tokens):
+        # 一轮可能启动多次 exec。只要有一次缺少统计，就不能给出完整合计。
+        with self.lock:
+            self.codex_reasoning.append(tokens)
 
     def record(self, event, data):
         with self.lock:
@@ -283,13 +289,16 @@ class QQTurn:
                 text = data.get("text") or ""
                 if not text:
                     return
-                if data.get("commentary"):
-                    text += "\n\n"
-                force = not self.steps or self.steps[-1]["type"] != kind
+                commentary = event == "token" and bool(data.get("commentary"))
+                force = (commentary or not self.steps or self.steps[-1]["type"] != kind
+                         or self.steps[-1].get("commentary", False))
+                change = {"kind": kind, "delta": text}
                 if force:
                     self.steps.append({"type": kind, "chunks": [], "ts": stamp})
+                    change["ts"] = stamp
+                    if commentary:
+                        self.steps[-1]["commentary"] = change["commentary"] = True
                 self.steps[-1]["chunks"].append(text)
-                change = {"kind": kind, "delta": text}
             elif event == "inject":
                 items = data.get("items") or []
                 if not items:
@@ -338,22 +347,26 @@ class QQTurn:
                 change = {"context": self.context}
             elif event in ("tool_pending", "tool", "tool_result"):
                 index = data.get("index")
-                pos = self.tools.get(index)
-                if pos is None:
+                tool = self.tools.get(index)
+                if tool is None:
                     if event == "tool_result":
                         return
-                    pos = len(self.steps)
-                    self.tools[index] = pos
-                    self.steps.append({"type": "tool", "name": data["name"], "ts": stamp})
-                tool = self.steps[pos]
+                    # 模型每次续跑都可能从 index=0 开始，压缩卡片也可能被移除。
+                    # 用首次事件序号标识本轮内的调用，活动索引直接指向步骤。
+                    tool = {"type": "tool", "tool_id": str(self.seq + 1),
+                            "name": data["name"], "ts": stamp}
+                    self.tools[index] = tool
+                    self.steps.append(tool)
+                elif event == "tool_pending":
+                    return
                 if event == "tool_result":
                     self.tools.pop(index)
                     failed = bool(data.get("is_error"))
                     tool.update(text=data.get("text"), isError=failed, status="失败" if failed else "完成")
                 else:
-                    tool.update(args=data.get("arguments") or {},
+                    tool.update(name=data["name"], args=data.get("arguments") or {},
                                 status="准备中…" if event == "tool_pending" else "调用中")
-                change = {"pos": pos, "tool": dict(tool)}
+                change = {"tool": dict(tool)}
             else:
                 return
             self.seq += 1
@@ -369,13 +382,16 @@ class QQTurn:
             if "chunks" in item:
                 key = "raw" if item["type"] == "answer" else "text"
                 item[key] = "".join(item.pop("chunks"))
+            if not running and item["type"] == "tool" and "text" not in item:
+                item.update(status="已中断", isError=True, text="本轮已中断，未收到工具结果。")
             steps.append(item)
-        if not running:
-            for pos in self.tools.values():
-                steps[pos].update(status="已中断", isError=True, text="本轮已中断，未收到工具结果。")
         message = {"role": "assistant", "ts": self.ts, "qq_turn_id": self.id,
-                   "content": text or "".join(s["raw"] for s in steps if s["type"] == "answer"),
+                   "content": text or "".join(s["raw"] for s in steps
+                                               if s["type"] == "answer" and not s.get("commentary")),
                    "steps": steps, "seq": self.seq}
+        if completed and self.codex_reasoning:
+            counts = self.codex_reasoning
+            message["codex_reasoning"] = {"tokens": sum(counts) if None not in counts else None}
         if self.context is not None:
             message["context"] = self.context
         if self.usage is not None:
@@ -413,6 +429,7 @@ class QQTurn:
             self.save(message)
             self.publish(ended=True, label=message.get("label") or "已完成",
                          pending_tools=bool(self.tools),
+                         codex_reasoning=message.get("codex_reasoning"),
                          context=self.context,
                          usage=self.usage,
                          session_usage=self.session_usage)
@@ -1476,10 +1493,10 @@ class QQService:
                             chunk = str(data.get("text") or "")
                             if show.get("think"):
                                 think_part += chunk
-                        elif event in ("tool_pending", "tool"):
+                        elif event == "tool":
                             name = str(data.get("name") or "")
                             args = data.get("arguments") or {}
-                            if event == "tool" and show.get("tools"):
+                            if show.get("tools"):
                                 flush_think()
                                 flush_answer()
                                 self._send_aux(send_text, self._tool_message(name, args))

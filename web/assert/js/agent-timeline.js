@@ -1,15 +1,9 @@
 function agentToolCard(name, args, out, status, index) {
   const details = el('details', 'agent-step agent-tool-step');
-  details.dataset.tool = name || '';
   details.dataset.ts = nowStamp();
-  details._args = args || {};
   details.open = false;
   const summary = el('summary', 'agent-step-head');
-  const labelText = agentToolLabel(name);
-  const hint = agentToolArgHint(name, args);
-  const label = el('span', 'agent-step-label',
-    '调用工具 · ' + labelText + (hint ? ' · ' + hint : ''));
-  label.title = hint || name || '';
+  const label = el('span', 'agent-step-label');
   const statusEl = el('span', 'agent-step-status', status || '');
   summary.appendChild(el('span', 'agent-step-icon', '🔧'));
   summary.appendChild(label);
@@ -17,14 +11,25 @@ function agentToolCard(name, args, out, status, index) {
   summary.appendChild(el('span', 'agent-step-time', details.dataset.ts));
   const argsBox = el('details', 'agent-tool-args-wrap');
   argsBox.appendChild(el('summary', '', '调用参数'));
-  const pre = el('pre', 'agent-tool-args', JSON.stringify(args || {}, null, 2));
+  const pre = el('pre', 'agent-tool-args');
   argsBox.appendChild(pre);
   const result = el('div', 'agent-tool-result');
   details.appendChild(summary);
   details.appendChild(argsBox);
   details.appendChild(result);
   out.flow.appendChild(details);
-  return { details, summary, label, statusEl, pre, result, name, index, args };
+  const card = { details, summary, label, statusEl, pre, result, index };
+  agentSetToolArgs(card, name, args);
+  return card;
+}
+
+function agentSetToolArgs(card, name, args) {
+  card.name = card.details.dataset.tool = name || '';
+  card.args = card.details._args = args || {};
+  const hint = agentToolArgHint(card.name, card.args);
+  card.label.textContent = '调用工具 · ' + agentToolLabel(card.name) + (hint ? ' · ' + hint : '');
+  card.label.title = hint || card.name;
+  card.pre.textContent = JSON.stringify(card.args, null, 2);
 }
 
 function agentToolStatus(card, status) {
@@ -300,6 +305,29 @@ function agentAppendSavedAnswer(out, raw, ts, forceNew) {
   attachAnswerActions(a.body);
 }
 
+function agentRenderToolStep(out, step) {
+  // 一轮内的快照和增量共用同一张卡。旧历史没有 ID，仍逐条按原顺序回放。
+  const id = step.tool_id;
+  const cards = id ? (out.toolCards ??= new Map()) : null;
+  const name = step.name || '工具';
+  const status = step.status || (step.isError ? '失败' : '完成');
+  let card = cards?.get(id);
+  if (!card) {
+    card = agentToolCard(name, step.args, out, status, 0);
+    cards?.set(id, card);
+    card.details.dataset.ts = step.ts || card.details.dataset.ts;
+    card.summary.querySelector('.agent-step-time').textContent = step.ts || '';
+  } else {
+    if (card.done) return;
+    agentSetToolArgs(card, name, step.args);
+  }
+  card.done = step.text != null || !['准备中…', '调用中'].includes(status);
+  card.details.dataset.isError = step.isError ? '1' : '0';
+  if (card.done) renderAgentToolResult(card, name, step.text || '', !!step.isError);
+  card.details.classList.toggle('err', !!step.isError);
+  agentToolStatus(card, status);
+}
+
 function agentRenderSavedSteps(out, steps) {
   steps.forEach(step => {
     if (!step || typeof step !== 'object') return;
@@ -324,21 +352,7 @@ function agentRenderSavedSteps(out, steps) {
       out.flow.appendChild(details);
       agentUpdateThinkPreview(details._think);
     } else if (step.type === 'tool') {
-      const status = step.status || (step.isError ? '失败' : '完成');
-      const card = agentToolCard(step.name || '工具', step.args || {},
-        out, status, 0);
-      card.details.dataset.ts = step.ts || card.details.dataset.ts || '';
-      card.details._args = step.args || {};
-      const timeEl = card.summary.querySelector('.agent-step-time');
-      if (timeEl) timeEl.textContent = step.ts || '';
-      card.done = true;
-      card.details.dataset.isError = step.isError ? '1' : '0';
-      if (step.text != null || !['准备中…', '调用中'].includes(status)) {
-        renderAgentToolResult(card, step.name || '工具', step.text || '',
-          !!step.isError);
-      }
-      if (step.isError) card.details.classList.add('err');
-      agentToolStatus(card, status);
+      agentRenderToolStep(out, step);
     } else if (step.type === 'image') {
       const wrap = el('div', 'agent-step agent-image-step');
       const image = el('img');
@@ -353,6 +367,7 @@ function agentRenderSavedSteps(out, steps) {
     } else if (step.type === 'answer') {
       if (!step.raw) return;
       agentAppendSavedAnswer(out, step.raw, step.ts, true);
+      if (step.commentary) out.answers.at(-1).body.dataset.commentary = '1';
     }
   });
 }

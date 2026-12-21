@@ -350,7 +350,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | QQ 指令 | `/stop`（也接受 `/停止`） | 不需要 @；直接调用本机 `/api/agent/stop` 停止当前聊天的活动轮次，停止后不发送最终回答 |
 | QQ 指令 | `/help` | 列出所有 QQ 指令；回复附带可点击填入输入框的指令按钮 |
 | GET | `/api/qq/workspaces`、`/api/qq/history` | 读取 QQ 工作区树；按工作区与会话 ID 校验归属后读取历史。`/api/qq/history` 支持 `history_page=1&history_turns=8&history_before=<索引>`，返回分页历史和用户轮次大纲 |
-| SSE | `qq-turn` | 按工作区、会话、轮次 ID 和序号推送思考、回答增量及工具状态。页面重连或序号跳跃时通过 `/api/qq/history` 补齐运行中的轮次 |
+| SSE | `qq-turn` | 按工作区、会话、轮次 ID 和序号推送思考摘要、回答增量及工具状态。`commentary` 标记独立进度消息，`tool.tool_id` 标识本轮内的一次调用。页面重连或序号跳跃时通过 `/api/qq/history` 补齐运行中的轮次 |
 | POST | `/api/qq/root`、`/api/qq/session` | 移动根目录（`mode=none/overwrite/skip`；`none` 只切换路径，`overwrite/skip` 选择同名文件策略；`keep_source` 决定复制后保留旧目录还是移动后删除，默认 true；`keep_failed` 仅在移动时决定覆盖失败或被跳过的文件是否留在旧目录，默认 true；旧目录删除尽力而为，删不掉的保持原样；`force` 允许使用没有 `.dlqq-qqbot` 标记的目标目录并写入标记）；在选定聊天新建或切换会话 |
 | POST | `/api/qq/workspace/name` | 保存工作区显示名；留空恢复 QQ 事件提供的群名或私聊昵称。子目录始终以目标 ID 命名 |
 | SSE | `qq-workspace-name` | 网关收包或后台资料查询发现名称变化时更新树，不重载会话历史。启动和打开 QQ 页时按已登记的目标 ID 刷新，群/私聊查询按各自限频合并排队 |
@@ -564,7 +564,11 @@ API Key 环境变量时，前端工具列表会显示这些工具，默认全选
 协议客户端参考官方 `@tencent-connect/qqbot-nodejs` 的公开源码，但运行时未使用、也未分发
 官方 Node.js SDK；其 MIT 许可证见 `licenses\QQBOT-NODEJS-MIT.txt` 和 `THIRD-PARTY-NOTICES.txt`。
 
-`QQTurn` 在每段文本首块、持续输出期间约每秒及步骤边界原子更新同一条 UI 消息。结束、停止和出错时立即保存。磁盘草稿标记为已中断，读取时由当前 Agent 运行时提供实时快照。Agent 和 QQ 按 CLI 事件转发公开思考摘要、进度回复和工具状态。展示过的最终文本和待执行工具需去重，进度消息不拼进最终回复。QQ 页的增量与模型上下文、发往 QQ 的最终回复分别处理；QQ 页也显示上下文占用、缓存命中率、输入/输出 Token 和 AI 回答操作栏，上下文注入/压缩复用 Agent 步骤。所有发送到 QQ 的文本优先走 Markdown，发送异常时回退为纯文本。QQ 页左侧「工作区与会话」栏复用 Agent 页的收起/展开、拖动宽度和记住收起状态的布局。
+`QQTurn` 在每段文本首块、持续输出期间约每秒及步骤边界原子更新同一条 UI 消息。结束、停止和出错时立即保存。磁盘草稿标记为已中断，读取时由当前 Agent 运行时提供实时快照。每次工具调用从首次事件取得本轮唯一的 `tool_id`，准备、执行和结果共用该标识。模型索引只关联尚未完成的调用。增量和历史快照按轮次与 `tool_id` 更新同一张卡，禁止用工具名或 DOM 子节点位置匹配。无标识的旧历史按原顺序回放。QQ 日志仅在 `tool` 事件记录调用开始。
+
+Agent 和 QQ 调用 Codex 时传 `-c model_reasoning_summary="auto"`。只把 CLI 返回的公开 `reasoning` 摘要作为思考步骤，`commentary` 单独展示并排除在最终回复和模型历史之外。已展示的最终文本和待执行工具需去重。QQ 正常结束时将各次 `turn.completed.usage.reasoning_output_tokens` 的合计写入结束事件和历史的 `codex_reasoning.tokens`，任一次缺失则写 `null`。本轮缺少 `usage` 时清空本轮统计，保留会话累计统计。
+
+QQ 页显示上下文占用、缓存命中率、输入/输出 Token 和 AI 回答操作栏，上下文注入与压缩复用 Agent 步骤。所有发送到 QQ 的文本优先走 Markdown，发送异常时回退为纯文本。QQ 页左侧「工作区与会话」栏复用 Agent 页的收起、展开、拖动宽度和记住收起状态的布局。
 
 QQ 图片消息从事件的 `attachments` 下载，转成 `image_url` data URL 内容块交给 `/api/agent/chat`，并随用户消息写入 QQ 会话历史；最多 4 张、单张 12 MiB。当前会话模型必须声明图片输入（API 模型设置勾选图片、Ollama 视觉模型自动识别）；Codex CLI 图片写入临时文件并传给 `codex exec --image`。
 

@@ -34,6 +34,7 @@ class _CodexEvents:
         self.native = {}
         self.answer = ""
         self.pending = {}
+        self.reasoning_tokens = None
 
     def __call__(self, line):
         if not line.startswith("{"):
@@ -42,8 +43,16 @@ class _CodexEvents:
             event = json.loads(line)
         except ValueError:
             return
-        if not isinstance(event, dict) or event.get("type") not in (
-                "item.started", "item.updated", "item.completed"):
+        if not isinstance(event, dict):
+            return
+        if event.get("type") == "turn.completed":
+            # 推理用量和公开摘要独立上报。缺少统计时不能当作 0。
+            usage = event.get("usage")
+            tokens = usage.get("reasoning_output_tokens") if isinstance(usage, dict) else None
+            if type(tokens) is int and tokens >= 0:
+                self.reasoning_tokens = tokens
+            return
+        if event.get("type") not in ("item.started", "item.updated", "item.completed"):
             return
         item = event.get("item")
         if not isinstance(item, dict):
@@ -284,6 +293,9 @@ def _codex_reply(executable, model, messages, tools, poll, effort, log, on_event
             args.extend(["-c", f"model_context_window={context}"])
         if effort:
             args.extend(["-c", "model_reasoning_effort=" + json.dumps(effort)])
+        if on_event is not None:
+            # Agent 和 QQ 的时间线需要公开摘要。推理等级本身不会开启摘要。
+            args.extend(["-c", 'model_reasoning_summary="auto"'])
         for feature in ("shell_tool", "unified_exec", "apps", "plugins", "hooks",
                         "computer_use", "browser_use", "multi_agent", "view_image",
                         "image_generation"):
@@ -556,6 +568,7 @@ def reply(name, messages, tools, poll, thinking=None, source="对话", on_event=
             if events and response:
                 response["_sent_text"] = events.answer
                 response["_sent_calls"] = events.pending
+                response["_reasoning_tokens"] = events.reasoning_tokens
             return response
         except (BrokenPipeError, ConnectionResetError):
             raise
