@@ -19,6 +19,7 @@ import traceback
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import nullcontext
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, unquote, urlsplit
 
@@ -2736,6 +2737,10 @@ class Handler(BaseHTTPRequestHandler):
             if not vision:
                 local_defs = [t for t in local_defs if t["function"]["name"] != agent_tools.READ_IMAGE]
             qq_key = str(body.get("qq_reply_key") or "") if wid.startswith("qq-") else ""
+            qq_request = qq_service.QQ.request_turn(qq_key, wid, session_id) if qq_key else None
+            if qq_key and (not qq_request or qq_request.cancelled.is_set()):
+                self._sse("done", {"text": "", "stopped": True, "end_reason": "user_stopped"})
+                return
             if qq_key and qq_service.QQ.file_sender(qq_key, wid, session_id):
                 local_defs = [*local_defs, qq_service.SEND_FILE_TOOL]
             # qq_send_reply 是 QQ 回合的固定内置工具，不能依赖本轮运行时的
@@ -3050,18 +3055,21 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 msgs = merge_session_history(
                     session_id, msgs, body.get("history_start"))
+            pending_steering = None
             if wid.startswith("qq-") and not body.get("compact"):
-                turn = qq_service.QQTurn(wid, session_id)
+                turn = qq_request or qq_service.QQTurn(wid, session_id)
+                # QQ 没有浏览器排队区。把上次未领取的插话按原时间恢复在本次消息之前。
+                pending_steering = load_agent_pending_steering(session_id)
                 history = list((session or {}).get("history") or [])
+                history.extend({"role": "user", "content": item["content"], "ts": item["ts"]}
+                               for item in pending_steering)
                 history.append({"role": "user", "content": msgs[-1]["content"],
-                                "ts": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+                                "ts": turn.ts})
                 history.append(turn.message())
                 save_session({"id": session_id, "kind": "agent", "workspace_id": wid,
                               "history": history, "model": model_label})
                 self._qq_turn = turn
-                with AGENT_INBOX_LOCK:
-                    agent_runtime["qq_turn"] = turn
-                turn.publish(started=True)
+                turn.start(agent_runtime)
             # 新会话的第一条消息在进入模型前先落一次 session：即使前端首轮保存
             # 失败、生成中被刷新或进程重启，会话也已经带上工作区和用户消息。
             if session_id and not wid.startswith("qq-") and (not isinstance(session, dict)
@@ -3343,7 +3351,7 @@ class Handler(BaseHTTPRequestHandler):
                     messages.insert(0, {"role": "system", "content": system_prompt})
                 added_user = False
                 if (last_user is not None and
-                        (not messages or not _same_model_message(
+                        (qq_request or not messages or not _same_model_message(
                             messages[-1], last_user))):
                     messages.append(last_user)
                     added_user = True
@@ -3385,8 +3393,8 @@ class Handler(BaseHTTPRequestHandler):
             user_query = ""
             # 进程/关机中断前已 accepted 但未注入的插话：从 sidecar 恢复，
             # 放在本轮当前 user 消息之前，保证下一轮先处理这些插话。
-            pending_steering = (load_agent_pending_steering(session_id)
-                                if session_id else [])
+            if pending_steering is None and session_id:
+                pending_steering = load_agent_pending_steering(session_id)
             if pending_steering:
                 recovered = [{"role": "user", "content": item.get("content")}
                              for item in pending_steering
@@ -3394,8 +3402,10 @@ class Handler(BaseHTTPRequestHandler):
                 if recovered:
                     insert_at = len(messages)
                     for idx in range(len(messages) - 1, -1, -1):
+                        # 时间/工作区快照也可能使用 user 角色，QQ 恢复时定位实际入站消息。
                         if (isinstance(messages[idx], dict) and
-                                messages[idx].get("role") == "user"):
+                                messages[idx].get("role") == "user" and
+                                (not qq_request or messages[idx] is last_user)):
                             insert_at = idx
                             break
                     messages[insert_at:insert_at] = recovered
@@ -3762,8 +3772,10 @@ class Handler(BaseHTTPRequestHandler):
 
             def drain_agent_steering(*, finishing=False):
                 """在步骤边界领取插话；只有运行中的轮次能收到。"""
-                items = _agent_take_steering(
-                    session_id, agent_runtime, finish_if_empty=finishing)
+                # QQ 入箱与领取共用轮次锁，防止清理恢复文件时覆盖刚到达的下一条插话。
+                with qq_request.lock if qq_request else nullcontext():
+                    items = _agent_take_steering(
+                        session_id, agent_runtime, finish_if_empty=finishing)
                 if items and finishing and (text or reasoning_parts):
                     # 时间线和模型上下文保持一致，刚生成的回答在新插话之前。
                     assistant_msg = {"role": "assistant", "content": text}

@@ -392,8 +392,8 @@ class QQBotClient:
     """QQ gateway 连接、消息分发和重连。
 
     agent_reply(kind, target_id, sender, text, display_name, send_file, attachments=...,
-                mentioned=..., raw=..., send_text=...) 由 WebUI 注入，用于调用本机 Agent
-    并返回回答文本；send_text(text, keyboard=None) 可直接发送过程消息/带按钮的指令列表，
+                mentioned=..., raw=..., send_text=...) 由 WebUI 注入，分发指令和模型输入。
+    send_text(text, keyboard=None) 可在回调返回后继续发送本轮回复或带按钮的指令列表，
     优先 Markdown，发送异常时回退纯文本。
     agent_stop(kind, target_id, sender) 用于处理 /stop。运行日志通过 log(level, text, data) 输出。
     """
@@ -712,9 +712,11 @@ class QQBotClient:
         else:
             self._queue.put_nowait(item)
 
-    def _send_text_preferred(self, kind, target, msg_id, text, sequences=None,
-                             keyboard=None):
+    def _send_text_preferred(self, kind, target, msg_id, text, keyboard=None, *,
+                             sequences=None):
         """发送文本时优先使用 Markdown，接口异常时回退纯文本。"""
+        if self._stop.is_set():
+            return
         try:
             self.api.send_markdown(kind, target, msg_id, text, keyboard, sequences)
             return
@@ -738,9 +740,9 @@ class QQBotClient:
             send_file = (partial(self.api.send_file, kind, target, msg_id, sequences)
                          if kind in ("c2c", "group") and msg_id else None)
 
-            def send_reply_text(text, keyboard=None):
-                self._send_text_preferred(kind, target, msg_id, text,
-                                          sequences, keyboard)
+            # 模型在后台运行，不能让上一轮的回调捕获循环里下一条消息的收件人和序号。
+            send_reply_text = partial(self._send_text_preferred, kind, target, msg_id,
+                                      sequences=sequences)
             try:
                 answer = self.agent_reply(
                     kind, target, item["sender"], item["content"], item.get("display_name"),

@@ -237,13 +237,22 @@ function agentFindPendingSteer(out, data) {
   const bubbles = [...host.querySelectorAll('.agent-steer-step.pending')];
   const id = String(data.id || '');
   if (id) {
-    const byId = bubbles.find(wrap => wrap.dataset.requestId === id);
-    if (byId) return byId;
+    return bubbles.find(wrap => wrap.dataset.requestId === id) || null;
   }
   const ts = String(data.ts || '');
   const content = data.content;
   return bubbles.find(wrap => (ts && wrap.dataset.ts === ts) ||
     (contentParts(wrap._content).text === contentParts(content).text)) || null;
+}
+
+function agentDeliverSteer(out, data) {
+  flushAgentAnswers(out);
+  const pending = agentFindPendingSteer(out, data);
+  if (pending) {
+    agentMarkSteerDelivered(pending, data.ts || '', data.id || '');
+  } else {
+    agentSteerStep(out, data.content || '', data.ts || '', false, data.id || '');
+  }
 }
 
 // 把实时时间线序列化到 assistant 历史项里，只供 UI 重开时重建，不参与模型上下文。
@@ -363,7 +372,7 @@ function agentRenderSavedSteps(out, steps) {
       wrap.appendChild(image);
       out.flow.appendChild(wrap);
     } else if (step.type === 'user') {
-      agentSteerStep(out, step.content || '', step.ts || '');
+      agentSteerStep(out, step.content || '', step.ts || '', false, step.id || '');
     } else if (step.type === 'answer') {
       if (!step.raw) return;
       agentAppendSavedAnswer(out, step.raw, step.ts, true);

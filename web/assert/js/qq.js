@@ -287,6 +287,9 @@ function qqRenderHistoryMessages(container, history, startIndex, options) {
       out.turn.querySelector('.agent-turn-head').setAttribute('aria-expanded', 'true');
     }
     if (options.collectLive && m.running) {
+      for (const item of m.pending_steering || []) {
+        agentSteerStep(out, item.content, item.ts, true, item.id);
+      }
       qqLive = {id:m.qq_turn_id, seq:m.seq, out};
     }
   });
@@ -426,7 +429,9 @@ function qqOnLog(entry) {
   if ($('#qq').classList.contains('on') && ['chat', 'session', 'workspace'].includes(entry.level)) {
     const sid = entry.data && entry.data.session_id;
     if (entry.level === 'chat' && sid === qqSelected) {
-      if (entry.data.direction === 'in') {
+      // 运行中的插话由 qq-turn 按 ID 确认，待触发的历史不能先渲染成另一轮用户消息。
+      if (entry.data.direction === 'in' && !entry.data.steering &&
+          !(qqLive && (entry.data.stored || entry.data.ignored))) {
         const text = String(entry.text || '（图片）');
         // 真正触发 Agent 时，日志里的 text 是发送给模型的合并内容；
         // 页面上按 [QQ用户: ...] 分段恢复成独立消息显示。
@@ -849,6 +854,7 @@ function qqOnTurn(change) {
   }
   if (change.session_usage) QQ_SESSION_USAGE = change.session_usage;
   if (change.ended) {
+    out.pendingBox?.remove();
     flushAgentAnswers(out, true);
     QQ_USAGE = change.usage || null;
     if (QQ_USAGE) attachTurnUsage(out, QQ_USAGE);
@@ -857,6 +863,11 @@ function qqOnTurn(change) {
     out.title.textContent = change.label;
     qqLive = null;
     qqUpdateContextMeter();
+  } else if (change.steer_pending) {
+    const item = change.steer_pending;
+    agentSteerStep(out, item.content, item.ts, true, item.id);
+  } else if (change.steer) {
+    agentDeliverSteer(out, change.steer);
   } else if (change.kind === 'think') {
     const think = agentEnsureThink(out);
     if (change.ts) {

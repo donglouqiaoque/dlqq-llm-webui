@@ -1504,13 +1504,13 @@ def _agent_runtime_deactivate(session_id, runtime=None):
                 current["accepting"] = False
 
 
-def _agent_cancel(session_id):
+def _agent_cancel(session_id, *, expected=None):
     """显式停止 Agent 轮次；保留尚未注入的插话供前端转为排队。"""
     if not session_id:
         return {"stopped": False, "pending_steering": []}
     with AGENT_INBOX_LOCK:
         runtime = AGENT_INBOX.get(session_id)
-        if runtime is None:
+        if runtime is None or (expected is not None and runtime is not expected):
             return {"stopped": False, "pending_steering": []}
         # 已 accepted 但未在步骤边界领取的插话不能因为停止而消失。
         pending = list(runtime.get("inbox") or [])
@@ -1519,8 +1519,9 @@ def _agent_cancel(session_id):
         cancel = runtime.get("cancel")
         if cancel is not None:
             cancel.set()
-    # pending 已返回给前端转排队，sidecar 不能保留，避免下一轮重复注入。
-    _save_agent_pending(session_id, [])
+    # Agent 页把未领取的插话转为排队。QQ 没有前端队列，保留到下一次触发。
+    if not runtime.get("qq_turn"):
+        _save_agent_pending(session_id, [])
     return {"stopped": True, "pending_steering": pending}
 
 
@@ -1560,7 +1561,7 @@ def _save_agent_pending(session_id, items):
         pass
 
 
-def _agent_steer(session_id, content, ts="", request_id=""):
+def _agent_steer(session_id, content, ts="", request_id="", *, expected=None):
     """把插话放入正在运行轮次的下一步收件箱；空闲/已结束返回 None。
 
     每一条插话都带稳定 id，前端 pending 气泡和 SSE steer 按 id 对账，
@@ -1570,7 +1571,8 @@ def _agent_steer(session_id, content, ts="", request_id=""):
         return None
     with AGENT_INBOX_LOCK:
         runtime = AGENT_INBOX.get(session_id)
-        if runtime is None or not runtime.get("accepting"):
+        if (runtime is None or not runtime.get("accepting")
+                or (expected is not None and runtime is not expected)):
             return None
         item = {
             "id": str(request_id or uuid.uuid4().hex),

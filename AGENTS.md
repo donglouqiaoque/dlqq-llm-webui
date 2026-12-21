@@ -347,10 +347,10 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | QQ 指令 | `/reply off\|read\|at\|all [条数]` | 设置本会话回复模式：off 忽略普通消息，read 只存历史，at 仅在 @/@all 时发送历史+当前，all 达到阈值或 @ 时立即发送 |
 | QQ 指令 | `/history <条数> <Byte>` | 设置每会话历史消息上限；先按条数截断，再按 UTF-8 内容字节减少条数，至少保留 1 条 |
 | QQ 指令 | `/show simple\|reply <all/final>\|tools <error/noerror>\|think\|all` | 控制发送到 QQ 的显示等级；simple 仅允许 `qq_send_reply` 工具主动发送 |
-| QQ 指令 | `/stop`（也接受 `/停止`） | 不需要 @；直接调用本机 `/api/agent/stop` 停止当前聊天的活动轮次，停止后不发送最终回答 |
+| QQ 指令 | `/stop`（也接受 `/停止`） | 无需 @，按当前聊天的选中会话取消对应的 Agent 轮次，停止后不补发回复 |
 | QQ 指令 | `/help` | 列出所有 QQ 指令；回复附带可点击填入输入框的指令按钮 |
 | GET | `/api/qq/workspaces`、`/api/qq/history` | 读取 QQ 工作区树；按工作区与会话 ID 校验归属后读取历史。`/api/qq/history` 支持 `history_page=1&history_turns=8&history_before=<索引>`，返回分页历史和用户轮次大纲 |
-| SSE | `qq-turn` | 按工作区、会话、轮次 ID 和序号推送思考摘要、回答增量及工具状态。`commentary` 标记独立进度消息，`tool.tool_id` 标识本轮内的一次调用。页面重连或序号跳跃时通过 `/api/qq/history` 补齐运行中的轮次 |
+| SSE | `qq-turn` | 按工作区、会话、轮次 ID 和序号推送思考摘要、回答增量、工具状态及插话。`commentary` 标记独立进度消息，`tool.tool_id` 标识本轮内的一次调用。`steer_pending` 和 `steer` 共享插话 ID。页面重连或序号跳跃时通过 `/api/qq/history` 补齐运行中的轮次 |
 | POST | `/api/qq/root`、`/api/qq/session` | 移动根目录（`mode=none/overwrite/skip`；`none` 只切换路径，`overwrite/skip` 选择同名文件策略；`keep_source` 决定复制后保留旧目录还是移动后删除，默认 true；`keep_failed` 仅在移动时决定覆盖失败或被跳过的文件是否留在旧目录，默认 true；旧目录删除尽力而为，删不掉的保持原样；`force` 允许使用没有 `.dlqq-qqbot` 标记的目标目录并写入标记）；在选定聊天新建或切换会话 |
 | POST | `/api/qq/workspace/name` | 保存工作区显示名；留空恢复 QQ 事件提供的群名或私聊昵称。子目录始终以目标 ID 命名 |
 | SSE | `qq-workspace-name` | 网关收包或后台资料查询发现名称变化时更新树，不重载会话历史。启动和打开 QQ 页时按已登记的目标 ID 刷新，群/私聊查询按各自限频合并排队 |
@@ -558,7 +558,7 @@ API Key 环境变量时，前端工具列表会显示这些工具，默认全选
 **QQ 机器人**：`qq_client.py` 用标准库实现 QQ 开放平台 access_token、WebSocket gateway
 （HELLO/Identify/心跳/重连）和 C2C/群聊消息回复；`web/qq_service.py` 管理
 `.cache/config/qq/bot.json`（只保存 AppID/Secret 环境变量名）、收集本机内置工具和 MCP 工具，
-并通过本机 `/api/agent/chat` 执行完整 Agent 循环后把最终回答发回 QQ。QQ 页分为配置 / 会话 / 日志三个选项卡；可配置新的
+并通过本机 `/api/agent/chat` 执行完整 Agent 循环，按 `/show` 设置向 QQ 转发回复。QQ 页分为配置 / 会话 / 日志三个选项卡，可配置
 「新会话默认模型」及思考等级、根工作区、回复/显示策略，启停服务并按工作区查看会话。默认根目录为 `.runtime/qqbot`，每个目标 ID 对应固定的一级子目录。移动根工作区时先选择迁移文件或不迁移文件；迁移时再选择 `overwrite`（同名文件用旧目录覆盖）或 `skip`（保留目标同名文件），并由 `keep_source` 决定复制还是移动：保留旧文件时只复制，不保留时在复制成功后删除旧根目录。覆盖失败或被跳过的文件由 `keep_failed` 决定是否留在旧目录，默认保留；`keep_source=false` 时未保留的旧文件尽力删除，删不掉的保持原样，不强制处理。`force=true` 允许目标不是已有 QQ 根工作区，并在目标写入 `.dlqq-qqbot` 标记。工作区与当前会话持久化在 `.cache/workspaces/qq.json`，Agent 会话历史沿用已有存储。旧目标的首个会话保留原 ID；`/session` 命令先于模型处理。日志通过 SSE `qq-log` 实时推送并支持
 `/api/qq/logs` 回填。QQ 根路径只读，浏览按钮向 `/api/workspaces/pick` 传 `scope=qq`，选择新目录并确认后才迁移。QQ 会话复用 Agent 的消息和步骤回放组件，显式传入 QQ 容器。新回答按同一格式保存思考、工具和答案步骤。QQ 会话历史按用户轮次分页懒加载，滚动到顶部、点击「加载更早消息」或右侧轮次轨道时补旧页；右侧轨道复用 Agent 页的会话内快速跳转。QQ 服务依赖 WebUI 内部端口和一次性 token，只在 WebUI 进程内运行。
 协议客户端参考官方 `@tencent-connect/qqbot-nodejs` 的公开源码，但运行时未使用、也未分发
@@ -572,7 +572,13 @@ QQ 页显示上下文占用、缓存命中率、输入/输出 Token 和 AI 回�
 
 QQ 图片消息从事件的 `attachments` 下载，转成 `image_url` data URL 内容块交给 `/api/agent/chat`，并随用户消息写入 QQ 会话历史；最多 4 张、单张 12 MiB。当前会话模型必须声明图片输入（API 模型设置勾选图片、Ollama 视觉模型自动识别）；Codex CLI 图片写入临时文件并传给 `codex exec --image`。
 
-群聊全量消息都进入 QQ 服务，客户端不再按 @ 或作者 bot 标记在进软件前丢弃；是否触发模型由会话 `reply_mode` 决定。每个 QQ 会话在 `.cache/workspaces/qq.json` 保存 `messages` 历史，以及 `reply_mode` / `reply_threshold` / `history_count` / `history_bytes` / `allowed_models` / `show_*` 字段。默认回复模式为 `all`；`/reply read` 只存历史，`/reply at` 仅在 @（含 @全体成员）时发送历史+当前，`/reply all [条数]` 达到阈值或 @ 时发送。历史先按条数、再按 UTF-8 内容长度裁剪，至少保留一条。会话模型列表支持 `allowed_models` 限制，`/model` 和页面都只显示允许模型并分页；`/show` 支持 simple/reply/tools/think/all，`simple` 只允许 `qq_send_reply` 工具主动发送。消息索引 `_msg_index` 用于按 `message_scene.ext` 的 `msg_idx` / `ref_msg_idx` 补齐引用作者 ID。`/stop` 在 QQ 客户端直接就绪，调用本机 `/api/agent/stop` 停止当前会话轮次，停止后不发送最终回答。
+群聊全量消息进入 QQ 服务，客户端不按 @ 或作者 bot 标记丢弃消息。每个 QQ 会话在 `.cache/workspaces/qq.json` 保存 `messages` 历史和 `reply_mode` / `reply_threshold` / `history_count` / `history_bytes` / `allowed_models` / `show_*` 字段。历史先按条数、再按 UTF-8 内容长度裁剪，至少保留一条。`/model` 和页面都按 `allowed_models` 筛选并分页。`_msg_index` 根据 `message_scene.ext` 的 `msg_idx` / `ref_msg_idx` 补齐引用信息。
+
+QQ 接收线程按顺序分发消息，模型轮次在后台按会话独立运行。发送回调绑定入站消息的目标、消息 ID 和序号。`/` 指令可以在生成期间处理，权限指令保留原有审批顺序。所有普通消息先经过 `/reply` 规则，默认 `all`。`off` 忽略，`read` 只记录，群聊 `at` 等待 @机器人或 @全体成员，`all [条数]` 等待阈值或 @。触发后将历史和当前消息一起提交，已有活动轮次时复用 Agent 插话收件箱。
+
+`QQTurn` 在 `meta` 前暂存插话，恢复旧记录后通过 `_agent_steer` 提交到对应运行时。入箱和领取共用轮次锁。`pending_steering` 只在实时快照中展示，前端复用 Agent 右侧插话组件并按 ID 确认，收到 `steer` 后才保存为 `user` 步骤。`/stop` 直接调用 `_agent_cancel`，取消当前会话的轮次，未领取的插话保留到下一次触发。收件箱已关闭时，新轮次等待上轮保存结束。
+
+`/show reply all` 逐条转发 Codex CLI 完整的进度和正文，包括带工具调用的结构化回答。流式 API 按工具、插话和结束事件分段，隐藏工具详情不影响发送。`done` 不重发已发送的正文。`reply final` 只转发最终回答，`simple` 仅由 `qq_send_reply` 主动发言，`tools`、`think` 和 `all` 按原设置追加相应信息。
 
 QQ 的 `tools` 请求字段使用 MCP 原始工具名。Agent 按服务器投影模型侧名称，再以原名执行。QQ 回合固定注册 `qq_send_reply`，通过临时回复标识、工作区和会话共同绑定发送回调。`qq_send_file` 需要文件回复通道和至少只读的资源权限，限当前 QQ 工作区内的文件。网关事件决定收件人和被回复的消息。普通文件使用类型 4 上传，再以类型 7 回复。同一入站消息的文件和文本回复共享递增序号。达到 5 MiB 时分片，普通文件上限 100 MiB。
 

@@ -525,15 +525,7 @@ async function agentSend(options) {
           agentRenderInjections(out, data.items || []);
           agentScrollIf(stick);
         } else if (ev[1] === 'steer') {
-          flushAgentAnswers(out);
-          const pendingSteer = agentFindPendingSteer(out, data);
-          if (pendingSteer) {
-            agentMarkSteerDelivered(
-              pendingSteer, data.ts || '', data.id || '');
-          } else {
-            agentSteerStep(out, data.content || '', data.ts || '',
-              false, data.id || '');
-          }
+          agentDeliverSteer(out, data);
           agentScrollIf(stick);
         } else if (ev[1] === 'context') {
           state.contextData = data;

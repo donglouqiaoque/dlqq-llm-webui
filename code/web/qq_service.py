@@ -5,7 +5,7 @@ QQ 协议在 qq_client.py；本模块负责：
     - .cache/config/qq/bot.json 配置（只保存环境变量名，不保存 Secret）；
     - 启动/停止 QQBotClient；
     - 收集本机 Agent 工具（内置工具 + MCP 工具）；
-    - 通过本机 /api/agent/chat 调用完整 Agent 循环，把最终回答发回 QQ；
+    - 通过本机 /api/agent/chat 运行会话，按显示等级转发回复并接收插话；
     - 维护 QQ 运行/对话日志并通过 SSE qq-log 推给前端。
 """
 import base64
@@ -23,6 +23,7 @@ import uuid
 import agent_tools
 import mcp_client
 import qq_client
+import webui_agent
 import webui_permissions as permissions
 
 from webui_mcp import ensure_mcp_client, load_mcp_servers
@@ -247,10 +248,21 @@ def _qq_stamp():
 
 class QQTurn:
     """将 Agent 的事件流同步到 QQ 页，按同一轮次 ID 更新会话末尾的消息。"""
-    def __init__(self, wid, sid):
+    def __init__(self, wid, sid, model="", send_text=None, send_file=None):
         self.wid = wid
         self.sid = sid
         self.id = uuid.uuid4().hex
+        # 回复凭据不随公开的时间线 ID 广播。每个会话只给自己的运行时投递插话。
+        self.reply_key = uuid.uuid4().hex
+        self.model = model
+        self.send_text = send_text
+        self.send_file = send_file
+        self.show = _qq_show_config({})
+        self.runtime = None
+        self.ready = False
+        self.pending = {}
+        self.cancelled = threading.Event()
+        self.done = threading.Event()
         self.ts = _qq_stamp()
         self.lock = threading.RLock()
         self.seq = 0
@@ -267,6 +279,50 @@ class QQTurn:
         HUB.push("qq-turn", {"workspace_id": self.wid, "session_id": self.sid,
                              "turn_id": self.id, "seq": self.seq, **change})
 
+    def start(self, runtime):
+        with self.lock:
+            self.runtime = runtime
+            with AGENT_INBOX_LOCK:
+                runtime["qq_turn"] = self
+            if self.cancelled.is_set():
+                webui_agent._agent_cancel(self.sid, expected=runtime)
+            self.publish(started=True)
+
+    def stop(self):
+        self.cancelled.set()
+        with self.lock:
+            if self.runtime:
+                webui_agent._agent_cancel(self.sid, expected=self.runtime)
+
+    def _post(self, item):
+        return webui_agent._agent_steer(
+            self.sid, item["content"], item["ts"], item["id"], expected=self.runtime)
+
+    def steer(self, content, ts):
+        """先显示待注入气泡。和 Agent 页一样，收到 meta 后才能写入本轮收件箱。"""
+        with self.lock:
+            if self.ended or self.cancelled.is_set():
+                return False
+            item = {"id": uuid.uuid4().hex, "content": content, "ts": ts}
+            if self.ready and not self._post(item):
+                return False
+            self.pending[item["id"]] = item
+            if self.runtime:
+                self.seq += 1
+                self.publish(steer_pending=item)
+            return True
+
+    def close_request(self):
+        with self.lock:
+            self.ended = True
+            self.runtime = None
+            # 请求在 meta 之前失败或被停止时，插话还没交给 Agent 的恢复机制。
+            if self.pending and not self.ready:
+                previous = webui_agent.load_agent_pending_steering(self.sid)
+                saved = {item["id"] for item in previous}
+                previous.extend(item for key, item in self.pending.items() if key not in saved)
+                webui_agent._save_agent_pending(self.sid, previous)
+
     def summary(self, text):
         self.record("reasoning", {"text": text + "\n"})
 
@@ -278,6 +334,13 @@ class QQTurn:
     def record(self, event, data):
         with self.lock:
             if self.ended:
+                return
+            if event == "meta":
+                if self.runtime and not self.ready and not self.cancelled.is_set():
+                    for item in self.pending.values():
+                        if not self._post(item):
+                            return
+                    self.ready = True
                 return
             if event in ("done", "error"):
                 self.finish(event, data)
@@ -299,6 +362,12 @@ class QQTurn:
                     if commentary:
                         self.steps[-1]["commentary"] = change["commentary"] = True
                 self.steps[-1]["chunks"].append(text)
+            elif event == "steer":
+                item = {"id": data.get("id") or "", "content": data["content"],
+                        "ts": data.get("ts") or stamp}
+                self.pending.pop(item["id"], None)
+                self.steps.append({"type": "user", **item})
+                change = {"steer": item}
             elif event == "inject":
                 items = data.get("items") or []
                 if not items:
@@ -400,6 +469,8 @@ class QQTurn:
             message["session_usage"] = self.session_usage
         if running:
             message["running"] = True
+            if self.pending:
+                message["pending_steering"] = list(self.pending.values())
         elif not completed:
             message.update(failed="stopped" if stopped else True,
                            label="已停止" if stopped else "已中断")
@@ -419,7 +490,7 @@ class QQTurn:
             data = data or {}
             self.ended = True
             self.seq += 1
-            stopped = bool(data.get("stopped"))
+            stopped = self.cancelled.is_set() or bool(data.get("stopped"))
             if isinstance(data.get("usage"), dict):
                 self.usage = data["usage"]
             if isinstance(data.get("session_usage"), dict):
@@ -528,14 +599,10 @@ class QQService:
         self._tools = []
         self._local_tools = []
         self._active = 0
-        self._reply_sessions = set()
-        self._file_replies = {}
-        self._text_replies = {}
+        self._stopping = False
         self._model_menus = {}
-        self._pending = {}
         self._msg_index = {}
         self._active_requests = {}
-        self._stopped_requests = set()
 
     # ---- 日志 ----
     def log(self, level, text, data=None):
@@ -643,11 +710,8 @@ class QQService:
         save_qq_config(cfg)
         self.config = cfg
         with self._lock:
-            self._pending.clear()
+            self._stopping = False
             self._msg_index.clear()
-            self._active_requests.clear()
-            self._stopped_requests.clear()
-            self._text_replies.clear()
         self.refresh_tools()
         try:
             check_api = qq_client.QQApi(app_id, app_secret)
@@ -672,13 +736,11 @@ class QQService:
     def stop(self):
         with self._lock:
             bot, self.bot = self.bot, None
-            self._file_replies.clear()
-            self._text_replies.clear()
-            self._pending.clear()
+            self._stopping = True
             self._msg_index.clear()
-            self._active_requests.clear()
-            self._stopped_requests.clear()
-            self._text_replies.clear()
+            turns = list(self._active_requests.values())
+        for turn in turns:
+            turn.stop()
         if bot:
             bot.stop()
             self.log("info", "QQ 服务已停止")
@@ -731,7 +793,7 @@ class QQService:
             if action == "delete":
                 with AGENT_INBOX_LOCK:
                     busy = sid in AGENT_INBOX
-                if busy or sid in self._reply_sessions:
+                if busy or sid in self._active_requests:
                     raise ValueError("该会话仍在生成回答，请在结束后删除")
             QQ_SPACES.edit_session(wid, sid, action, body)
             if action == "delete":
@@ -919,6 +981,10 @@ class QQService:
                 send_text, "用法：/show simple|reply <all/final>|tools <error/noerror>|think|all")
         QQ_SPACES.update_session_config(wid, sid, values)
         show = _qq_show_config(values)
+        with self._lock:
+            turn = self._active_requests.get(sid)
+            if turn:
+                turn.show.update(show)
         return self._command_reply(
             send_text,
             f"显示等级已设为 {show['mode']}："
@@ -1095,13 +1161,20 @@ class QQService:
                 {"label": name, "command": name} for name, _ in QQ_COMMANDS
             ]))
 
-    def file_sender(self, key, wid, sid):
+    def request_turn(self, key, wid, sid):
         with self._lock:
-            return self._file_replies.get((key, wid, sid))
+            turn = self._active_requests.get(sid)
+            if turn and turn.wid == wid and turn.reply_key == key:
+                return turn
+        return None
+
+    def file_sender(self, key, wid, sid):
+        turn = self.request_turn(key, wid, sid)
+        return turn.send_file if turn and not turn.cancelled.is_set() else None
 
     def text_sender(self, key, wid, sid):
-        with self._lock:
-            return self._text_replies.get((key, wid, sid))
+        turn = self.request_turn(key, wid, sid)
+        return turn.send_text if turn and not turn.cancelled.is_set() else None
 
     def simple_sender(self, key, wid, sid):
         try:
@@ -1225,52 +1298,19 @@ class QQService:
                 out.append(image)
         return out
 
-    def _pending_key(self, kind, target):
-        return (str(kind or ""), str(target or ""))
-
     def stop_turn(self, kind, target, sender=""):
-        """QQ /stop：停止当前聊天的本轮 Agent 请求。"""
-        key = self._pending_key(kind, target)
+        """只停止这个聊天当前选中的会话，包括正在等待 Agent 就绪的请求。"""
+        peer = next((p for p in QQ_SPACES.snapshot()["workspaces"]
+                     if p["kind"] == kind and p["target"] == target), None)
         with self._lock:
-            sid = self._active_requests.get(key)
-            if not sid:
-                return "当前没有正在生成的回答"
-            self._stopped_requests.add(sid)
-        try:
-            self._post_agent_stop(sid)
-        except Exception as exc:
-            with self._lock:
-                self._stopped_requests.discard(sid)
-            return f"停止本轮回答失败：{exc}"
+            turn = self._active_requests.get(peer["current"]) if peer else None
+        if not turn:
+            return "当前没有正在生成的回答"
+        turn.stop()
         self.log("session", "收到 /stop，正在停止本轮回答",
-                 {"kind": kind, "target": target, "session_id": sid, "sender": sender})
+                 {"kind": kind, "target": target, "workspace_id": turn.wid,
+                  "session_id": turn.sid, "sender": sender})
         return "正在停止本轮回答…"
-
-    def _post_agent_stop(self, sid):
-        port = int(STATE.get("port") or 0)
-        token = str(STATE.get("token") or "")
-        if not port or not token:
-            raise RuntimeError("WebUI 内部地址未就绪")
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/agent/stop?t={token}",
-            data=json.dumps({"session_id": sid}).encode("utf-8"),
-            headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            body = json.loads(resp.read().decode("utf-8", "replace"))
-        if not isinstance(body, dict) or not body.get("ok"):
-            raise RuntimeError((body or {}).get("error") or "停止接口没有返回成功")
-
-    def _is_stopped(self, sid):
-        with self._lock:
-            return sid in self._stopped_requests
-
-    def _append_qq_message(self, wid, sid, item):
-        stored = dict(item)
-        stored["ts"] = _qq_stamp()
-        try:
-            QQ_SPACES.append_qq_message(wid, sid, stored)
-        except (OSError, ValueError):
-            pass
 
     def _content_for_items(self, items, model):
         images = self._items_images(items)
@@ -1293,23 +1333,19 @@ class QQService:
         return _qq_message_content(
             "\n\n".join(self._format_message(item) for item in items), image_urls), None
 
-    def _restore_pending(self, kind, target, pending, current):
-        # 兼容旧调用：真实历史已落 QQ_SPACES，这里不再使用进程内 pending。
-        return
-
     def _agent_reply(self, kind, target, sender, text, display_name=None, send_file=None,
                      attachments=None, mentioned=True, raw=None, send_text=None,
                      sender_name=None):
-        reply_sid = None
-        reply_key = uuid.uuid4().hex
-        wid = ""
+        """按接收顺序处理指令和触发条件，耗时的模型轮次交给会话线程。"""
         with self._lock:
+            if self._stopping:
+                return ""
             self._active += 1
         try:
             quote = self._remember_message(kind, target, sender, text, display_name, raw,
                                            sender_name or "")
             current = {"kind": kind, "sender": sender, "display_name": display_name or "",
-                       "sender_name": sender_name or "",
+                       "sender_name": sender_name or "", "ts": _qq_stamp(),
                        "text": text, "quote": quote, "attachments": attachments or []}
             with self._lock:
                 wid, sid, _ = QQ_SPACES.route(kind, target, None, display_name)
@@ -1324,29 +1360,35 @@ class QQService:
                 return result
             cfg = self._session_config(wid, sid)
             mode = self._reply_mode(cfg)
-            is_group = kind == "group"
-            is_direct = not is_group
-            mentioned = bool(mentioned)
             at_event = mentioned and kind in ("group", "channel")
             if mode == "off":
                 self.log("chat", text or ("（引用消息）" if quote else "（图片）"),
                          dict(meta, direction="in", ignored=True))
                 return ""
-            self._append_qq_message(wid, sid, current)
-            if mode == "read":
-                self.log("chat", text or ("（引用消息）" if quote else "（图片）"),
-                         dict(meta, direction="in", stored=True))
-                return ""
-            trigger = mode == "at" and (is_direct or at_event)
+            items = QQ_SPACES.append_qq_message(wid, sid, current)
+            trigger = mode == "at" and (kind != "group" or at_event)
             if mode == "all":
-                messages = QQ_SPACES.qq_messages(wid, sid)
                 threshold = max(1, int(cfg.get("reply_threshold") or 1))
-                trigger = at_event or len(messages) >= threshold
+                trigger = at_event or len(items) >= threshold
             if not trigger:
                 self.log("chat", text or ("（引用消息）" if quote else "（图片）"),
                          dict(meta, direction="in", stored=True))
                 return ""
-            items = QQ_SPACES.qq_messages(wid, sid) or [current]
+            message = "\n\n".join(self._format_message(item) for item in items)
+            with self._lock:
+                previous = self._active_requests.get(sid)
+            content = None
+            if previous and not previous.ended and not previous.cancelled.is_set():
+                # /model 可以切换下一轮模型，当前轮的图片能力仍按正在运行的模型验证。
+                content, error = self._content_for_items(items, previous.model)
+                if error:
+                    self.log("warn", error, meta)
+                    return error
+                if previous.steer(content, current["ts"]):
+                    QQ_SPACES.clear_qq_messages(wid, sid)
+                    self.log("chat", message, dict(meta, direction="in", steering=True))
+                    return ""
+
             model, thinking = QQ_SPACES.session_settings(wid, sid)
             models = self._allowed_models(cfg)
             if model not in {m["name"] for m in models}:
@@ -1354,53 +1396,67 @@ class QQService:
                 if model:
                     self.edit_session(wid, sid, "model", {"model": model})
                     model, thinking = QQ_SPACES.session_settings(wid, sid)
-            content, error = self._content_for_items(items, model)
-            if error:
-                self.log("warn", error, meta)
-                return error
             if not model:
                 return "请发送 /model 或在 QQ 页为本会话选择模型"
-            show = _qq_show_config(cfg)
-            self.log("chat", "\n\n".join(self._format_message(item) for item in items),
-                     dict(meta, direction="in"))
-            QQ_SPACES.clear_qq_messages(wid, sid)
-            self.refresh_tools()
-            if send_file:
-                with self._lock:
-                    self._file_replies[reply_key, wid, sid] = send_file
-            if send_text:
-                with self._lock:
-                    self._text_replies[reply_key, wid, sid] = send_text
-            reply_sid = sid
-            self._reply_sessions.add(sid)
+            if not previous or content is None or model != previous.model:
+                content, error = self._content_for_items(items, model)
+                if error:
+                    self.log("warn", error, meta)
+                    return error
+            turn = QQTurn(wid, sid, model, send_text, send_file)
+            turn.show = _qq_show_config(cfg)
+            worker = threading.Thread(
+                target=self._run_turn, args=(turn, previous.done if previous else None,
+                                             content, thinking, meta),
+                name="qq-turn-" + sid[:8], daemon=True)
             with self._lock:
-                self._active_requests[self._pending_key(kind, target)] = sid
-            try:
+                if self._stopping:
+                    return ""
+                self.log("chat", message, dict(meta, direction="in"))
+                self._active_requests[sid] = turn
+                self._active += 1
                 try:
-                    answer = self._call_agent(
-                        wid, sid, content, model, thinking, reply_key,
-                        send_text=send_text, show=show)
+                    worker.start()
                 except Exception:
-                    if self._is_stopped(sid):
-                        return ""
+                    self._active -= 1
+                    if previous and not previous.done.is_set():
+                        self._active_requests[sid] = previous
+                    else:
+                        self._active_requests.pop(sid, None)
                     raise
-                if self._is_stopped(sid):
-                    return ""
-                if show["simple"] or show["reply"] == "all":
-                    return ""
-                self.log("chat", answer, dict(meta, direction="out"))
-                return answer
-            finally:
-                with self._lock:
-                    if self._active_requests.get(self._pending_key(kind, target)) == sid:
-                        self._active_requests.pop(self._pending_key(kind, target), None)
-                    self._stopped_requests.discard(sid)
+            QQ_SPACES.clear_qq_messages(wid, sid)
+            return ""
         finally:
             with self._lock:
-                self._reply_sessions.discard(reply_sid)
-                self._file_replies.pop((reply_key, wid, reply_sid), None)
-                self._text_replies.pop((reply_key, wid, reply_sid), None)
                 self._active -= 1
+
+    def _run_turn(self, turn, previous_done, content, thinking, meta):
+        try:
+            # 只有上轮已停止或在最后一个步骤关闭收件箱时，才需要等待其写回历史。
+            if previous_done:
+                previous_done.wait()
+            if turn.cancelled.is_set():
+                return
+            self.refresh_tools()
+            if turn.cancelled.is_set():
+                return
+            answer = self._call_agent(turn, content, thinking)
+            if answer and not turn.cancelled.is_set():
+                self.log("chat", answer, dict(meta, direction="out"))
+                self._send_aux(turn.send_text, answer)
+        except Exception as exc:
+            if not turn.cancelled.is_set():
+                self.log("error", f"处理 QQ 消息失败：{exc}", meta)
+                self._send_aux(turn.send_text, f"本轮处理失败：{str(exc)[:1000]}")
+        finally:
+            try:
+                turn.close_request()
+            finally:
+                with self._lock:
+                    if self._active_requests.get(turn.sid) is turn:
+                        self._active_requests.pop(turn.sid)
+                    self._active -= 1
+                    turn.done.set()
 
     def _send_aux(self, send_text, text):
         if not send_text or not str(text or "").strip():
@@ -1408,7 +1464,7 @@ class QQService:
         try:
             send_text(str(text))
         except Exception as exc:
-            self.log("warn", f"发送 QQ 过程消息失败：{exc}")
+            self.log("warn", f"发送 QQ 消息失败：{exc}")
 
     def _tool_message(self, name, args, text=None, is_error=False):
         lines = [f"🔧 工具：{name or '未知'}"]
@@ -1422,23 +1478,22 @@ class QQService:
             lines.append(("❌ 失败：" if is_error else "✅ 返回：") + str(text)[:2000])
         return "\n".join(lines)
 
-    def _call_agent(self, wid, sid, content, model, thinking, reply_key,
-                    send_text=None, show=None):
+    def _call_agent(self, turn, content, thinking):
         port = int(STATE.get("port") or 0)
         token = str(STATE.get("token") or "")
         if not port or not token:
             raise RuntimeError("WebUI 内部地址未就绪")
-        show = show or {"simple": False, "reply": "final", "tools": False,
-                        "tools_error": False, "think": False, "inject": False}
+        show = turn.show
+        codex = turn.model.partition("/")[0] == "cli:codex"
         with self._lock:
             servers = list(self._servers)
             tools = list(self._tools)
             local_tools = list(self._local_tools)
         body = {
-            "model": model,
-            "workspace_id": wid,
-            "session_id": sid,
-            "qq_reply_key": reply_key,
+            "model": turn.model,
+            "workspace_id": turn.wid,
+            "session_id": turn.sid,
+            "qq_reply_key": turn.reply_key,
             "messages": [{"role": "user", "content": content}],
             "mcp_enabled": bool(servers and tools),
             "servers": servers if tools else [],
@@ -1452,21 +1507,27 @@ class QQService:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        answer = ""
         answer_part = ""
+        sent_answer = False
         think_part = ""
+
+        def send(text):
+            if not turn.cancelled.is_set() and not show["simple"]:
+                self._send_aux(turn.send_text, text)
 
         def flush_think():
             nonlocal think_part
             if show.get("think") and think_part.strip():
-                self._send_aux(send_text, "🧠 思考\n" + think_part.strip()[:5000])
+                send("🧠 思考\n" + think_part.strip()[:5000])
             think_part = ""
 
-        def flush_answer():
-            nonlocal answer_part
-            if show.get("reply") == "all" and answer_part.strip():
-                self._send_aux(send_text, answer_part.strip())
+        def finish_step():
+            nonlocal answer_part, sent_answer
+            flush_think()
+            if show["reply"] == "all" and not sent_answer and answer_part.strip():
+                send(answer_part.strip())
             answer_part = ""
+            sent_answer = False
 
         try:
             with urllib.request.urlopen(req, timeout=600) as resp:
@@ -1480,26 +1541,39 @@ class QQService:
                             data = json.loads(line[5:].strip())
                         except ValueError:
                             continue
+                        if turn.cancelled.is_set():
+                            if event in ("done", "error"):
+                                return ""
+                            continue
                         if event == "token":
-                            if data.get("commentary"):
-                                # 进度已记入 WebUI 时间线，不拼进发给 QQ 的最终回答。
-                                if show.get("reply") == "all":
-                                    self._send_aux(send_text, str(data.get("text") or ""))
-                                continue
                             chunk = str(data.get("text") or "")
-                            answer += chunk
-                            answer_part += chunk
+                            if data.get("commentary"):
+                                flush_think()
+                                if show["reply"] == "all":
+                                    send(chunk)
+                                continue
+                            if codex:
+                                # Codex 只在 item.completed 时转发整条正文，包括带工具的结构化回答。
+                                flush_think()
+                                answer_part = chunk
+                                sent_answer = show["reply"] == "all" and bool(chunk.strip())
+                                if sent_answer:
+                                    send(chunk)
+                            else:
+                                answer_part += chunk
                         elif event == "reasoning":
                             chunk = str(data.get("text") or "")
                             if show.get("think"):
                                 think_part += chunk
-                        elif event == "tool":
+                        elif event in ("tool_pending", "tool", "steer"):
+                            # 工具是否展示不影响回答的分段。插话后也从新的一段开始。
+                            finish_step()
+                            if event != "tool":
+                                continue
                             name = str(data.get("name") or "")
                             args = data.get("arguments") or {}
                             if show.get("tools"):
-                                flush_think()
-                                flush_answer()
-                                self._send_aux(send_text, self._tool_message(name, args))
+                                send(self._tool_message(name, args))
                             if name:
                                 self.log("tool", f"调用工具：{name}")
                         elif event == "tool_result":
@@ -1514,9 +1588,7 @@ class QQService:
                                 else:
                                     self.log("tool", f"工具完成：{name}")
                             if show.get("tools") and (not is_error or show.get("tools_error")):
-                                self._send_aux(
-                                    send_text,
-                                    self._tool_message(name, {}, text_value, is_error))
+                                send(self._tool_message(name, {}, text_value, is_error))
                         elif event == "inject" and show.get("inject"):
                             items = data.get("items") or []
                             chunks = []
@@ -1529,15 +1601,18 @@ class QQService:
                                         or item.get("body") or "")
                                 chunks.append(f"📎 {title}\n{str(body)[:3000]}")
                             if chunks:
-                                self._send_aux(send_text, "\n\n".join(chunks))
+                                send("\n\n".join(chunks))
                         elif event == "error":
                             raise RuntimeError(
                                 str(data.get("error") or "Agent 返回错误"))
                         elif event == "done":
-                            answer = str(data.get("text") or answer)
+                            if data.get("stopped") or show["simple"]:
+                                return ""
                             flush_think()
-                            flush_answer()
-                            return answer.strip() or "（Agent 没有返回内容）"
+                            if sent_answer:
+                                return ""
+                            answer = str(data.get("text") or answer_part).strip()
+                            return answer or ("" if show["reply"] == "all" else "（Agent 没有返回内容）")
         except urllib.error.HTTPError as e:
             raw = e.read().decode("utf-8", "replace")
             raise RuntimeError(f"Agent HTTP {e.code}: {raw[:300]}") from e
