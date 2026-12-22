@@ -64,24 +64,6 @@ def split_parts(data):
     return dict(zip(PARTS, (history, context, queue, meta)))
 
 
-def rewrite_attachments(data, sources, target):
-    """Update absolute attachment references when a workspace or install moves."""
-    prefixes = [(str(Path(src)) + os.sep, str(target) + os.sep) for src in sources
-                if Path(src) != target]
-    if not prefixes:
-        return data
-    def rewrite(value):
-        if isinstance(value, str):
-            for before, after in prefixes:
-                value = value.replace(before, after)
-        elif isinstance(value, list):
-            return [rewrite(x) for x in value]
-        elif isinstance(value, dict):
-            return {k: rewrite(v) for k, v in value.items()}
-        return value
-    return rewrite(data)
-
-
 def normalize_paths(data, root, sid, target):
     """Rebase paths still held in browser history after archiving a draft or moving a session."""
     # Match only this session's attachment directory and never replace a path

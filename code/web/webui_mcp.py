@@ -3,14 +3,16 @@ r"""WebUI 的 MCP 配置、状态、重连与健康监控。"""
 import atexit
 import json
 import os
-import re
 import threading
 import time
 
 import mcp_client
 import ollama_client as ollama
 
-from webui_state import *  # noqa: F401,F403
+from webui_state import (
+    HUB, MCP_CONFIG_FILE, MCP_LOCK, MCP_STATUS_FILE, MCP_STATUS_LOCK, OLLAMA_URL_FILE,
+    ROOT, ensure_cache_dir,
+)
 
 
 MCP_CLIENTS = {}
@@ -59,15 +61,6 @@ def load_ollama_url():
         if value:
             ollama.set_base_url(value)
     except (OSError, ValueError):
-        pass
-
-
-def save_ollama_url(value):
-    try:
-        ensure_cache_dir()
-        with open(OLLAMA_URL_FILE, "w", encoding="utf-8") as f:
-            f.write(value or "")
-    except OSError:
         pass
 
 
@@ -190,16 +183,11 @@ def mcp_update_status(sid, **changes):
         save_mcp_status(status)
     # MCP 页面和 Agent 页面都需要在断连/重连/工具变化时立即收到通知；
     # 这里通过全局 SSE 广播，前端收到后刷新工具缓存。
-    hub = globals().get("HUB")
-    if hub is not None:
-        payload = {"server_id": sid}
-        for key in ("ok", "state", "tools", "error", "attempts", "last_error"):
-            if key in changes:
-                payload[key] = changes[key]
-        try:
-            hub.push("mcp-status", payload)
-        except (RuntimeError, ValueError):
-            pass
+    payload = {"server_id": sid}
+    for key in ("ok", "state", "tools", "error", "attempts", "last_error"):
+        if key in changes:
+            payload[key] = changes[key]
+    HUB.push("mcp-status", payload)
 
 
 def _mcp_start_reconnect(sid, server=None):
@@ -455,4 +443,3 @@ def find_mcp_status(server_id):
     return load_mcp_status().get(server_id) or {}
 
 
-__all__ = [name for name in globals() if not name.startswith("__")]

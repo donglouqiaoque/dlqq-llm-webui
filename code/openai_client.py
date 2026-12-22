@@ -520,11 +520,6 @@ def _thinking_info(item):
                       ("unsupported" if supported is False else "unknown")))}
 
 
-def _looks_tool_capable(model):
-    """兼容旧调用；新逻辑不再按模型名猜工具能力。"""
-    return None
-
-
 def _tool_use(item):
     """返回 native / none / unknown，不按模型名猜测。"""
     if not isinstance(item, dict):
@@ -546,10 +541,6 @@ def _tool_use(item):
             return "native"
         return "unknown"
     return "unknown"
-
-
-def _model_supports_tools(item):
-    return _tool_use(item) == "native"
 
 
 def _input_modalities(item):

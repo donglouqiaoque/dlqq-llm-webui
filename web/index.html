@@ -379,8 +379,8 @@
 
   <section id="env">
     <div class="muted envhelp">
-      随包 Python 只带 WebUI 所需的标准库；torch / numpy / transformers 由这里安装到项目 Python，
-      供训练、对话和桥接服务使用。安装完成后请重新检测环境。
+      随包 Python 已包含 WebUI、Agent、QQ 和蓝牙所需的运行库。训练、本地模型对话和桥接服务
+      所需的 torch / numpy / transformers 可在这里安装到项目 Python，安装完成后请重新检测环境。
       PyTorch 的 CUDA 包很大，pip 原生进度条会显示在下方终端日志中；刷新浏览器不会丢日志。
     </div>
     <div class="row">
@@ -868,18 +868,23 @@
   </section>
 
   <section id="credits">
-    <div class="row"><h2 style="margin:0;font-size:18px">版权鸣谢</h2></div>
-    <div class="muted" style="margin-bottom:8px">
-      本项目代码采用 MIT 许可证。下面列出随 WebUI、发行包或项目运行时一起使用的全部第三方组件，
-      包括前端库、Python 运行时/随包依赖、Java 运行时和 Java 依赖库；
-      用户自行安装、不随包分发的训练依赖也单独标明；未随包分发、仅作设计或协议参考的公开实现
-      也一并列明。完整许可证原文以随包
-      <code>THIRD-PARTY-NOTICES.txt</code> 和 <code>licenses\</code> 为准。
+    <div class="row credit-header">
+      <h2>版权鸣谢</h2>
+      <div class="subtabs" role="tablist" aria-label="版权所属组件">
+        <button id="creditTabWebui" type="button" class="on" role="tab" data-credit="webui"
+                aria-selected="true" aria-controls="creditWebui">WebUI</button>
+        <button id="creditTabMcp" type="button" role="tab" data-credit="mcp"
+                aria-selected="false" aria-controls="creditMcp" tabindex="-1">MCP</button>
+      </div>
     </div>
-    <div style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px">
-      <strong>本项目：dlqq-llm-webui</strong><br>
-      <span class="muted">MIT License · Copyright (c) 2026 鸫楼桥鹊</span><br>
-      <span class="muted">本项目代码 MIT；随包第三方组件按各自许可证分发；仅作参考、未随包分发的组件不在此列分发。</span>
+    <div id="creditWebui" class="credit-pane" role="tabpanel" aria-labelledby="creditTabWebui" tabindex="0">
+    <div class="credit-intro">
+      <strong>dlqq-llm-webui</strong>
+      <span class="muted">MIT License · Copyright (c) 2026 鸫楼桥鹊</span>
+      <p>WebUI 的许可证、依赖声明和库许可证位于项目根目录的
+        <code>LICENSE</code>、<code>THIRD-PARTY-NOTICES.txt</code> 和 <code>licenses\</code>。</p>
+      <div class="credit-docs"></div>
+      <div class="credit-status muted" role="status"></div>
     </div>
     <div style="border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:12px">
       <strong>设计参考与鸣谢：DeepSeek Harness（DSH）</strong><br>
@@ -924,7 +929,7 @@ SOFTWARE.</pre>
         <code>bots.qq.com</code> 获取 access_token，
         <code>api.sgroup.qq.com</code> 调用 REST API 和官方 WebSocket Gateway。
         本项目在运行时<strong>没有使用</strong>官方 Node.js SDK，也<strong>没有分发</strong>
-        该 SDK 或其依赖；<code>code/qq_client.py</code> 是用 Python 标准库重写的协议客户端，
+        该 SDK 或其依赖。<code>code/qq_client.py</code> 使用 Python 的 <code>websockets</code> 库连接网关，
         实现时参考了官方 <code>@tencent-connect/qqbot-nodejs</code> 的公开源码。
         官方 SDK 按其 MIT 许可证发布。
       </span>
@@ -981,113 +986,25 @@ SOFTWARE.</pre>
       <thead><tr><th>组件</th><th>版本</th><th>许可证</th><th>本地许可证/版权</th></tr></thead>
       <tbody>
         <tr><td>CPython</td><td>3.14.10</td><td>PSF-2.0</td>
-            <td><code>.runtime\python\LICENSE.txt</code></td></tr>
-        <tr><td>CPython 内置原生库：OpenSSL 3.5.9、libffi、SQLite 3.50.4、
-            zlib 1.3.1、expat、mpdecimal、bzip2、liblzma/XZ、zstd、Unicode 16.0、
+            <td>Copyright (c) 2001 Python Software Foundation. All Rights Reserved.
+              <code>.runtime\python\LICENSE.txt</code></td></tr>
+        <tr><td>CPython 内置原生库包括 OpenSSL 3.5.9、libffi、SQLite 3.50.4、
+            zlib 1.3.1.zlib-ng、expat 2.9.0、mpdecimal 4.0.0、bzip2 1.0.8、liblzma/XZ、zstd 1.5.7、Unicode 16.0、
             Windows CRT</td><td>随 CPython</td><td>各自许可证</td>
             <td><code>licenses\PYTHON-BUNDLED-LIBS.txt</code>；Unicode 见
             <code>licenses\UNICODE-LICENSE.txt</code></td></tr>
-        <tr><td>pip（含 ensurepip）</td><td>26.2.2</td><td>MIT</td>
-            <td><code>.runtime\python\licenses\pip\LICENSE.txt</code></td></tr>
-        <tr><td>setuptools</td><td>78.1.0</td><td>MIT</td>
-            <td><code>.runtime\python\licenses\setuptools\LICENSE</code></td></tr>
-        <tr><td>bleak（内置 MCP BLE 后端）</td><td>3.1.0</td><td>MIT</td>
-            <td><code>.runtime\python\licenses\bleak\LICENSE</code></td></tr>
-        <tr><td>typing_extensions</td><td>4.16.0</td><td>PSF-2.0</td>
-            <td><code>.runtime\python\licenses\typing_extensions\LICENSE</code></td></tr>
-        <tr><td>winrt-runtime</td><td>4.2.1</td><td>MIT</td>
-            <td><code>.runtime\python\licenses\winrt_runtime\LICENSE</code></td></tr>
-        <tr><td>winrt-Windows.Devices.Bluetooth / .Bluetooth.Advertisement /
-            .Bluetooth.GenericAttributeProfile / .Enumeration / .Radios /
-            Windows.Foundation / .Foundation.Collections / .Storage.Streams</td>
-            <td>4!10.0.28000.2957</td><td>MIT</td>
-            <td><code>.runtime\python\licenses\winrt_windows_devices_*\</code></td></tr>
       </tbody>
     </table>
-    <div class="muted" style="margin-top:8px">
-      pip 的 vendored 依赖仍保留各自许可证，位于
-      <code>.runtime\python\licenses\pip\src\pip\_vendor\</code>。
-    </div>
-
-    <h3 style="margin:18px 0 8px;font-size:15px">Java 运行时</h3>
-    <table class="licenses">
-      <thead><tr><th>组件</th><th>版本</th><th>许可证</th><th>本地许可证/版权</th></tr></thead>
-      <tbody>
-        <tr><td>Microsoft Build of OpenJDK（jlink 裁剪）</td>
-            <td>25.0.5.0.2+1-LTS</td><td>GPLv2 with Classpath Exception</td>
-            <td><code>.runtime\java\LICENSE</code>；<code>.runtime\java\legal\java.base\</code>
-            及 <code>.runtime\java\legal\&lt;module&gt;\</code></td></tr>
-      </tbody>
+    <p class="muted" style="margin:12px 0 8px">
+      LangChain、LangGraph、Pillow、websockets 和 WebUI 运行库的版本从本机随包清单读取。
+      <span class="credit-count"></span>
+      文件路径相对于 <code>.runtime\python\</code>，完整声明见
+      <code>licenses\THIRD-PARTY-NOTICES.txt</code>。
+    </p>
+    <table class="licenses" style="overflow-wrap:anywhere">
+      <thead><tr><th>Python 包</th><th>版本</th><th>许可证</th><th>版权与文件</th></tr></thead>
+      <tbody class="credit-python"></tbody>
     </table>
-
-    <h3 style="margin:18px 0 8px;font-size:15px">Java 依赖库</h3>
-    <table class="licenses">
-      <thead><tr><th>组件</th><th>版本</th><th>许可证</th><th>本地许可证/说明</th></tr></thead>
-      <tbody>
-        <tr><td>Apache Batik（全部 batik-* jar）</td><td>1.20</td><td>Apache-2.0</td>
-            <td><code>licenses\APACHE-2.0.txt</code>、<code>licenses\APACHE-NOTICE.txt</code></td></tr>
-        <tr><td>Apache POI（poi / poi-ooxml / poi-ooxml-lite / poi-scratchpad）</td>
-            <td>6.0.0</td><td>Apache-2.0</td>
-            <td><code>licenses\APACHE-2.0.txt</code></td></tr>
-        <tr><td>Apache PDFBox / FontBox</td><td>3.0.8</td><td>Apache-2.0</td>
-            <td><code>licenses\APACHE-2.0.txt</code></td></tr>
-        <tr><td>Apache XMLBeans</td><td>5.4.1</td><td>Apache-2.0</td>
-            <td><code>licenses\APACHE-2.0.txt</code></td></tr>
-        <tr><td>Apache Log4j API</td><td>2.26.1</td><td>Apache-2.0</td>
-            <td><code>licenses\APACHE-2.0.txt</code></td></tr>
-        <tr><td>Apache XmlGraphics Commons</td><td>2.12</td><td>Apache-2.0</td>
-            <td><code>licenses\APACHE-2.0.txt</code></td></tr>
-        <tr><td>Apache Commons Codec / Collections4 / Compress / IO / Lang3 /
-            Logging / Math3</td><td>1.23.0 / 4.6.0 / 1.28.0 / 2.22.0 /
-            3.18.0 / 1.4.0 / 3.6.1</td><td>Apache-2.0</td>
-            <td><code>licenses\APACHE-2.0.txt</code></td></tr>
-        <tr><td>FlatLaf</td><td>3.8</td><td>Apache-2.0</td>
-            <td><code>licenses\APACHE-2.0.txt</code></td></tr>
-        <tr><td>Gson</td><td>2.15.0</td><td>Apache-2.0</td>
-            <td><code>licenses\APACHE-2.0.txt</code></td></tr>
-        <tr><td>java-diff-utils</td><td>4.18</td><td>Apache-2.0</td>
-            <td><code>licenses\APACHE-2.0.txt</code></td></tr>
-        <tr><td>zip4j</td><td>2.11.6</td><td>Apache-2.0</td>
-            <td><code>licenses\APACHE-2.0.txt</code></td></tr>
-        <tr><td>SparseBitSet</td><td>1.3</td><td>Apache-2.0</td>
-            <td><code>licenses\APACHE-2.0.txt</code></td></tr>
-        <tr><td>error_prone_annotations</td><td>2.50.0</td><td>Apache-2.0</td>
-            <td><code>licenses\APACHE-2.0.txt</code></td></tr>
-        <tr><td>xml-apis-ext</td><td>1.3.04</td><td>Apache-2.0</td>
-            <td><code>licenses\APACHE-2.0.txt</code></td></tr>
-        <tr><td>JNA / JNA Platform</td><td>5.19.1</td>
-            <td>Apache-2.0 或 LGPL-2.1-or-later（本项目选择 Apache-2.0）</td>
-            <td><code>licenses\APACHE-2.0.txt</code></td></tr>
-        <tr><td>jSerialComm</td><td>2.11.4</td>
-            <td>LGPL-3.0 或 Apache-2.0（本项目选择 Apache-2.0）</td>
-            <td><code>licenses\APACHE-2.0.txt</code></td></tr>
-        <tr><td>xml-apis</td><td>1.4.01</td>
-            <td>Apache-2.0 + SAX Public Domain + W3C-2002</td>
-            <td><code>licenses\APACHE-2.0.txt</code>、<code>SAX-PUBLIC-DOMAIN.txt</code>、
-            <code>W3C-2002.txt</code></td></tr>
-        <tr><td>TwelveMonkeys Common / ImageIO</td><td>3.15.3</td><td>BSD-3-Clause</td>
-            <td><code>licenses\BSD-3-CLAUSE.txt</code></td></tr>
-        <tr><td>curvesapi</td><td>1.08</td><td>BSD-3-Clause</td>
-            <td><code>licenses\BSD-3-CLAUSE.txt</code></td></tr>
-        <tr><td>zstd-jni（JNI 绑定 / 内置 Zstandard）</td><td>1.5.7-29</td>
-            <td>BSD-2-Clause / BSD-3-Clause</td>
-            <td><code>licenses\BSD-2-CLAUSE.txt</code>、<code>BSD-3-CLAUSE.txt</code></td></tr>
-        <tr><td>XZ for Java</td><td>1.12</td><td>0BSD</td>
-            <td><code>licenses\0BSD.txt</code></td></tr>
-        <tr><td>SLF4J API / SLF4J Simple</td><td>2.0.20</td><td>MIT</td>
-            <td><code>licenses\MIT.txt</code></td></tr>
-        <tr><td>usb4java / usb4java-javax / libusb4java（Java 包装）</td><td>1.3.0</td><td>MIT</td>
-            <td><code>licenses\MIT.txt</code></td></tr>
-        <tr><td>javax.usb usb-api</td><td>1.0.2</td><td>CPL-1.0</td>
-            <td><code>licenses\CPL-1.0.txt</code></td></tr>
-        <tr><td>libusb4java 内置 native libusb</td><td>1.3.0</td><td>LGPL-2.1</td>
-            <td><code>licenses\LGPL-2.1.txt</code></td></tr>
-      </tbody>
-    </table>
-    <div class="muted" style="margin-top:8px">
-      部分 Java jar 自带 <code>META-INF\LICENSE</code> / <code>NOTICE</code>，
-      其嵌入式许可证原文同样有效。
-    </div>
 
     <h3 style="margin:18px 0 8px;font-size:15px">用户自行安装、不随包分发</h3>
     <table class="licenses">
@@ -1102,8 +1019,8 @@ SOFTWARE.</pre>
       </tbody>
     </table>
     <div class="muted" style="margin-top:8px">
-      torch / numpy / transformers 及其传递依赖不进入发行包；实际版本以用户环境为准，
-      其许可证以各自安装包内的 LICENSE 为准。
+      torch、numpy 和 transformers 由用户按需安装，版本与许可见安装包。
+      与运行时共用的依赖已列入上方的 Python 包清单。
     </div>
 
     <h3 style="margin:18px 0 8px;font-size:15px">构建环境（不随安装包分发）</h3>
@@ -1111,8 +1028,6 @@ SOFTWARE.</pre>
       <thead><tr><th>工具</th><th>版本</th><th>许可证</th></tr></thead>
       <tbody>
         <tr><td>CPython</td><td>3.14.10</td><td>PSF-2.0</td></tr>
-        <tr><td>Microsoft Build of OpenJDK</td><td>25.0.5.0.2+1-LTS</td>
-            <td>GPLv2 with Classpath Exception</td></tr>
         <tr><td>MinGW-w64 GCC</td><td>16.2.0</td><td>GPLv3+ with GCC Runtime Library Exception</td></tr>
         <tr><td>Inno Setup</td><td>7.1.1</td><td>Inno Setup License（仅构建期）</td></tr>
         <tr><td>bsdtar / libarchive</td><td>3.8.9</td><td>BSD 系列许可证（仅构建期）</td></tr>
@@ -1126,10 +1041,19 @@ SOFTWARE.</pre>
       保留字体名 KaTeX_*。<br>
       marked 的 MIT 许可证文件同时包含 John Gruber Markdown 的 BSD-3-Clause 声明；
       DOMPurify 为 Apache-2.0 / MPL-2.0 双许可，本项目使用 Apache-2.0。<br>
-      Python 运行时、Java 运行时与 Java/Python 依赖库的版本、许可证和随包许可证文件见
-      THIRD-PARTY-NOTICES.txt、licenses\、.runtime\python\licenses\ 和
-      .runtime\java\legal\。QQ 官方 Node.js SDK 仅作协议参考、未随包分发，其 MIT
-      许可证原文另见 licenses\QQBOT-NODEJS-MIT.txt。
+      QQ 官方 Node.js SDK 仅作协议参考，其 MIT 许可证见 <code>licenses\QQBOT-NODEJS-MIT.txt</code>。
+    </div>
+    </div>
+
+    <div id="creditMcp" class="credit-pane" role="tabpanel" aria-labelledby="creditTabMcp" tabindex="0" hidden>
+    <div class="credit-intro">
+      <strong>dlqq-mcp-server <span id="creditMcpVersion"></span></strong>
+      <p>服务器及其依赖的许可证和版权声明由
+        <a href="https://github.com/donglouqiaoque/dlqq-mcp-server-java-server" target="_blank" rel="noopener noreferrer">MCP 服务器项目</a>
+        单独管理。以下原文来自 <code>dlqq_mcp_server.jar</code> 所在的 <code>.runtime\</code> 目录。</p>
+      <div class="credit-docs"></div>
+      <div class="credit-status muted" role="status"></div>
+    </div>
     </div>
   </section>
 </main>
@@ -1398,6 +1322,7 @@ SOFTWARE.</pre>
 <script src="/libs/katex/katex.min.js"></script>
 <script src="/assert/js/markdown.js"></script>
 <script src="/assert/js/core.js"></script>
+<script src="/assert/js/credits.js"></script>
 <script src="/assert/js/sessions.js"></script>
 <script src="/assert/js/composer.js"></script>
 <script src="/assert/js/models.js"></script>

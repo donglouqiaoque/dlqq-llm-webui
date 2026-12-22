@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 r"""把训练好的模型起成一个 OpenAI 兼容的 HTTP 服务（桥接服务）
 ================================================================
-本文件独立自足：只依赖 torch、transformers 和 Python 标准库（http.server / json / threading），
-外加同目录的 common.py（读 properties 配置）和 cli_client.py（CLI 模型），不依赖 .ai_res（那是临时目录）。
+字符模型和 CLI 使用共用的 LangChain 模型接口。API、Ollama 通过流式链转发原始请求与响应。
+工具定义可透传给上游，桥接服务不会执行客户端传入的工具。
 
 供 DSH（或任何 OpenAI 兼容客户端）接入：DSH 侧只需要在界面里
 「设置 → 模型 → 添加提供方 → 自定义提供方」，填上本服务的地址即可，不用改任何配置文件。
@@ -11,11 +11,11 @@ r"""把训练好的模型起成一个 OpenAI 兼容的 HTTP 服务（桥接服�
     GET  /health                 健康检查
     GET  /v1/models              模型清单（DSH 点「获取可用模型」时调它）
     POST /v1/chat/completions    对话（支持流式与非流式）
-    POST /v1/embeddings          Ollama embedding 模型（float / base64）
+    POST /v1/embeddings          API 或 Ollama embedding 模型（float / base64）
 
 模型来源包括本地配置、OpenAI 兼容 API、Ollama 和 CLI（Codex）。
 
-行为约定 —— 桥接层只做两件事，内容判断一律交给模型：
+本地字符模型的行为约定
     · system / developer 角色的消息**直接忽略**（这个模型从没用系统提示训过）；
     · 请求里的 tools / tool_choice / functions **一律忽略**（DSH 界面里没有关闭工具的
       开关，所以不能报错）；服务只返回普通文本，**永远不返回 tool_calls**；
@@ -42,6 +42,7 @@ import struct
 import uuid
 import argparse
 import socket
+from contextlib import closing
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -58,6 +59,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
+from agent_workflow import character_stream
+from bridge_chain import BridgeEmbeddings, UpstreamError, chat_frames
+import cache_layout
+import common
+from llm_models import CliChatModel, complete
 import ollama_client as ollama                                  # noqa: E402
 import openai_client                                            # noqa: E402
 import cli_client                                               # noqa: E402
@@ -79,25 +85,7 @@ def _require_torch():
         sys.exit(1)
 
 
-_require_torch()
-
-
-def find_root(start):
-    """往上找到含 code\train.py 的那一级，作为工程根目录"""
-    cur = start
-    for _ in range(6):
-        if os.path.isfile(os.path.join(cur, "code", "train.py")):
-            return cur
-        parent = os.path.dirname(cur)
-        if parent == cur:
-            break
-        cur = parent
-    return os.path.dirname(start)
-
-
-import cache_layout
-
-ROOT = find_root(HERE)
+ROOT = common.find_root(HERE)
 DEFAULT_MODEL = os.path.join(ROOT, "model", "chat_demo")
 OPENAI_CONFIG_FILE = cache_layout.config("openai_apis.json")
 OPENAI_APIS = []
@@ -290,8 +278,11 @@ class Engine:
     def generate_stream(self, prompt, max_chars, temperature=0.8, top_k=40,
                         stop_on_user=True):
         """逐字符产出，供 HTTP 真流式使用。"""
+        yield from character_stream(self.config_name or "local", self._sample_text, prompt, max_chars=max_chars,
+                                    temperature=temperature, top_k=top_k, stop_on_user=stop_on_user)
+
+    def _sample_text(self, prompt, max_chars, temperature, top_k, stop_on_user):
         import torch
-        import torch.nn.functional as F
 
         ids = [self.stoi[c] for c in prompt if c in self.stoi]
         if not ids:
@@ -303,17 +294,8 @@ class Engine:
         with self.lock:
             idx = torch.tensor([ids], dtype=torch.long, device=self.device)
             tail = ""
-            for _ in range(max(1, int(max_chars))):
-                cond = idx[:, -self.block:]
-                with torch.no_grad():
-                    logits = self.model(cond)[:, -1, :] / max(float(temperature), 1e-6)
-                if top_k:
-                    v, _ = torch.topk(logits, min(int(top_k), logits.size(-1)))
-                    logits[logits < v[:, [-1]]] = -float("inf")
-                probs = F.softmax(logits, dim=-1)
-                nxt = torch.multinomial(probs, 1)
-                idx = torch.cat([idx, nxt], dim=1)
-                ch = self.itos[int(nxt.item())]
+            for token in self.model.sample(idx, max(1, int(max_chars)), temperature, top_k):
+                ch = self.itos[token]
                 # 一旦凑出完整标记（含冒号）就停：模型开始自问自答了
                 if stop_on_user and (tail + ch).endswith(tags):
                     break
@@ -604,42 +586,42 @@ class Handler(BaseHTTPRequestHandler):
             self._err(400, "input 不能为空", "invalid_request", "input")
             return
 
-        payload = {"model": tag, "input": inputs}
+        options = {}
         dimensions = req.get("dimensions")
         if dimensions is not None:
             if not isinstance(dimensions, int) or dimensions <= 0:
                 self._err(400, "dimensions 必须是正整数", "invalid_request", "dimensions")
                 return
-            payload["dimensions"] = dimensions
+            options["dimensions"] = dimensions
 
+        embeddings = BridgeEmbeddings(tag, base=getattr(ARGS, "ollama_url", None), options=options)
+        self._embed(embeddings, want, inputs, encoding_format, inputs)
+
+    def handle_openai_embeddings(self, req, entry):
+        if entry.get("kind") != "embedding":
+            self._err(400, f"这个模型不是 embedding 模型：{req.get('model')}", "unsupported_model", "model")
+            return
+        raw = req.get("input")
+        inputs = [raw] if isinstance(raw, str) else raw if isinstance(raw, list) else []
+        embeddings = BridgeEmbeddings(entry["model"], api=entry["api"], options=req)
+        self._embed(embeddings, req["model"], inputs, req.get("encoding_format") or "float", raw)
+
+    def _embed(self, embeddings, want, inputs, encoding_format, raw):
         t0 = time.time()
         try:
-            conn, resp = ollama.open_embed(payload, getattr(ARGS, "ollama_url", None))
-        except Exception as e:
-            self._err(502, f"无法连接 Ollama：{type(e).__name__}: {e}", "upstream_error")
-            return
-        try:
-            if resp.status < 200 or resp.status >= 300:
-                body = resp.read().decode("utf-8", errors="replace")
-                self._err(resp.status, f"Ollama embedding 失败：{body[:500]}",
-                          "upstream_error")
-                return
-            data = json.loads(resp.read().decode("utf-8", errors="replace"))
-            vectors = data.get("embeddings") if isinstance(data, dict) else None
-            if not isinstance(vectors, list) or not vectors:
-                self._err(502, "Ollama 没有返回 embedding", "upstream_error")
-                return
-            if len(vectors) != len(inputs):
-                self._err(502, "Ollama 返回的向量数量与输入数量不一致", "upstream_error")
-                return
-            tokens = int(data.get("prompt_eval_count") or 0)
+            vectors = ([embeddings.embed_query(raw)] if isinstance(raw, str)
+                       else embeddings.embed_documents(raw))
+            tokens = embeddings.tokens
             dims = len(vectors[0]) if isinstance(vectors[0], list) else 0
             emit_event(t="embedding", model=want, count=len(inputs),
                        dimensions=dims, tokens=tokens,
                        ms=int((time.time() - t0) * 1000),
                        encoding=encoding_format,
-                       input_preview=inputs[0][:160],
+                       input_preview=str(inputs[0] if inputs else "")[:160],
                        vector=vectors[0], vector_truncated=len(vectors) > 1)
+            if embeddings.api is not None:
+                self._raw(embeddings.status, "application/json; charset=utf-8", embeddings.body)
+                return
             rows = []
             for i, vec in enumerate(vectors):
                 if encoding_format == "base64":
@@ -655,81 +637,20 @@ class Handler(BaseHTTPRequestHandler):
                 "model": want,
                 "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
             })
-        except (BrokenPipeError, ConnectionResetError, OSError):
+        except UpstreamError as exc:
+            self._err(exc.status, str(exc), "upstream_error")
+        except OSError:
             pass
-        except ValueError as e:
-            self._err(502, f"解析 Ollama embedding 响应失败：{e}", "upstream_error")
-        finally:
-            try:
-                conn.close()
-            except Exception:
-                pass
+        except (ValueError, TypeError, struct.error) as exc:
+            self._err(502, f"解析 embedding 响应失败：{exc}", "upstream_error")
 
-    def handle_openai_embeddings(self, req, entry):
-        """代理 OpenAI 兼容 embeddings，并发出与服务页一致的向量事件。"""
-        if entry.get("kind") != "embedding":
-            self._err(400, f"这个模型不是 embedding 模型：{req.get('model')}",
-                      "unsupported_model", "model")
-            return
-        api = entry["api"]
-        want = str(req.get("model") or "")
-        payload = dict(req)
-        payload["model"] = entry["model"]
-        raw_input = req.get("input")
-        inputs = [raw_input] if isinstance(raw_input, str) else list(raw_input or [])
-        t0 = time.time()
-        try:
-            conn, resp = openai_client.open_embeddings(api, payload, timeout=300)
-        except Exception as e:
-            self._err(502, f"无法连接 API：{type(e).__name__}: {e}", "upstream_error")
-            return
-        try:
-            body = resp.read()
-            if resp.status < 200 or resp.status >= 300:
-                self._send(resp.status, {"error": {"message": body[:500].decode(
-                    "utf-8", errors="replace")}})
-                return
-            try:
-                data = json.loads(body.decode("utf-8", errors="replace"))
-            except ValueError:
-                self._err(502, "API 返回的 embedding 不是合法 JSON", "upstream_error")
-                return
-            rows = data.get("data") if isinstance(data, dict) else None
-            if not isinstance(rows, list) or not rows:
-                self._err(502, "API 没有返回 embedding", "upstream_error")
-                return
-            vectors = []
-            for row in rows:
-                emb = row.get("embedding") if isinstance(row, dict) else None
-                if isinstance(emb, str):
-                    try:
-                        raw = base64.b64decode(emb)
-                        emb = list(struct.unpack("<%df" % (len(raw) // 4), raw))
-                    except Exception:
-                        emb = []
-                vectors.append(emb if isinstance(emb, list) else [])
-            first = vectors[0] if vectors else []
-            usage = data.get("usage") if isinstance(data, dict) else None
-            tokens = int(usage.get("prompt_tokens") or 0) if isinstance(usage, dict) else 0
-            emit_event(t="embedding", model=want, count=len(inputs),
-                       dimensions=len(first), tokens=tokens,
-                       ms=int((time.time() - t0) * 1000),
-                       encoding=req.get("encoding_format") or "float",
-                       input_preview=str(inputs[0] if inputs else "")[:160],
-                       vector=first, vector_truncated=len(rows) > 1)
-            self.send_response(resp.status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.end_headers()
-            self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
-        finally:
-            try:
-                conn.close()
-            except Exception:
-                pass
+    def _raw(self, status, content_type, body):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
 
     def handle_cli(self, req):
         """用 CLI 适配器回答对话请求；CLI 只返回最终文本，不支持工具调用。"""
@@ -758,9 +679,8 @@ class Handler(BaseHTTPRequestHandler):
         emit_event(t="chat", phase="start", id=cid, model=want,
                    user=user, turns=1)
         try:
-            result = cli_client.reply(want, messages, [], lambda: False,
-                                      thinking, source="服务")
-            answer = str((result or {}).get("content") or "")
+            model = CliChatModel(model=want, thinking=thinking, source="服务")
+            answer = complete(model, messages).text
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
         except (RuntimeError, ValueError) as exc:
@@ -834,113 +754,8 @@ class Handler(BaseHTTPRequestHandler):
             self._err(400, f"这个模型是 embedding 模型，不支持对话：{want}",
                       "unsupported_model", "model")
             return
-        api = entry["api"]
-        payload = dict(req)
-        payload["model"] = entry["model"]
-        level = payload.pop("thinking", None)
-        if level is not None:
-            if isinstance(level, bool):
-                level = "medium" if level else "off"
-            level = str(level).strip().lower()
-            if level in ("", "off", "false", "0", "none", "no"):
-                payload["reasoning_effort"] = "none"
-            elif level in ("true", "on", "yes", "1"):
-                payload["reasoning_effort"] = "medium"
-            else:
-                payload["reasoning_effort"] = level
-        payload["stream"] = bool(payload.get("stream"))
+        self._proxy(req, entry["model"], api=entry["api"])
 
-        user = _last_user_text(req)
-        t0 = time.time()
-        cid = "chat-" + uuid.uuid4().hex[:20]
-        emit_event(t="chat", phase="start", id=cid, model=want, user=user, turns=1)
-        try:
-            conn, resp = openai_client.open_chat(
-                api, payload, timeout=openai_client.chat_timeout(api))
-        except Exception as e:
-            emit_event(t="chat", phase="error", id=cid, model=want,
-                       error=f"无法连接 API：{type(e).__name__}: {e}")
-            self._err(502, f"无法连接 API：{type(e).__name__}: {e}", "upstream_error")
-            return
-
-        ctype = (resp.getheader("Content-Type") or "application/json").lower()
-        try:
-            if resp.status < 200 or resp.status >= 300:
-                body = resp.read()
-                self.send_response(resp.status)
-                self.send_header("Content-Type", ctype or "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.end_headers()
-                self.wfile.write(body)
-                emit_event(t="chat", phase="error", id=cid, model=want,
-                           error=f"API {resp.status}: {body[:300].decode('utf-8', errors='replace')}")
-                return
-
-            if payload["stream"]:
-                self.send_response(resp.status)
-                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                self.send_header("Cache-Control", "no-cache")
-                self.send_header("Connection", "close")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.end_headers()
-                parts = []
-                reasoning_parts = []
-                for raw in resp:
-                    self.wfile.write(raw)
-                    self.wfile.flush()
-                    line = raw.decode("utf-8", errors="replace").strip()
-                    if not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if not data or data == "[DONE]":
-                        continue
-                    try:
-                        obj = json.loads(data)
-                    except ValueError:
-                        continue
-                    if not isinstance(obj, dict):
-                        continue
-                    piece = ollama.delta_text(obj)
-                    reason = ollama.delta_reasoning(obj)
-                    if piece:
-                        parts.append(piece)
-                        emit_event(t="chat", phase="delta", id=cid,
-                                   model=want, text=piece)
-                    if reason:
-                        reasoning_parts.append(reason)
-                        emit_event(t="chat", phase="reasoning", id=cid,
-                                   model=want, text=reason)
-                emit_event(t="chat", phase="done", id=cid, model=want, turns=1,
-                           ms=int((time.time() - t0) * 1000), user=user,
-                           reasoning="".join(reasoning_parts),
-                           assistant="".join(parts), prompt_chars=0, stream=True)
-                return
-
-            body = resp.read()
-            self.send_response(resp.status)
-            self.send_header("Content-Type", ctype or "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.end_headers()
-            self.wfile.write(body)
-            try:
-                obj = json.loads(body.decode("utf-8", errors="replace"))
-            except ValueError:
-                obj = {}
-            text = ollama.delta_text(obj) if isinstance(obj, dict) else ""
-            reasoning = ollama.delta_reasoning(obj) if isinstance(obj, dict) else ""
-            emit_event(t="chat", phase="done", id=cid, model=want, turns=1,
-                       ms=int((time.time() - t0) * 1000), user=user,
-                       reasoning=reasoning, assistant=text,
-                       prompt_chars=0, stream=False)
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            pass
-        finally:
-            try:
-                conn.close()
-            except Exception:
-                pass
 
     def handle_ollama(self, req):
         """把 OpenAI 兼容请求原样转给 Ollama。"""
@@ -954,109 +769,51 @@ class Handler(BaseHTTPRequestHandler):
             self._err(400, f"这个模型不支持对话：{want}",
                       "unsupported_model", "model")
             return
-        payload = dict(req)
-        payload["model"] = tag
-        # WebUI 的“深度思考”开关：同时兼容原生 think 与 OpenAI 的 reasoning_effort。
-        if "thinking" in payload:
-            thinking = bool(payload.pop("thinking"))
-            payload["think"] = thinking
-            payload.setdefault("reasoning_effort", "medium" if thinking else "none")
-        if payload.get("stream"):
-            payload["stream"] = True
-        else:
-            payload["stream"] = False
+        self._proxy(req, tag, base=getattr(ARGS, "ollama_url", None))
 
+    def _proxy(self, req, model, **provider):
         user = _last_user_text(req)
+        want = req["model"]
         t0 = time.time()
         cid = "chat-" + uuid.uuid4().hex[:20]
-        # 先发 start，让服务页立刻显示用户问题；不能等 Ollama 返回首个 token，
-        # 否则上游连接和首包延迟会把问题一起拖到最后才显示。
         emit_event(t="chat", phase="start", id=cid, model=want, user=user, turns=1)
+        parts, reasons = [], []
         try:
-            conn, resp = ollama.open_chat(payload, getattr(ARGS, "ollama_url", None),
-                                          timeout=600)
-        except Exception as e:
-            emit_event(t="chat", phase="error", id=cid, model=want,
-                       error=f"无法连接 Ollama：{type(e).__name__}: {e}")
-            self._err(502, f"无法连接 Ollama：{type(e).__name__}: {e}", "upstream_error")
-            return
-
-        ctype = (resp.getheader("Content-Type") or "application/json").lower()
-        try:
-            if resp.status < 200 or resp.status >= 300:
-                body = resp.read()
-                self.send_response(resp.status)
-                self.send_header("Content-Type", ctype or "application/json; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.end_headers()
-                self.wfile.write(body)
-                return
-
-            if payload["stream"]:
-                self.send_response(resp.status)
-                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                self.send_header("Cache-Control", "no-cache")
-                self.send_header("Connection", "close")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.end_headers()
-                parts = []
-                reasoning_parts = []
-                for raw in resp:
-                    self.wfile.write(raw)
-                    self.wfile.flush()
-                    line = raw.decode("utf-8", errors="replace").strip()
-                    if line.startswith("data:"):
-                        data = line[5:].strip()
-                        if data and data != "[DONE]":
-                            try:
-                                obj = json.loads(data)
-                            except ValueError:
-                                obj = None
-                            if isinstance(obj, dict):
-                                piece = ollama.delta_text(obj)
-                                reason = ollama.delta_reasoning(obj)
-                                if piece:
-                                    parts.append(piece)
-                                    emit_event(t="chat", phase="delta", id=cid,
-                                               model=want, text=piece)
-                                if reason:
-                                    reasoning_parts.append(reason)
-                                    emit_event(t="chat", phase="reasoning", id=cid,
-                                               model=want, text=reason)
-                text = "".join(parts)
-                emit_event(t="chat", phase="done", id=cid, model=want, turns=1,
-                           ms=int((time.time() - t0) * 1000), user=user,
-                           reasoning="".join(reasoning_parts), assistant=text,
-                           prompt_chars=0, stream=True)
-                return
-
-            body = resp.read()
-            self.send_response(resp.status)
-            self.send_header("Content-Type", ctype or "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.end_headers()
-            self.wfile.write(body)
-            try:
-                obj = json.loads(body.decode("utf-8", errors="replace"))
-                text = ollama.delta_text(obj) if isinstance(obj, dict) else ""
-                reasoning = ollama.delta_reasoning(obj) if isinstance(obj, dict) else ""
-            except ValueError:
-                text = ""
-                reasoning = ""
+            with closing(chat_frames(req, model, **provider)) as frames:
+                for frame in frames:
+                    if frame.body is None:
+                        self.send_response(frame.status)
+                        self.send_header("Content-Type", frame.content_type)
+                        self.send_header("Cache-Control", "no-cache")
+                        self.send_header("Connection", "close")
+                        self.send_header("Access-Control-Allow-Origin", "*")
+                        self.end_headers()
+                        continue
+                    if frame.stream:
+                        self.wfile.write(frame.body)
+                        self.wfile.flush()
+                    else:
+                        self._raw(frame.status, frame.content_type, frame.body)
+                        if not 200 <= frame.status < 300:
+                            detail = frame.body[:300].decode("utf-8", errors="replace")
+                            emit_event(t="chat", phase="error", id=cid, model=want,
+                                       error=f"HTTP {frame.status}: {detail}")
+                            return
+                    for phase, text, target in (("delta", frame.text, parts),
+                                                ("reasoning", frame.reasoning, reasons)):
+                        if text:
+                            target.append(text)
+                            if frame.stream:
+                                emit_event(t="chat", phase=phase, id=cid, model=want, text=text)
             emit_event(t="chat", phase="done", id=cid, model=want, turns=1,
                        ms=int((time.time() - t0) * 1000), user=user,
-                       reasoning=reasoning, assistant=text,
-                       prompt_chars=0, stream=False)
-        except (BrokenPipeError, ConnectionResetError, OSError):
-            # 客户端中途关闭连接，不需要再写错误响应
-            pass
-        finally:
-            try:
-                conn.close()
-            except Exception:
-                pass
+                       reasoning="".join(reasons), assistant="".join(parts),
+                       prompt_chars=0, stream=bool(req.get("stream")))
+        except UpstreamError as exc:
+            emit_event(t="chat", phase="error", id=cid, model=want, error=str(exc))
+            self._err(exc.status, str(exc), "upstream_error")
+        except OSError:
+            pass  # 客户端已断开，不再写入响应。
 
     def handle_chat(self, req):
         # DSH 是 agent 框架，请求里默认会带 tools；而界面里没有「关掉工具」的开关。
@@ -1254,13 +1011,9 @@ def emit_event(**kw):
         pass
 
 
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
-import common                                                     # noqa: E402
-
-
 def main():
     global ARGS, POOL, EMIT_EVENTS, OPENAI_APIS, OPENAI_MODELS, CLI_MODELS
+    _require_torch()
     ap = argparse.ArgumentParser(description="按配置文件把模型起成 OpenAI 兼容服务")
     ap.add_argument("--config", action="append", default=[],
                     help="只服务这些配置（properties 里的名字，可写多次）；默认全部")

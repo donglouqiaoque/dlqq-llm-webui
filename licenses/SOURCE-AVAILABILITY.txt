@@ -1,0 +1,27 @@
+Source information for the Windows WebUI distribution
+====================================================
+
+This file identifies components and upstream sources. If you redistribute
+binaries, make the matching sources and build material available under the
+applicable terms. A project homepage alone is not a written source offer.
+
+Python and MPL-covered material
+-------------------------------
+CPython 3.14.10 for Windows uses the distribution terms in
+.runtime/python/LICENSE.txt and the notices in PYTHON-BUNDLED-LIBS.txt.
+  https://www.python.org/downloads/release/python-31410/
+The Python packages are unmodified upstream releases. Source and license
+information for each package is in .runtime/python/licenses/packages.json.
+The following links point to the versioned files, including source distributions.
+Recipients may obtain and modify the MPL-covered files under MPL 2.0.
+Include the matching sources or ensure the source links remain accessible.
+  https://pypi.org/project/certifi/2026.11.20/#files
+  https://pypi.org/project/meteorjson/3.13.0/#files
+  https://www.mozilla.org/MPL/2.0/
+The complete MPL text is in .runtime/python/licenses/meteorjson/LICENSE-MPL-2.0.
+The unmodified CA bundle under certifi also includes source information in
+.runtime/python/licenses/certifi/LICENSE.
+
+Retain the original notices and verify the exact source versions, the
+distribution channel and permissions for independently supplied components
+when preparing each public release.

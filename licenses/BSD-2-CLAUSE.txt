@@ -2,9 +2,8 @@ BSD 2-Clause License
 ====================
 
 Applies to:
-  zstd-jni 1.5.7-29 (JNI bindings only)
-    Copyright (c) 2015-present, Luben Karavelov
-    All rights reserved.
+  libmpdec 4.0.0 (CPython _decimal)
+    Copyright (c) 2008-2020 Stefan Krah. All rights reserved.
 
 -----------------------------------------------------------------------------
 

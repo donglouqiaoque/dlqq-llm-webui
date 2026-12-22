@@ -4,20 +4,18 @@
 # .env holds the pristine upstream environment and is READ ONLY.
 # .runtime holds the working environment: pristine copy + bundled libs.
 #
-# This script only handles Python. Java / MinGW are copied by the user
-# manually from .env\bin into .runtime and are not touched here.
+# Java / MinGW, MCP binaries and their notices are provided separately.
 #
-# Flow (happy path):
-#   rename old python -> copy .env\bin\python -> pip install libs -> delete old
-#
-# Flow (failure):
-#   delete the new python -> rename old back -> report the error
+# Build and verify a sibling first. On success remove only this run's backup.
+# -PreserveInstalled copies local training packages into the new interpreter.
+# -Plan asks pip for a resolution only, without modifying either interpreter.
 #
 # Usage:
-#   make_runtime_env.ps1 [-Ai|-NoPause] [-Packages bleak] [-Source <dir>]
-#
+#   make_runtime_env.ps1 [-Ai|-NoPause] [-Plan|-VerifyOnly|-RefreshNotices]
+#                        [-PreserveInstalled]
+#                        [-Packages <extra requirements>] [-Source <dir>]
 #   -Ai / -NoPause  automation mode: never prompt, no final pause
-#   -Packages   one or more pip requirement specifiers (default: bleak)
+#   -Packages   additional local packages (not release roots)
 #   -Source     source interpreter directory (default: .env\bin\python)
 #
 # Result:
@@ -31,7 +29,11 @@
 param(
     [Alias('NoPause')]
     [switch]$Ai,
-    [string[]]$Packages = @('bleak'),
+    [switch]$Plan,
+    [switch]$PreserveInstalled,
+    [switch]$VerifyOnly,
+    [switch]$RefreshNotices,
+    [string[]]$Packages = @(),
     [string]$Source = ''
 )
 
@@ -43,6 +45,9 @@ $script:ExitCode = 0
 # ------------------------------------------------------------
 $ScriptDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectDir = Split-Path -Parent (Split-Path -Parent $ScriptDir)
+$Requirements = Join-Path $ScriptDir 'requirements.txt'
+$Bundle = Join-Path $ScriptDir 'bundle_python.py'
+$WorkflowChecks = Join-Path $ScriptDir 'check_workflows.py'
 $EnvBin     = Join-Path $ProjectDir '.env\bin'
 $RuntimeDir = Join-Path $ProjectDir '.runtime'
 
@@ -51,7 +56,7 @@ if ([string]::IsNullOrWhiteSpace($Source)) {
 }
 $Source  = [IO.Path]::GetFullPath($Source)
 $Target  = Join-Path $RuntimeDir 'python'
-$Stamp   = Get-Date -Format 'yyyyMMdd-HHmmss'
+$Stamp   = (Get-Date -Format 'yyyyMMdd-HHmmss') + "-" + $PID
 $Backup  = Join-Path $RuntimeDir "python.old-$Stamp"
 $Staging = Join-Path $RuntimeDir "python.new-$Stamp"
 
@@ -113,45 +118,52 @@ function Copy-Tree([string]$From, [string]$To) {
     }
 }
 
-function Ensure-Dir([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) {
-        New-Item -ItemType Directory -Path $Path -Force | Out-Null
+# Never remove another run's backup or follow links during recursive cleanup.
+function Remove-PreviousPython {
+    if (-not $MovedOld -or -not $Verified) { throw 'Unsafe cleanup state.' }
+    $root = (Resolve-Path -LiteralPath $RuntimeDir).ProviderPath
+    $path = (Resolve-Path -LiteralPath $Backup).ProviderPath
+    if ($root -ne [IO.Path]::GetFullPath($RuntimeDir) -or
+            $path -ne (Join-Path $root "python.old-$Stamp") -or
+            ((Get-Item -LiteralPath $root -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            -not (Test-Path -LiteralPath (Join-Path $Target 'python.exe') -PathType Leaf) -or
+            -not (Test-Path -LiteralPath (Join-Path $path 'python.exe') -PathType Leaf)) {
+        throw "Refusing to remove an unexpected backup: $path"
     }
+    $pending = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+    $pending.Push([IO.DirectoryInfo]::new($path))
+    while ($pending.Count) {
+        $dir = $pending.Pop()
+        if ($dir.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Backup contains a directory link: $($dir.FullName)"
+        }
+        foreach ($item in $dir.EnumerateFileSystemInfos()) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Backup contains a link: $($item.FullName)"
+            }
+            if ($item -is [IO.DirectoryInfo]) { $pending.Push($item) }
+        }
+    }
+    Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop
+    Write-Ok "Removed previous Python: $path"
 }
 
-function Remove-Quiet([string]$Path) {
-    if (-not (Test-Path -LiteralPath $Path)) { return }
-    try {
-        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
-    } catch {
-        Write-Warn "Could not remove: $Path"
-        Write-Warn $_.Exception.Message
-    }
-}
-
-# ------------------------------------------------------------
-# rollback state: 0 = untouched, 1 = old renamed, 2 = staging created
-# ------------------------------------------------------------
-$Stage = 0
+$MovedOld = $false
+$Activated = $false
+$Verified = $false
 
 function Invoke-Rollback {
-    Write-Warn 'Rolling back...'
-    if ($Stage -ge 2) {
-        Remove-Quiet $Staging
-        Write-Warn "Removed the incomplete new environment: $Staging"
+    if ($Verified) { return }
+    if ($Activated) {
+        [IO.Directory]::Move($Target, $Staging)
     }
-    if ($Stage -ge 1 -and (Test-Path -LiteralPath $Backup)) {
-        if (Test-Path -LiteralPath $Target) {
-            Remove-Quiet $Target
-        }
-        try {
-            Move-Item -LiteralPath $Backup -Destination $Target -ErrorAction Stop
-            Write-Warn "Restored the previous environment: $Target"
-        } catch {
-            Write-Fail "Could not restore $Backup -> $Target"
-            Write-Fail $_.Exception.Message
-            Write-Fail "The previous environment is still available at: $Backup"
-        }
+    if ($MovedOld -and (Test-Path -LiteralPath $Backup) -and
+            -not (Test-Path -LiteralPath $Target)) {
+        [IO.Directory]::Move($Backup, $Target)
+        Write-Warn 'Restored the previous runtime.'
+    }
+    if (Test-Path -LiteralPath $Staging) {
+        Write-Warn "Incomplete staging directory retained for diagnosis: $Staging"
     }
 }
 
@@ -167,7 +179,24 @@ Write-Host ''
 try {
     Write-Step "Project  : $ProjectDir"
     Write-Step "Source   : $Source"
-    Write-Step "Target   : $Target"
+    Write-Step "Requirements: $Requirements"
+    if (([int]$VerifyOnly.IsPresent + [int]$RefreshNotices.IsPresent + [int]$Plan.IsPresent) -gt 1) {
+        throw 'Choose only one of -VerifyOnly, -RefreshNotices or -Plan.'
+    }
+    if ($VerifyOnly -or $RefreshNotices) {
+        $Installed = Join-Path $Target 'python.exe'
+        if ($RefreshNotices) {
+            & $Installed -I -B -X utf8 $Bundle
+            if ($LASTEXITCODE -ne 0) { throw 'Could not refresh runtime notices.' }
+        }
+        & $Installed -I -B -X utf8 -m pip --isolated check
+        if ($LASTEXITCODE -ne 0) { throw 'Broken Python dependencies in project runtime.' }
+        & $Installed -I -B -X utf8 $Bundle --verify
+        if ($LASTEXITCODE -ne 0) { throw 'Runtime verification failed.' }
+        & $Installed -I -B -X utf8 $WorkflowChecks $ProjectDir
+        if ($LASTEXITCODE -ne 0) { throw 'Offline workflow checks failed.' }
+        exit 0
+    }
     Write-Step "Packages : $($Packages -join ', ')"
     Write-Host ''
 
@@ -177,7 +206,18 @@ try {
         throw "python.exe not found in the source: $SourceExe`nRestore .env\bin\python (or .env\zip) and retry."
     }
 
-    $sourceVersion = & $SourceExe -c "import sys;print(sys.version.split()[0])" 2>&1
+    if (-not (Test-Path -LiteralPath $Requirements -PathType Leaf)) {
+        throw "Missing runtime requirements: $Requirements"
+    }
+    $pipArgs = @('-I', '-B', '-X', 'utf8', '-m', 'pip', '--isolated', 'install',
+        '--disable-pip-version-check', '--no-input', '--only-binary=:all:',
+        '--no-warn-script-location', '-r', $Requirements) + $Packages
+    if ($Plan) {
+        & $SourceExe @pipArgs --dry-run --ignore-installed --quiet --report -
+        if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the runtime requirements.' }
+        exit 0
+    }
+    $sourceVersion = & $SourceExe -I -B -c "import sys;print(sys.version.split()[0])" 2>&1
     if ($LASTEXITCODE -ne 0) {
         throw "The source interpreter failed to start: $SourceExe`n$sourceVersion"
     }
@@ -188,39 +228,44 @@ try {
         New-Item -ItemType Directory -Path $RuntimeDir -Force | Out-Null
     }
 
-    # ---- 2. move the old environment aside ----------------
+    # ---- 2. construct staging without touching the live runtime ----
+    foreach ($dir in @($Staging, $Backup)) {
+        if ((Split-Path -Parent ([IO.Path]::GetFullPath($dir))) -ne $RuntimeDir -or
+                (Test-Path -LiteralPath $dir)) { throw "Unexpected runtime path: $dir" }
+    }
+    if ((Get-Item -LiteralPath $RuntimeDir).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'Refusing to replace a runtime through a directory link.'
+    }
     if (Test-Path -LiteralPath $Target) {
-        Write-Step "Renaming the old environment: $Target -> $Backup"
-        try {
-            Move-Item -LiteralPath $Target -Destination $Backup -ErrorAction Stop
-        } catch {
-            throw "Cannot rename the old environment. Stop any process that uses it (the MCP server, the BLE backend) and retry.`n$($_.Exception.Message)"
+        if ((Get-Item -LiteralPath $Target).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw 'The active Python directory must not be a directory link.'
         }
-        $Stage = 1
-        Write-Ok 'Old environment moved aside.'
-    } else {
-        Write-Step 'No existing .runtime\python, nothing to move aside.'
+        if ($PreserveInstalled) {
+            $oldVersion = & (Join-Path $Target 'python.exe') -I -B -c "import sys;print(sys.version.split()[0])"
+            if ($LASTEXITCODE -ne 0 -or "$oldVersion".Trim() -ne $sourceVersion) {
+                throw 'Preserving existing packages requires the same Python version.'
+            }
+        }
     }
 
-    # ---- 3. copy the pristine environment ------------------
-    Write-Step "Copying the pristine environment: $Source -> $Staging"
+    # ---- 3. copy interpreter and optionally retain local packages ----
+    Write-Step "Copying Python $sourceVersion -> $Staging"
     Copy-Tree $Source $Staging
-    $Stage = 2
+    if ($PreserveInstalled -and (Test-Path -LiteralPath $Target)) {
+        foreach ($child in @('Lib\site-packages', 'Scripts', 'share')) {
+            $from = Join-Path $Target $child
+            if (Test-Path -LiteralPath $from) {
+                Write-Step "Keeping $child"
+                Copy-Tree $from (Join-Path $Staging $child)
+            }
+        }
+    }
     $staged = Get-DirStats $Staging
     Write-Ok ("Copied {0} files ({1} MB)." -f $staged.Count, $staged.MB)
 
     # ---- 4. install the third-party libraries --------------
     $StagingExe = Join-Path $Staging 'python.exe'
-    Write-Step "Installing packages: $($Packages -join ' ')"
-    Write-Host ''
-
-    $pipArgs = @(
-        '-m', 'pip', 'install',
-        '--no-warn-script-location',
-        '--disable-pip-version-check',
-        '--no-input'
-    ) + $Packages
-
+    Write-Step 'Installing reviewed runtime requirements and additional local packages.'
     & $StagingExe @pipArgs
     $pipExit = $LASTEXITCODE
     Write-Host ''
@@ -230,69 +275,47 @@ try {
     }
     Write-Ok 'Packages installed.'
 
-    # ---- 5. collect the license texts ----------------------
-    # The interpreter license plus every installed distribution license, so
-    # the release can ship the complete legal material from .runtime alone.
-    Write-Step 'Collecting the license texts...'
-    $LicensesDir = Join-Path $Staging 'licenses'
-    Ensure-Dir $LicensesDir
+    # ---- 5. validate the staged interpreter before switching ----
+    & $StagingExe -I -B -X utf8 -m pip --isolated check
+    if ($LASTEXITCODE -ne 0) { throw 'Broken Python dependencies in staging.' }
+    & $StagingExe -I -B -X utf8 $Bundle --stage
+    if ($LASTEXITCODE -ne 0) { throw 'Runtime import or license check failed.' }
+    & $StagingExe -I -B -X utf8 $WorkflowChecks $ProjectDir
+    if ($LASTEXITCODE -ne 0) { throw 'Offline workflow checks failed in staging.' }
 
-    $SourceLicense = Join-Path $Staging 'LICENSE.txt'
-    if (Test-Path -LiteralPath $SourceLicense) {
-        [IO.File]::Copy($SourceLicense, (Join-Path $LicensesDir 'PYTHON-LICENSE.txt'), $true)
-        Write-Ok 'Added PYTHON-LICENSE.txt.'
-    }
-
-    $LicenseCount = 0
-    $SitePackages = Join-Path $Staging 'Lib\site-packages'
-    if (Test-Path -LiteralPath $SitePackages) {
-        Get-ChildItem -LiteralPath $SitePackages -Directory -Filter '*.dist-info' | ForEach-Object {
-            $distInfo = $_
-            $distName = $distInfo.Name -replace '-[^-]+\.dist-info$', ''
-            foreach ($candidate in @('LICENSE', 'LICENSE.txt', 'LICENSE.md', 'COPYING', 'COPYING.txt', 'NOTICE')) {
-                $file = Join-Path $distInfo.FullName $candidate
-                if (Test-Path -LiteralPath $file) {
-                    $extension = [IO.Path]::GetExtension($file)
-                    [IO.File]::Copy($file, (Join-Path $LicensesDir "$distName-LICENSE$extension"), $true)
-                    $LicenseCount++
-                    break
-                }
-            }
-            $nested = Join-Path $distInfo.FullName 'licenses'
-            if (Test-Path -LiteralPath $nested) {
-                Copy-Tree $nested (Join-Path $LicensesDir $distName)
-                $LicenseCount++
-            }
-        }
-    }
-    Write-Ok "Collected $LicenseCount per-package license file(s)."
-
-    # ---- 6. record what we built ---------------------------
-    $installed = & $StagingExe -c "import importlib.metadata as m;names=sorted({d.metadata['Name'] for d in m.distributions() if d.metadata['Name']});print(', '.join(n+'=='+m.version(n) for n in names))" 2>&1
-    $installed = ("$installed").Trim()
+    # ---- 6. record the actual installed versions, without local paths ----
+    $installed = & $StagingExe -I -B -c "import importlib.metadata as m;print(', '.join(sorted(d.name+'=='+d.version for d in m.distributions())))"
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot enumerate installed packages.' }
 
     $final = Get-DirStats $Staging
     $versionText = @(
         "Python $sourceVersion",
         "built $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')",
         "files $($final.Count), size $($final.MB) MB",
-        "source $Source",
         "packages $installed"
     ) -join "`r`n"
     Write-TextFile (Join-Path $Staging 'VERSION.txt') ($versionText + "`r`n")
     Write-Ok 'VERSION.txt written.'
 
-    # ---- 7. activate the new environment -------------------
-    Move-Item -LiteralPath $Staging -Destination $Target -ErrorAction Stop
-    $Stage = 0
+    # ---- 7. rename atomically within .runtime, then check the final path ----
+    if (Test-Path -LiteralPath $Target) {
+        [IO.Directory]::Move($Target, $Backup)
+        $MovedOld = $true
+    }
+    [IO.Directory]::Move($Staging, $Target)
+    $Activated = $true
+    & (Join-Path $Target 'python.exe') -I -B -X utf8 $Bundle --verify
+    if ($LASTEXITCODE -ne 0) { throw 'Verification failed after activating Python.' }
+    $Verified = $true
     Write-Ok "New environment activated: $Target"
-
-    # ---- 8. drop the old environment -----------------------
-    if (Test-Path -LiteralPath $Backup) {
-        Write-Step "Removing the old environment: $Backup"
-        Remove-Quiet $Backup
-        $Stage = 0
-        Write-Ok 'Old environment removed.'
+    if ($MovedOld) {
+        try {
+            Remove-PreviousPython
+        } catch {
+            # Cleanup may already have removed files. Never restore a partial backup.
+            Write-Warn "The new Python is active. Could not fully remove $Backup"
+            throw
+        }
     }
 
     Write-Host ''
@@ -303,17 +326,6 @@ try {
     Write-Host " Version : $sourceVersion"
     Write-Host " Files   : $($final.Count) ($($final.MB) MB)"
     Write-Host ''
-
-    # ---- 9. verify the imports the BLE backend needs -------
-    Write-Step 'Verifying the imports needed by the BLE backend...'
-    $TargetExe = Join-Path $Target 'python.exe'
-    & $TargetExe -c "import bleak,asyncio,json,threading,ctypes,ssl,zlib,sqlite3;import importlib.metadata as m;print('bleak', m.version('bleak'))"
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warn 'The import check failed. The environment was built but is not usable.'
-        $script:ExitCode = 1
-    } else {
-        Write-Ok 'Import check passed.'
-    }
 }
 catch {
     Write-Host ''

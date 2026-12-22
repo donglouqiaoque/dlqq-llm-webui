@@ -321,6 +321,7 @@ function activateTab(tab, options) {
     ragActivate();
   }
   if (tab === 'cache') pending = cacheRefresh();
+  if (tab === 'credits') pending = loadCredits();
   if (b.dataset.tab === 'qq') {
     pending = qqActivate().catch(e => console.error('[QQ] 页面初始化失败', e));
   }

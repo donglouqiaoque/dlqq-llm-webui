@@ -10,12 +10,10 @@ STDIO 使用一行一个 JSON；HTTP 使用 JSON-RPC POST，并保留 Mcp-Sessio
 """
 import json
 import os
-import queue
 import re
 import shlex
 import subprocess
 import threading
-import time
 import hashlib
 from collections import deque
 from urllib.error import HTTPError, URLError

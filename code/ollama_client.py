@@ -8,7 +8,7 @@ r"""Ollama HTTP 适配层
   3. 把 OpenAI 兼容对话请求转发到 /v1/chat/completions；
   4. 把 embedding 请求转发到 /api/embed，并逐行读取对话 SSE。
 
-Ollama 只作为外部推理后端，不加载 GGUF，也不引入 LangChain。
+Ollama 作为外部推理后端提供 HTTP 接口，轮次图由对话和 Agent 服务驱动。
 模型 id 统一加 `ollama/` 前缀，和本地 HF 模型区分。
 """
 import json
@@ -232,31 +232,6 @@ def list_models(base=None, timeout=2.5, use_cache=True):
     names = sorted({n for n in names if n})
     _cache.update(base=base, at=now, models=names)
     return list(names)
-
-
-def detect_environment(base=None, timeout=2.5):
-    """检测 Ollama 服务、版本和模型数量；不加载模型。"""
-    base = base_url(base)
-    out = {"ok": False, "url": base, "version": "", "models": [],
-           "chat_models": [], "embedding_models": [], "error": ""}
-    error = ""
-    try:
-        req = Request(base + "/api/version", headers={"Accept": "application/json"})
-        with urlopen(req, timeout=timeout) as r:
-            data = json.loads(r.read().decode("utf-8", errors="replace"))
-        if isinstance(data, dict):
-            out["version"] = str(data.get("version") or "")
-    except Exception as e:
-        error = f"{type(e).__name__}: 无法连接 Ollama"
-
-    names = list_models(base, timeout=timeout, use_cache=False)
-    out["models"] = names
-    out["chat_models"] = [n for n in names if is_chat_model(n, base)]
-    out["embedding_models"] = [n for n in names if is_embedding_model(n, base)]
-    out["ok"] = bool(out["version"] or names)
-    if not out["ok"]:
-        out["error"] = error or "无法连接 Ollama"
-    return out
 
 
 def open_chat(payload, base=None, timeout=600):

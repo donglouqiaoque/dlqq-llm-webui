@@ -1,14 +1,10 @@
 Third-party components bundled inside the CPython runtime
 =========================================================
 
-The Windows CPython distribution ships a number of third-party native
-libraries inside its DLL directories. Those libraries are NOT covered by the
-PSF LICENSE (see python\LICENSE.txt) and are licensed to you under their own
-terms, listed below.
-
-The versions below were read back from the interpreter that this package
-actually ships (``python.exe -c "import ssl, sqlite3, zlib"``), not copied
-from upstream documentation.
+This notice covers the Windows build of CPython 3.14.10. Paths are relative
+to the WebUI installation directory. Keep .runtime/python/LICENSE.txt,
+including the original PSF and third-party terms. The version table uses
+runtime queries where the interpreter exposes them.
 
 +-----------------+----------------------------------+-----------------+
 | File in DLLs\   | Component                        | License         |
@@ -20,27 +16,24 @@ from upstream documentation.
 | zlib1.dll (*)   | zlib 1.3.1.zlib-ng (for _zlib)   | Zlib            |
 +-----------------+----------------------------------+-----------------+
 
-(*) zlib is linked into python314.dll on this build; it may not appear as a
-    separate file. The license applies either way.
+(*) This build reports 1.3.1.zlib-ng. The code may be linked statically.
 
-It also uses code compiled into python314.dll itself:
+Other extension modules and runtime components:
 
-  - expat          (pyexpat.pyd)                 MIT
-  - mpdecimal      (_decimal.pyd)                BSD-2-Clause
-  - bzip2          (_bz2.pyd)                    bzip2-1.0.6
+  - expat 2.9.0    (pyexpat.pyd)                 MIT
+  - mpdecimal 4.0.0 (_decimal.pyd)               BSD-2-Clause
+  - bzip2 1.0.8    (_bz2.pyd)                    bzip2-1.0.6
   - liblzma/XZ     (_lzma.pyd)                   0BSD
-  - zstd           (_zstd.pyd)                   BSD-3-Clause
-  - unicodedata    (unicodedata.pyd)             Unicode 16.0 / License V3
-  - libtommath     (used by _decimal)            Public Domain / BSD
-  - the Windows CRT (vcruntime140*.dll)          Microsoft, redistributable
-                                                            with Python
+  - zstd 1.5.7     (_zstd.pyd)                   BSD-3-Clause
+  - unicodedata    (unicodedata.pyd)             Unicode 16.0.0 / License V3
+  - Windows CRT    (vcruntime140*.dll)           Microsoft distribution terms
 
 Full texts
 ----------
 
 Apache-2.0 (OpenSSL 3.5.9)
     The Apache License, Version 2.0 full text is installed as
-    ``..\..\licenses\APACHE-2.0.txt`` at the package root. OpenSSL states
+    licenses/APACHE-2.0.txt at the package root. OpenSSL states
     that every release carries a LICENSE file at its top level and that
     Apache-2.0 applies to 3.0 and later:
     https://www.openssl.org/source/license.html
@@ -49,6 +42,7 @@ MIT (libffi, expat)
     Copyright (c) 1996-2022 Anthony Green, Red Hat, Inc and others.
     Copyright (c) 1998-2000 Thai Open Source Software Center Ltd and
     Clark Cooper.
+    Copyright (c) 2001-2026 Expat maintainers
 
     Permission is hereby granted, free of charge, to any person obtaining a
     copy of this software and associated documentation files (the
@@ -73,7 +67,7 @@ Public Domain (SQLite 3.50.4)
     SQLite is in the Public Domain. No restrictions apply.
     https://www.sqlite.org/copyright.html
 
-Zlib (zlib 1.3.1)
+Zlib (zlib-ng, 1.3.1 compatible)
     Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler.
 
     This software is provided 'as-is', without any express or implied
@@ -94,7 +88,7 @@ Zlib (zlib 1.3.1)
        distribution.
 
 bzip2-1.0.6 (libbzip2)
-    The full text ships inside ``python\LICENSE.txt`` (section "bzip2").
+    The full text ships inside .runtime/python/LICENSE.txt (section "bzip2").
 
 0BSD (XZ Utils / liblzma)
     Permission to use, copy, modify, and/or distribute this software for
@@ -112,28 +106,19 @@ bzip2-1.0.6 (libbzip2)
 BSD-3-Clause (zstd)
     Copyright (c) Meta Platforms, Inc. and affiliates.
     The full BSD-3-Clause text is installed as
-    ``..\..\licenses\BSD-3-CLAUSE.txt`` at the package root.
+    licenses/BSD-3-CLAUSE.txt at the package root.
 
 BSD-2-Clause (mpdecimal)
-    Copyright (c) 2008-2024 Stefan Krah. All rights reserved.
-    Redistribution and use in source and binary forms, with or without
-    modification, are permitted provided that the following conditions are
-    met:
-    1. Redistributions of source code must retain the above copyright
-       notice, this list of conditions and the following disclaimer.
-    2. Redistributions in binary form must reproduce the above copyright
-       notice, this list of conditions and the following disclaimer in the
-       documentation and/or other materials provided with the distribution.
-    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
-    "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES ARE DISCLAIMED.
+    Copyright (c) 2008-2020 Stefan Krah. All rights reserved.
+    See licenses/BSD-2-CLAUSE.txt for both conditions and the full disclaimer.
 
-Unicode 16.0 (unicodedata)
+Unicode 16.0.0 (unicodedata)
     Copyright (c) 1991-2026 Unicode, Inc. All rights reserved.
     The full Unicode License V3 text is installed as
-    ``..\..\licenses\UNICODE-LICENSE.txt`` at the package root.
+    licenses/UNICODE-LICENSE.txt at the package root.
     https://www.unicode.org/license.txt
 
 Microsoft Visual C++ Runtime (vcruntime140.dll, vcruntime140_1.dll)
-    Redistributable with applications built using Visual Studio, as
-    permitted by the Microsoft Visual Studio license terms.
+    See .runtime/python/LICENSE.txt for the Microsoft Distributable Code
+    conditions and limitations included by the Python distributor.
     https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist

@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 r"""对话子进程：由 WebUI 用项目 Python（.runtime\python）启动
 ================================================================
-WebUI 自己跑在只带标准库的运行环境里，不能 import torch；网页对话
-都把活交给这个子进程，父子之间用 stdin/stdout 的 JSON 行通信。
+本地字符级模型在这个子进程中加载 torch，父子进程通过 stdin/stdout 的 JSON 行通信。
+API、CLI 和 Ollama 对话交给 WebUI 的 ChatService。
 
 用法（WebUI 内部调用，不面向用户）：
     python code\chat_worker.py --config dlqq_llm --parent-pid 1234

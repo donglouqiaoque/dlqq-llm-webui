@@ -18,7 +18,8 @@ import webbrowser
 from http.server import ThreadingHTTPServer
 
 import common
-from webui_state import *
+import cache_layout
+from webui_state import LOG_DIR, ROOT, SESSION_STORE, STATE, ensure_cache_dir
 from webui_runtime import stop_all
 from webui_mcp import (load_ollama_url, mcp_monitor_start, mcp_start_all)
 from webui_server import Handler

@@ -124,7 +124,6 @@ async function agentCompact() {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model,
-        server: enabledServers[0] || '',
         servers: enabledServers,
         compact: true,
         mcp_enabled: mcpOn,
@@ -444,7 +443,6 @@ async function agentSend(options) {
     const resp = await fetch(`/api/agent/chat?t=${TOKEN}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model,
-                             server: enabledServers[0] || '',
                              servers: enabledServers,
                              mcp_enabled: mcpOn,
                              messages: state.history,

@@ -1,0 +1,16 @@
+# Required in both the project interpreter and the redistributable runtime.
+-c constraints.txt
+bleak
+langchain
+langgraph
+langgraph-checkpoint
+langgraph-prebuilt
+langchain-core
+langsmith
+packaging
+pydantic
+tenacity
+Pillow
+websockets
+pip
+setuptools

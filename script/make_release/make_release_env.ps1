@@ -15,14 +15,14 @@
 # Steps:
 #   0. build the launcher (compile_start\compile_start_exe.bat -ai)
 #   1. read project_name / version from code\config\version.json
-#   2. rename any existing bin / zip / exe to *.old-<stamp>
-#   3. create fresh bin / zip / exe
+#   2. rename current output directories unless explicitly skipped
+#   3. create the requested bin / zip / exe directories
 #   4. jlink a minimal JRE from .runtime\java\jmods -> bin\.runtime\java
 #   5. copy the Java license material                  -> bin\.runtime\java\legal
 #   6. copy the minimal Python runtime                 -> bin\.runtime\python
 #   7. copy the Python license material                -> bin\.runtime\python\licenses
 #   8. copy the MCP dependency jars                    -> bin\.runtime\libs
-#   9. copy the consolidated license texts             -> bin\licenses
+#   9. copy WebUI and MCP license directories           -> bin\licenses, bin\.runtime\licenses
 #  10. copy the jar, launcher, code, web, properties,
 #      and the MCP server notice                      -> bin\, bin\.runtime\
 #  11. copy LICENSE and THIRD-PARTY-NOTICES.txt        -> bin\
@@ -38,12 +38,12 @@
 #   <root>\.runtime\dlqq_mcp_server.jar
 #   <root>\.runtime\default_workspace
 #
-# Any failure removes the new bin / zip / exe and restores the previous ones.
+# Only changed output directories participate in rollback.
 # A failure in step 0 leaves .release completely untouched.
 #
 # Usage:
 #   make_release_env.ps1 [-Ai|-NoPause] [-Iscc <path>] [-BuildScript <path>]
-#                        [-SkipBuild] [-SkipInstaller] [-SkipZip]
+#                        [-SkipBuild] [-SkipInstaller] [-SkipZip] [-AuditOnly]
 #
 #   -Ai / -NoPause  automation mode: never prompt, no final pause
 #   -Iscc           Inno Setup compiler path; auto-detected from PATH when empty
@@ -52,10 +52,9 @@
 #   -SkipInstaller  build bin and zip only, do not build the installer
 #   -SkipZip        build bin and installer only, do not build the archive
 #
-# NOTE: torch / numpy / transformers are installed into .runtime\python by the
-#       user and are always excluded from the release payload. Other packages
-#       present in .runtime\python are still copied; rebuild it with
-#       make_runtime_env.ps1 first when a clean, minimal runtime is wanted.
+# -AuditOnly verifies existing inputs without compiling, linking or packaging.
+# The runtime and release share make_runtime/requirements.txt and constraints.txt.
+# Python site-packages are selected by wheel ownership, not directory prefixes.
 #
 # RULE: this file must stay pure ASCII (no BOM, no non-ASCII characters).
 #       PowerShell 5.1 decodes a BOM-less script with the ANSI code page, so any
@@ -67,6 +66,7 @@
 param(
     [Alias('NoPause')]
     [switch]$Ai,
+    [switch]$AuditOnly,
     [string]$Iscc = '',
     [string]$BuildScript = '',
     [switch]$SkipBuild,
@@ -87,6 +87,10 @@ $ScriptDir   = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectDir  = Split-Path -Parent (Split-Path -Parent $ScriptDir)
 $RuntimeDir  = Join-Path $ProjectDir '.runtime'
 $ReleaseBase = Join-Path $ProjectDir '.release'
+$PyExe       = Join-Path $RuntimeDir 'python\python.exe'
+$Bundle      = Join-Path $ProjectDir 'script\make_runtime\bundle_python.py'
+$WorkflowChecks = Join-Path $ProjectDir 'script\make_runtime\check_workflows.py'
+$Audit       = Join-Path $ScriptDir 'audit_notices.py'
 $VersionFile = Join-Path $ProjectDir 'code\config\version.json'
 # Generated installer scripts live next to the release output.
 # installer.iss.template is the source file; generated .iss files are not tracked.
@@ -131,10 +135,8 @@ $JreModules = @(
     'jdk.zipfs'
 )
 
-# Directories removed from the copied Python runtime. These are unrelated to
-# the application, the MCP BLE backend, and the training environment.
-# Training dependencies (torch / numpy / transformers) are installed into
-# .runtime\python by the user and must never be shipped in the release.
+# Keep the stdlib used by the graph, HTTP clients and import-time dependencies.
+# Recreate licenses, VERSION.txt and site-packages only from the reviewed closure.
 $PythonExcludeDirs = @(
     'tcl',
     'Scripts',
@@ -146,29 +148,15 @@ $PythonExcludeDirs = @(
     'Lib\turtle.py',
     'Lib\test',
     'Lib\venv',
-    'Lib\lib2to3',
     'Lib\__phello__',
-    'Lib\wsgiref',
-    'Lib\xmlrpc',
-    'Lib\curses',
-    'Lib\dbm',
-    'Lib\unittest',
-    'Lib\site-packages\torch',
-    'Lib\site-packages\torchgen',
-    'Lib\site-packages\functorch',
-    'Lib\site-packages\numpy',
-    'Lib\site-packages\numpy.libs',
-    'Lib\site-packages\transformers'
+    'Lib\site-packages',
+    'share',
+    'licenses',
+    'VERSION.txt'
 )
 
 # Glob patterns removed from the copied Python runtime.
 $PythonExcludePatterns = @(
-    'Lib\site-packages\__pycache__',
-    'Lib\site-packages\torch-*.dist-info',
-    'Lib\site-packages\torchgen-*.dist-info',
-    'Lib\site-packages\functorch-*.dist-info',
-    'Lib\site-packages\numpy-*.dist-info',
-    'Lib\site-packages\transformers-*.dist-info',
     'DLLs\_test*.pyd',
     'DLLs\_ctypes_test.pyd',
     'DLLs\_tkinter.pyd',
@@ -188,10 +176,6 @@ function Write-Step([string]$Text) { Write-Host "[*] $Text" -ForegroundColor Cya
 function Write-Ok([string]$Text)   { Write-Host "[OK] $Text" -ForegroundColor Green }
 function Write-Warn([string]$Text) { Write-Host "[!] $Text" -ForegroundColor Yellow }
 function Write-Fail([string]$Text) { Write-Host "[X] $Text" -ForegroundColor Red }
-
-function Write-TextFile([string]$Path, [string]$Text) {
-    [IO.File]::WriteAllText($Path, $Text, [Text.UTF8Encoding]::new($false))
-}
 
 function Write-TextFileBom([string]$Path, [string]$Text) {
     [IO.File]::WriteAllText($Path, $Text, [Text.UTF8Encoding]::new($true))
@@ -227,55 +211,24 @@ function Copy-OneFile([string]$From, [string]$To) {
     }
 }
 
-function Copy-Tree([string]$From, [string]$To) {
+function Copy-Tree([string]$From, [string]$To,
+                   [string[]]$ExcludeDir = @(), [string[]]$ExcludePattern = @(),
+                   [string]$Prefix = '') {
     Ensure-Dir $To
-    $rootLength = (Resolve-Path -LiteralPath $From).Path.Length + 1
-    Get-ChildItem -LiteralPath $From -Recurse -Force | ForEach-Object {
-        $relative = $_.FullName.Substring($rootLength)
-        $destPath = Join-Path $To $relative
-        if ($_.PSIsContainer) {
-            Ensure-Dir $destPath
-        } else {
-            Ensure-Dir (Split-Path -Parent $destPath)
-            Copy-OneFile $_.FullName $destPath
-        }
-    }
-}
-
-function Test-Excluded([string]$Relative, [string[]]$ExcludeDir, [string[]]$ExcludePattern) {
-    foreach ($excluded in $ExcludeDir) {
-        if ($Relative -eq $excluded -or $Relative.StartsWith($excluded + '\')) {
-            return $true
-        }
-    }
-    $segments = $Relative.Split('\')
-    for ($count = 1; $count -le $segments.Length; $count++) {
-        $candidate = ($segments[0..($count - 1)] -join '\')
+    :entry foreach ($item in Get-ChildItem -LiteralPath $From -Force) {
+        $relative = $Prefix + $item.Name
+        if ($item.Name -eq '__pycache__' -or $relative -in $ExcludeDir) { continue }
         foreach ($pattern in $ExcludePattern) {
-            if ($candidate -like $pattern) {
-                return $true
-            }
+            if ($relative -like $pattern) { continue entry }
         }
-    }
-    return $false
-}
-
-function Copy-TreeFiltered([string]$From, [string]$To,
-                           [string[]]$ExcludeDir, [string[]]$ExcludePattern) {
-    Ensure-Dir $To
-    $sourceRoot = (Resolve-Path -LiteralPath $From).Path
-    $rootLength = $sourceRoot.Length + 1
-    Get-ChildItem -LiteralPath $From -Recurse -Force | ForEach-Object {
-        $relative = $_.FullName.Substring($rootLength)
-        if (Test-Excluded $relative $ExcludeDir $ExcludePattern) {
-            return
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Refusing a link in release input: $($item.FullName)"
         }
-        $destPath = Join-Path $To $relative
-        if ($_.PSIsContainer) {
-            Ensure-Dir $destPath
+        $destPath = Join-Path $To $item.Name
+        if ($item.PSIsContainer) {
+            Copy-Tree $item.FullName $destPath $ExcludeDir $ExcludePattern ($relative + '\')
         } else {
-            Ensure-Dir (Split-Path -Parent $destPath)
-            Copy-OneFile $_.FullName $destPath
+            Copy-OneFile $item.FullName $destPath
         }
     }
 }
@@ -283,7 +236,13 @@ function Copy-TreeFiltered([string]$From, [string]$To,
 function Remove-Quiet([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path)) { return }
     try {
-        Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+        $root = (Resolve-Path -LiteralPath $ReleaseDir).ProviderPath.TrimEnd('\') + '\'
+        $resolved = (Resolve-Path -LiteralPath $Path).ProviderPath
+        if (-not $resolved.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) -or
+                ((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Refusing to clean an unexpected output: $resolved"
+        }
+        Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction Stop
     } catch {
         Write-Warn "Could not remove: $Path"
         Write-Warn $_.Exception.Message
@@ -358,30 +317,20 @@ function Find-IsccCompiler([string]$ExplicitPath) {
 # ------------------------------------------------------------
 # rollback state
 # ------------------------------------------------------------
-$PrevBin = $null
-$PrevZip = $null
-$PrevExe = $null
-$NewBin  = $null
-$NewZip  = $null
-$NewExe  = $null
+$Prepared = @()
+$Published = $false
 function Invoke-Rollback {
-    Write-Warn 'Rolling back...'
-    foreach ($path in @($NewBin, $NewZip, $NewExe)) {
-        if ($path -and (Test-Path -LiteralPath $path)) {
-            Remove-Quiet $path
-        }
-    }
-    foreach ($pair in @(
-        @{ Old = $PrevBin; New = $NewBin },
-        @{ Old = $PrevZip; New = $NewZip },
-        @{ Old = $PrevExe; New = $NewExe }
-    )) {
-        if ($pair.Old -and (Test-Path -LiteralPath $pair.Old)) {
-            if ($pair.New -and (Test-Path -LiteralPath $pair.New)) {
-                Remove-Quiet $pair.New
+    if ($Published -or -not $Prepared.Count) { return }
+    Write-Warn 'Rolling back changed outputs...'
+    foreach ($pair in $Prepared) {
+        Remove-Quiet $pair.Live
+        if ($pair.Saved) {
+            try {
+                [IO.Directory]::Move($pair.Old, $pair.Live)
+                Write-Warn "Restored: $($pair.Live)"
+            } catch {
+                Write-Warn "Could not restore $($pair.Live). Backup: $($pair.Old)"
             }
-            Move-Item -LiteralPath $pair.Old -Destination $pair.New -ErrorAction Stop
-            Write-Warn "Restored: $($pair.New)"
         }
     }
 }
@@ -396,6 +345,18 @@ Write-Host '============================================================'
 Write-Host ''
 
 try {
+    Write-Step 'Checking runtime, dependency closure and distribution notices...'
+    & $PyExe -I -B -X utf8 $Bundle --verify
+    if ($LASTEXITCODE -ne 0) { throw 'Runtime audit failed. Run make_runtime_env.ps1 first.' }
+    & $PyExe -I -B -X utf8 $Audit $ProjectDir
+    if ($LASTEXITCODE -ne 0) { throw 'Review the component notices before packaging.' }
+    & $PyExe -I -B -X utf8 $WorkflowChecks $ProjectDir
+    if ($LASTEXITCODE -ne 0) { throw 'Offline workflow checks failed.' }
+    if ($AuditOnly) {
+        Write-Ok 'Preflight checks passed. No release files were changed.'
+        exit 0
+    }
+
     # ---- 0. read version ----------------------------------
     if (-not (Test-Path -LiteralPath $VersionFile)) {
         throw "Version config not found: $VersionFile"
@@ -410,6 +371,9 @@ try {
     $ProjectName = $ProjectName.Trim()
     $Version = $Version.Trim()
     $Package = "$ProjectName-$Version"
+    if ($Package -notmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*$') {
+        throw "Invalid release directory name: $Package"
+    }
     $InnoVersion = Get-NumericVersion $Version
 
     if ([string]::IsNullOrWhiteSpace($BuildScript)) {
@@ -439,7 +403,9 @@ try {
     $JlinkExe  = Join-Path $JavaHome 'bin\jlink.exe'
     $JmodsDir  = Join-Path $JavaHome 'jmods'
     $JarFile   = Join-Path $RuntimeDir 'dlqq_mcp_server.jar'
+    $McpLicense = Join-Path $RuntimeDir 'LICENSE'
     $McpNotices = Join-Path $RuntimeDir 'THIRD-PARTY-NOTICES.txt'
+    $McpLicenses = Join-Path $RuntimeDir 'licenses'
     $PyRuntime = Join-Path $RuntimeDir 'python'
     $LibsDir   = Join-Path $RuntimeDir 'libs'
     $ProjectLicense = Join-Path $ProjectDir 'LICENSE'
@@ -455,7 +421,9 @@ try {
         @{ Path = $JlinkExe;       Name = 'Java jlink.exe' },
         @{ Path = $JmodsDir;       Name = 'Java jmods' },
         @{ Path = $JarFile;        Name = 'dlqq_mcp_server.jar' },
+        @{ Path = $McpLicense;     Name = '.runtime\LICENSE (MCP server license)' },
         @{ Path = $McpNotices;     Name = '.runtime\THIRD-PARTY-NOTICES.txt (MCP server notices)' },
+        @{ Path = $McpLicenses;    Name = '.runtime\licenses (MCP library licenses)' },
         @{ Path = (Join-Path $PyRuntime 'python.exe'); Name = 'Python runtime' },
         @{ Path = $LibsDir;        Name = 'MCP dependency jars' },
         @{ Path = $ProjectLicense; Name = 'LICENSE' },
@@ -476,26 +444,31 @@ try {
     $NewBin = Join-Path $ReleaseDir 'bin'
     $NewZip = Join-Path $ReleaseDir 'zip'
     $NewExe = Join-Path $ReleaseDir 'exe'
-    $Stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-    $PrevBin = Join-Path $ReleaseDir "bin.old-$Stamp"
-    $PrevZip = Join-Path $ReleaseDir "zip.old-$Stamp"
-    $PrevExe = Join-Path $ReleaseDir "exe.old-$Stamp"
-
-    Ensure-Dir $ReleaseDir
-    foreach ($pair in @(
-        @{ Live = $NewBin; Old = $PrevBin },
-        @{ Live = $NewZip; Old = $PrevZip },
-        @{ Live = $NewExe; Old = $PrevExe }
-    )) {
-        if (Test-Path -LiteralPath $pair.Live) {
-            Write-Step "Renaming: $($pair.Live) -> $($pair.Old)"
-            Move-Item -LiteralPath $pair.Live -Destination $pair.Old -ErrorAction Stop
+    $Stamp = (Get-Date -Format 'yyyyMMdd-HHmmss-fff') + '-' + $PID
+    foreach ($dir in @($ReleaseBase, $ReleaseDir)) {
+        Ensure-Dir $dir
+        if ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Refusing to build through a directory link: $dir"
         }
     }
-    Ensure-Dir $NewBin
-    Ensure-Dir $NewZip
-    Ensure-Dir $NewExe
-    Write-Ok 'Created bin / zip / exe.'
+    $targets = @($NewBin)
+    if (-not $SkipZip) { $targets += $NewZip }
+    if (-not $SkipInstaller) { $targets += $NewExe }
+    foreach ($live in $targets) {
+        $old = "$live.old-$Stamp"
+        if ((Split-Path -Parent ([IO.Path]::GetFullPath($live))) -ne $ReleaseDir -or
+                (Test-Path -LiteralPath $old)) { throw "Unexpected release target: $live" }
+        $saved = Test-Path -LiteralPath $live
+        if ($saved) {
+            if ((Get-Item -LiteralPath $live -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Refusing to replace a directory link: $live"
+            }
+            [IO.Directory]::Move($live, $old)
+        }
+        $Prepared += @{ Live = $live; Old = $old; Saved = $saved }
+        Ensure-Dir $live
+    }
+    Write-Ok 'Prepared requested release directories.'
 
     # ---- 4. minimal JRE -----------------------------------
     $BinRuntime = Join-Path $NewBin '.runtime'
@@ -537,135 +510,25 @@ try {
         Copy-Tree $SrcLegal (Join-Path $BinJava 'legal')
         Write-Ok 'Copied Java legal\.'
     } else {
-        Write-Warn "No legal directory in the JDK: $SrcLegal"
+        throw "Missing the Java legal directory: $SrcLegal"
     }
-    $BaseLicense = Join-Path $SrcLegal 'java.base\LICENSE'
-    if (Test-Path -LiteralPath $BaseLicense) {
-        $javaLicense = @"
-This Java runtime is a trimmed image generated with jlink from the JDK that
-ships with this product (Microsoft Build of OpenJDK).
-
-The complete license texts are under the legal\ directory:
-  legal\java.base\LICENSE                  GNU General Public License v2
-  legal\java.base\ASSEMBLY_EXCEPTION       Classpath exception
-  legal\java.base\ADDITIONAL_LICENSE_INFO  Additional licensing information
-  legal\<module>\...                       Per-module notices
-
-The file legal\java.base\LICENSE is reproduced verbatim below.
-
---------------------------------------------------------------------------
-$([IO.File]::ReadAllText($BaseLicense))
-"@
-        Write-TextFile (Join-Path $BinJava 'LICENSE') $javaLicense
-        Write-Ok 'Added Java LICENSE.'
-    } else {
-        Write-Warn "No java.base LICENSE found: $BaseLicense"
-    }
+    Copy-OneFile (Join-Path $SrcLegal 'java.base\LICENSE') (Join-Path $BinJava 'LICENSE')
 
     # ---- 6. minimal Python runtime ------------------------
     $BinPython = Join-Path $BinRuntime 'python'
     Write-Step "Copying the Python runtime -> $BinPython"
-    Copy-TreeFiltered $PyRuntime $BinPython $PythonExcludeDirs $PythonExcludePatterns
+    Copy-Tree $PyRuntime $BinPython $PythonExcludeDirs $PythonExcludePatterns
 
-    # The release only ships the interpreter, pip/ensurepip and the MCP BLE
-    # backend. Everything else in site-packages is a user-installed training
-    # dependency (including transitive packages) and must not leak.
-    $SitePackages = Join-Path $BinPython 'Lib\site-packages'
-    if (Test-Path -LiteralPath $SitePackages) {
-        $keepTop = @('pip', 'setuptools', 'pkg_resources', '_distutils_hack',
-                     'bleak', 'typing_extensions', 'winrt')
-        $keepDistPrefix = @('pip-', 'setuptools-', 'bleak-',
-                            'typing_extensions-', 'winrt_')
-        Get-ChildItem -LiteralPath $SitePackages -Force | ForEach-Object {
-            $name = $_.Name
-            $allowed = $false
-            if ($_.PSIsContainer) {
-                if ($name -match '\.dist-info$') {
-                    $allowed = $false
-                    foreach ($prefix in $keepDistPrefix) {
-                        if ($name.StartsWith($prefix)) { $allowed = $true; break }
-                    }
-                } elseif ($name -in $keepTop -or $name -like 'winrt*') {
-                    $allowed = $true
-                }
-            } elseif ($name -in @('typing_extensions.py',
-                                   'distutils-precedence.pth')) {
-                $allowed = $true
-            }
-            if (-not $allowed) {
-                Remove-Quiet $_.FullName
-            }
-        }
-    }
-
-    # Hard guarantee: training dependencies installed into .runtime\python
-    # must never leak into the release payload.
-    foreach ($forbidden in @('torch', 'numpy', 'transformers')) {
-        $forbiddenPath = Join-Path $SitePackages $forbidden
-        if (Test-Path -LiteralPath $forbiddenPath) {
-            throw "Release Python must not contain ${forbidden}: $forbiddenPath"
-        }
-    }
+    # ---- 7. import only runtime distributions, including shared namespaces ----
+    & $PyExe -I -B -X utf8 $Bundle --release $BinPython
+    if ($LASTEXITCODE -ne 0) { throw 'Runtime dependency copy failed.' }
+    $BinPyExe = Join-Path $BinPython 'python.exe'
+    & $BinPyExe -I -B -X utf8 -m pip --isolated check
+    if ($LASTEXITCODE -ne 0) { throw 'The release has missing or conflicting dependencies.' }
+    & $BinPyExe -I -B -X utf8 $Bundle --verify --strict
+    if ($LASTEXITCODE -ne 0) { throw 'The release failed its isolated runtime and notice checks.' }
     $pyStats = Get-DirStats $BinPython
     Write-Ok ("Python copied: {0} files, {1} MB." -f $pyStats.Count, $pyStats.MB)
-
-    $BinPyExe = Join-Path $BinPython 'python.exe'
-    if (-not (Test-Path -LiteralPath $BinPyExe)) {
-        throw "The trimmed Python runtime is broken, python.exe is missing: $BinPyExe"
-    }
-    $trimmedVersion = & $BinPyExe -B -c "import sys;print(sys.version.split()[0])" 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "The trimmed Python interpreter failed to start: $trimmedVersion"
-    }
-    $pyImports = & $BinPyExe -B -c "import pip, setuptools, bleak; print('ok')" 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "The trimmed Python runtime is missing pip/setuptools/bleak: $pyImports"
-    }
-    Write-Ok "Trimmed interpreter starts: Python $trimmedVersion"
-
-    Get-ChildItem -LiteralPath $BinPython -Recurse -Directory -Filter '__pycache__' -Force -ErrorAction SilentlyContinue |
-        ForEach-Object { Remove-Quiet $_.FullName }
-
-    # ---- 7. Python license material -----------------------
-    $PyLicenses = Join-Path $PyRuntime 'licenses'
-    if (Test-Path -LiteralPath $PyLicenses) {
-        Copy-Tree $PyLicenses (Join-Path $BinPython 'licenses')
-        Write-Ok 'Copied Python licenses\.'
-    }
-    Ensure-Dir (Join-Path $BinPython 'licenses')
-    [IO.File]::Copy($BundledLibsNotice, (Join-Path $BinPython 'licenses\PYTHON-BUNDLED-LIBS.txt'), $true)
-
-    $PyLicenseFile = Join-Path $PyRuntime 'LICENSE.txt'
-    if (Test-Path -LiteralPath $PyLicenseFile) {
-        [IO.File]::Copy($PyLicenseFile, (Join-Path $BinPython 'LICENSE.txt'), $true)
-    }
-
-    # Collect licenses embedded in each installed distribution.
-    $SitePackages = Join-Path $BinPython 'Lib\site-packages'
-    if (Test-Path -LiteralPath $SitePackages) {
-        Get-ChildItem -LiteralPath $SitePackages -Directory -Filter '*.dist-info' | ForEach-Object {
-            $distInfo = $_
-            $distName = $distInfo.Name -replace '-[^-]+\.dist-info$', ''
-            $targets = @(
-                (Join-Path $distInfo.FullName 'LICENSE'),
-                (Join-Path $distInfo.FullName 'LICENSE.txt'),
-                (Join-Path $distInfo.FullName 'LICENSE.md'),
-                (Join-Path $distInfo.FullName 'COPYING'),
-                (Join-Path $distInfo.FullName 'licenses')
-            )
-            foreach ($target in $targets) {
-                if (Test-Path -LiteralPath $target) {
-                    if ((Get-Item -LiteralPath $target).PSIsContainer) {
-                        Copy-Tree $target (Join-Path $BinPython "licenses\$distName")
-                    } else {
-                        $extension = [IO.Path]::GetExtension($target)
-                        [IO.File]::Copy($target, (Join-Path $BinPython "licenses\$distName-LICENSE$extension"), $true)
-                    }
-                }
-            }
-        }
-    }
-    Write-Ok 'Collected per-package licenses.'
 
     # ---- 8. dependency jars --------------------------------
     $BinLibs = Join-Path $BinRuntime 'libs'
@@ -674,28 +537,23 @@ $([IO.File]::ReadAllText($BaseLicense))
     $libStats = Get-DirStats $BinLibs
     Write-Ok ("Copied {0} jars ({1} MB)." -f $libStats.Count, $libStats.MB)
 
-    # ---- 9. consolidated license texts --------------------
-    $SrcLicenses = Join-Path $ProjectDir 'licenses'
-    if (-not (Test-Path -LiteralPath $SrcLicenses)) {
-        $SrcLicenses = Join-Path $RuntimeDir 'licenses'
-    }
-    if (-not (Test-Path -LiteralPath $SrcLicenses)) {
-        throw "Consolidated license texts not found: $(Join-Path $ProjectDir 'licenses')"
-    }
-    Copy-Tree $SrcLicenses (Join-Path $NewBin 'licenses')
-    Write-Ok 'Copied licenses\.'
+    # ---- 9. keep each application's license set beside its notices ----
+    Copy-Tree (Join-Path $ProjectDir 'licenses') (Join-Path $NewBin 'licenses')
+    Copy-Tree $McpLicenses (Join-Path $BinRuntime 'licenses')
+    Write-Ok 'Copied WebUI licenses and MCP server licenses separately.'
 
     # ---- 10. jar, launcher, application files -------------
     Write-Step 'Copying launcher, MCP jar and application files...'
     [IO.File]::Copy($StartExe, (Join-Path $NewBin 'start.exe'), $true)
     [IO.File]::Copy($JarFile, (Join-Path $BinRuntime 'dlqq_mcp_server.jar'), $true)
+    [IO.File]::Copy($McpLicense, (Join-Path $BinRuntime 'LICENSE'), $true)
     [IO.File]::Copy($McpNotices, (Join-Path $BinRuntime 'THIRD-PARTY-NOTICES.txt'), $true)
     [IO.File]::Copy($IconFile, (Join-Path $BinRuntime 'logo.ico'), $true)
     [IO.File]::Copy($IconPng, (Join-Path $BinRuntime 'logo.png'), $true)
 
     Ensure-Dir (Join-Path $BinRuntime 'default_workspace')
-    Copy-TreeFiltered (Join-Path $ProjectDir 'code') (Join-Path $NewBin 'code') @('__pycache__') @('*.pyc', '*.pyo')
-    Copy-TreeFiltered (Join-Path $ProjectDir 'web') (Join-Path $NewBin 'web') @('__pycache__') @('*.pyc', '*.pyo')
+    Copy-Tree (Join-Path $ProjectDir 'code') (Join-Path $NewBin 'code') @('__pycache__') @('*.pyc', '*.pyo')
+    Copy-Tree (Join-Path $ProjectDir 'web') (Join-Path $NewBin 'web') @('__pycache__') @('*.pyc', '*.pyo')
     Copy-Tree (Join-Path $ProjectDir 'properties') (Join-Path $NewBin 'properties')
     # Ship the built-in chat_demo corpus and trained model so a fresh install
     # can run the demo without downloading corpus or weights.
@@ -706,7 +564,11 @@ $([IO.File]::ReadAllText($BaseLicense))
     # product; the release intentionally does not ship them.
     [IO.File]::Copy($ProjectLicense, (Join-Path $NewBin 'LICENSE'), $true)
     [IO.File]::Copy($Notices, (Join-Path $NewBin 'THIRD-PARTY-NOTICES.txt'), $true)
-    Write-Ok 'Copied application files.'
+    & $BinPyExe -I -B -X utf8 $Audit $NewBin --release
+    if ($LASTEXITCODE -ne 0) { throw 'Release notices are incomplete.' }
+    & $BinPyExe -I -B -X utf8 $WorkflowChecks $NewBin
+    if ($LASTEXITCODE -ne 0) { throw 'Offline workflow checks failed in the packaged interpreter.' }
+    Write-Ok 'Verified application files, workflows and third-party notices.'
 
     $binStats = Get-DirStats $NewBin
     Write-Host ''
@@ -725,7 +587,7 @@ $([IO.File]::ReadAllText($BaseLicense))
             $StagePath = Join-Path $ReleaseDir $Package
             $renamed = $false
             try {
-                Move-Item -LiteralPath $NewBin -Destination $StagePath -ErrorAction Stop
+                [IO.Directory]::Move($NewBin, $StagePath)
                 $renamed = $true
                 & $TarExe.Source -cJf $XzPath -C $ReleaseDir $Package
                 if ($LASTEXITCODE -ne 0) {
@@ -733,7 +595,7 @@ $([IO.File]::ReadAllText($BaseLicense))
                 }
             } finally {
                 if ($renamed -and (Test-Path -LiteralPath $StagePath)) {
-                    Move-Item -LiteralPath $StagePath -Destination $NewBin -ErrorAction Stop
+                    [IO.Directory]::Move($StagePath, $NewBin)
                 }
             }
             if (-not (Test-Path -LiteralPath $XzPath)) {
@@ -821,26 +683,10 @@ $([IO.File]::ReadAllText($BaseLicense))
 
     # ---- 13. finalize ------------------------------------
     Write-Step 'Finalizing the package...'
-    foreach ($pair in @(
-        @{ Live = $NewZip; Old = $PrevZip; Label = 'zip'; Skip = $SkipZip },
-        @{ Live = $NewExe; Old = $PrevExe; Label = 'exe'; Skip = $SkipInstaller }
-    )) {
-        if ($pair.Skip) {
-            if (Test-Path -LiteralPath $pair.Old) {
-                if (Test-Path -LiteralPath $pair.Live) {
-                    Remove-Quiet $pair.Live
-                }
-                Move-Item -LiteralPath $pair.Old -Destination $pair.Live -ErrorAction Stop
-                Write-Warn "Kept the previous $($pair.Label): $($pair.Live)"
-            }
-        }
+    $Published = $true
+    foreach ($pair in $Prepared) {
+        if ($pair.Saved) { Remove-Quiet $pair.Old }
     }
-    foreach ($old in @($PrevExe, $PrevZip, $PrevBin)) {
-        if (Test-Path -LiteralPath $old) {
-            Remove-Quiet $old
-        }
-    }
-    Write-Ok 'Previous package cleaned up.'
 
     Write-Host ''
     Write-Host '============================================================'

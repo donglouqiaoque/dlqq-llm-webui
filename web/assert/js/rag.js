@@ -622,7 +622,7 @@ async function llmRetrieveRag() {
       return;
     }
     ragRenderResults(r.chunks || []);
-    const query = r.query || question;
+    const query = r.rewritten_query || question;
     const count = r.count || 0;
     const route = r.route === 'simple' ? '简单问题直搜' : '复杂问题分支';
     const attempts = r.attempts || 1;

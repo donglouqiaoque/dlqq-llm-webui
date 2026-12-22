@@ -14,19 +14,20 @@
 
 ## 1. Hard rules
 
-Startup and manual detection use `GET /api/cli` to check executable discovery, login and model catalogs. Register providers in `code/cli_client.py`. Model menus share the cached catalog, display `Provider/Model display name（CLI）`, and route by `cli:<provider>/<model ID>`. Codex receives the selected ID through `exec --model`. Legacy `cli:codex` sessions retain their default model. Chat uses `/api/chat`, while Agent and QQ share `/api/agent/chat`. The bridge also exposes detected CLI models.
+Startup and manual detection use `GET /api/cli` to check executable discovery, login and model catalogs. Register providers in `code/cli_client.py`. Model menus share the cached catalog, display `Provider/Model display name（CLI）`, and route by `cli:<provider>/<model ID>`. Codex receives the selected ID through `exec --model`. Legacy `cli:codex` sessions retain their default model. Chat uses `/api/chat`, while the Agent endpoint `/api/agent/chat` and QQ share the in-process `AgentService`. The bridge also exposes detected CLI models.
 
 Each CLI invocation has its own in-memory log in `code/cli_logs.py`. Generation and catalog discovery decode UTF-8 incrementally, preserving carriage returns, backspaces and ANSI sequences. Login checks record the result. Standard input stays out of the log. The local console pages through `GET /api/cli/logs` by call ID and character cursor and replays the stream in xterm. Keep active calls and the latest 24 finished calls, with up to 1,048,576 characters per call.
 
 `_codex_reply` keeps `--ignore-user-config` and the existing Codex login. It passes `-c features.respect_system_proxy=true` to each generation process. The built-in Codex provider selects the endpoint for the active sign-in method and manages WebSocket connections and HTTP fallback. Log only the proxy policy and omit proxy addresses and credentials. Named models use `model_catalog_json` with the full bundled catalog read from the same executable during detection. Legacy default-model sessions keep CLI model selection.
 
-1. **Fixed stack**: Python 3.11+ / PyTorch 2.x / transformers. The backend may use `torch`, `numpy`
-   and `transformers`; everything else is stdlib. The frontend may use these local libraries under
-   `web/libs/`: `xterm.js` (MIT), `marked` (MIT), `DOMPurify` (Apache-2.0 / MPL-2.0), and
-   `KaTeX` (MIT code, OFL-1.1 fonts). **No other frontend frameworks and no CDN** (must work offline).
-2. **Use only the algorithm/framework — never any existing model weights**: this is a character-level
-   model; the vocabulary is built by `code/train.py` itself. The network uses
-   `transformers.GPT2LMHeadModel`, but it must start from random initialisation via
+1. **Dependencies and distribution**. Choose redistributable open-source libraries as needed.
+   Update the dependencies and pins under `script/make_runtime/`, license texts and copyright
+   inventory for every bundled change, and verify the release environment.
+   Keep frontend dependencies and fonts under `web/libs/` with their original licenses and
+   notices. Load resources locally so the interface works offline without a CDN.
+2. **Use only algorithms and frameworks. Never load existing third-party weights.**
+   `code/training_data.py` builds the character vocabulary from the training corpus. The network
+   uses `transformers.GPT2LMHeadModel` and must start from random initialization via
    `GPT2Config(...)`. **Forbidden**:
    - `from_pretrained("gpt2")` / `AutoModel...from_pretrained(third-party)` for external weights;
    - loading any third-party pretrained `.bin` / `.safetensors` / `.pt` weights;
@@ -123,7 +124,10 @@ Each CLI invocation has its own in-memory log in `code/cli_logs.py`. Generation 
     from the bundled LICENSE files. Never write versions from memory and never leave stale
     versions or incorrect copyright notices. Training dependencies are installed by the user
     and are not bundled, so they are not listed as bundled notices; every newly bundled
-    third-party component must be added to the notices.
+    third-party component must be added to the notices. The WebUI inventory covers its own
+    dependencies. Its notice states that MCP manages its licenses separately and points to the
+    server repository, `.runtime/LICENSE`, `.runtime/THIRD-PARTY-NOTICES.txt` and `.runtime/licenses/`.
+    Keep `.runtime` ignored. Load WebUI and MCP license data separately in their own Credits tabs.
 23. **Ask the user when blocked; do not keep forcing it**: when hitting a platform limitation,
     missing credentials/permissions, a task that needs the user to change a server or repository,
     or when two consecutive attempts still cannot be verified, stop immediately and state the
@@ -145,14 +149,15 @@ Everything except the source build scripts under script\, and the build output a
 runtime under .runtime\, lives under code\ and web\.
 script/                 source build scripts
   compile_start/        compile_start_exe.bat / start.c / start.rc / resource.h / logo.ico / logo.png: builds .runtime\start.exe
-  make_runtime/         make_runtime_env.ps1: rebuilds .runtime\python from .env\bin\python
-  make_release/         make_release_env.ps1 / installer.iss.template: produces .release\dlw-<version>\
+  make_runtime/         Python rebuild, dependency pins, notices and offline workflow checks
+  make_release/         runtime and license audits, release build and installer template
 .env/                   read-only upstream environment samples (bin\python, bin\java, bin\mingw64, zip)
 .runtime/               local runtime and build output (not in git)
   start.exe             double-click tray entry: always .runtime\python\python.exe → runs code\webui.py
   logo.ico              executable / tray icon
   logo.png              high-resolution site icon (/logo.png), copied from the script folder by compile_start
-  python/               project Python: stdlib + ensurepip + bleak for the MCP BLE backend (build output, not in git)
+  python/               project Python, bundled packages and WebUI Python license manifest
+  LICENSE  THIRD-PARTY-NOTICES.txt  licenses/   MCP and dependency notices beside the JAR
   java/ libs/           Java runtime and dependency jars for the built-in MCP server
   dlqq_mcp_server.jar   built-in MCP server
   default_workspace/    default Agent workspace
@@ -172,7 +177,15 @@ code/                   all Python
     webui_mcp.py        MCP config, status, reconnect, and health monitoring
     webui_permissions.py  Agent / QQ workspace permissions and built-in tool checks
     webui_openai_tools.py Local search for large OpenAI tool catalogs
-    webui_agent.py      model config, context estimation, usage, compaction, injection
+    webui_agent.py      model settings, token estimates, usage, injection and steering
+    agent_service.py    Agent and QQ turn entry points
+    agent_history.py    model history, injection, steering and checkpoints
+    agent_model.py      model routing, settings and retry middleware for Chat, Agent and QQ
+    agent_catalog.py    tool discovery, permissions and execution
+    chat_service.py     Chat turns, web tools and history prefix reuse
+    chat_context.py     Chat injection baseline and web tool discovery
+    context_workflow.py history pruning, incremental summaries and budget verification
+    webui_credits.py    licenses and notices by component
     webui_dsh.py        DSH v4 session ZIP import
     qq_service.py       QQ service config, Agent calls and runtime logs
     webui_migration.py  current and 0.1.0 inventory, preview, session and workspace mapping
@@ -180,18 +193,28 @@ code/                   all Python
     webui_runtime.py    child processes, training logs, environment probing
   dsh_session_import.py DSH v4 ZIP parser: display history, folded surface model history, media map
   env_install.py        install training / chat deps into the project Python
-  train.py              training (data pipeline + model + loop + sampling)
+  train.py              settings, CLI and LangGraph training graph
+  training_data.py      corpus, character vocabulary, token cache and batches
+  training_engine.py    PyTorch computation, evaluation, Trainer checkpoints and sampling
   chat.py               chat core: ChatSession (load / reply_stream / set_params)
   chat_worker.py        chat child: keeps ChatSession alive, JSON lines over stdin/stdout
-  http_server.py        OpenAI-compatible bridge (local models + API / CLI proxy)
-  ollama_client.py      Ollama native metadata helper (API-config capability enrichment)
+  http_server.py        OpenAI-compatible bridge and HTTP responses
+  bridge_chain.py       streaming proxy chain and Embeddings adapter
+  ollama_client.py      Ollama capabilities, chat and embeddings protocol
   openai_client.py      OpenAI-compatible client (Base URL, Key, SSE, tools, embeddings)
   openai_models.py      Official OpenAI model profiles and endpoint selection
   openai_responses.py   Responses requests, tool continuations and streaming
   mcp_client.py         MCP client (STDIO / Streamable HTTP, tool schemas, tools/call)
   agent_tools.py        Agent built-in tools (local image reading, RAGFlow dataset list / search)
-  qq_client.py          QQ official bot WebSocket / REST client (stdlib, no Node)
-  ragflow_client.py     RAGFlow HTTP API client (connection config, dataset list, retrieval)
+  agent_workflow.py     shared LangGraph turn graph and event stream
+  llm_models.py         LangChain chat models for APIs, CLIs, Ollama and character models
+  llm_messages.py       messages, tool argument validation and wire conversion
+  llm_tools.py          structured tools, MCP results and serial ToolNode execution
+  turn_checkpoint.py    LangGraph checkpoints and subgraph isolation
+  rag_workflow.py       RAGFlow retrieval and reranking graph
+  rag_prompts.py        LangChain prompt chains and structured result validation
+  qq_client.py          official QQ bot WebSocket / REST client (websockets)
+  ragflow_client.py     RAGFlow client and LangChain document retriever
   common.py             find_root / order-preserving properties I/O / paths / watchdog / hide dir
   cache_layout.py       shared paths, layout upgrades and training fingerprints
   device_utils.py       cross-backend device detection and selection (CUDA/ROCm, XPU, MPS, NPU, HPU, XLA, MTIA, CPU)
@@ -208,6 +231,7 @@ web/                    frontend, served by webui.py (no separate web server)
     js/
       markdown.js       Markdown/LaTeX renderer wrapper (ours; depends on libs)
       core.js           base utilities, global state, tabs, and training terminal
+      credits.js        licenses, dependencies and notices by component
       sessions.js       session/workspace open, save, delete, move, attachments
       composer.js       composer controls, popovers, MCP panel, and config forms
       models.js         model capability config, context labels, tool render helpers
@@ -226,7 +250,8 @@ properties/             four training configs (open-sourced, comments written fo
 model/                  local weights (`model\<name>\` standard HF directory + `checkpoint-<step>\`)
 res/                    corpora (not in git)
 .cache/                 training cache/logs/config backups/MCP and API configs, status, workspace registry, sessions, composer attachments, DSH import media, Agent runtime checkpoints (contents ignored; hidden on Windows)
-THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend libraries and non-distributed design/protocol references (manual)
+THIRD-PARTY-NOTICES.txt  WebUI dependencies, design and protocol references, separate MCP license information
+licenses/               WebUI license texts and source information
 ```
 
 - The project root is found by walking up to the directory containing `code\train.py`
@@ -240,7 +265,7 @@ THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend 
 ```
 script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   └─ .runtime\start.exe
-       └─ .runtime\python\python.exe code\webui.py    ← foreground; stdlib + ensurepip + bleak, never imports torch
+       └─ .runtime\python\python.exe code\webui.py    ← foreground, torch loads in training or inference workers
             ├─ child .runtime\python\python.exe code\train.py --config <cfg> --parent-pid <webui_pid>
             ├─ child .runtime\python\python.exe code\chat_worker.py --config <cfg> --parent-pid <webui_pid>
             ├─ child .runtime\python\python.exe code\http_server.py --port <port> --events --parent-pid <webui_pid>
@@ -257,9 +282,21 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   use `.runtime\python\python.exe`; `common.resolve_python()` no longer reads `properties\python=`
   and never falls back to PATH. If missing, it tells the user to run
   `script\make_runtime\make_runtime_env.ps1`.
-- **Dependency install**: the bundled Python ships the standard library + `ensurepip` plus `bleak`
-  for the built-in MCP BLE backend; the Environment tab runs `code\env_install.py` to install training /
-  chat dependencies into the same project Python. Users are not told to install a separate system Python. `torch_type` may be
+- **Installing dependencies**. `script\make_runtime\requirements.txt` specifies LangChain,
+  LangGraph, Pydantic, Tenacity, Pillow, websockets, bleak and other runtime packages.
+  `constraints.txt` pins direct and transitive dependencies and identifies their licenses.
+  `langgraph-prebuilt` and `langgraph-checkpoint` are direct dependencies. Both read-only verification
+  and the release audit run `check_workflows.py`. Simulated models, tools and training steps cover
+  event order, recovery, subgraph isolation, proxy behavior and resume boundaries.
+  `make_runtime_env.ps1` installs and checks a staging directory. Before activation it points console
+  launchers at the final interpreter and updates `RECORD`. It verifies the new environment after
+  activation. Failures restore the previous environment. Success removes only this run's
+  backup. `-PreserveInstalled` keeps local packages on the same Python version. `-Plan` resolves
+  requirements and `-VerifyOnly` runs read-only checks. `-RefreshNotices` regenerates the WebUI Python
+  inventory. The MCP server maintains its own notices. The WebUI displays the originals and the release
+  script copies them verbatim and verifies the copies. Always pass `-NoPause` in automation.
+  The Environment tab runs `code\env_install.py` with the version constraints. Wheel compatibility
+  uses `packaging.tags`.
   The form has three rows: PyTorch / Numpy / transformers. The PyTorch chip-type dropdown lists the
   actually supported hardware backends (CPU / GPU NVIDIA / AMD / Apple / XPU); the CUDA-version
   input takes a numeric version (CUDA 12.6 / ROCm 6.2), and the Torch library version is separate.
@@ -275,13 +312,14 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   installation; 12.6–13.4 uses the actual `cuNNN`; above 13.4 is clamped to the highest supported
   `cu134`. Training / chat / HTTP server select the device through `device_utils.select_device()`:
   CUDA/ROCm → XPU → MPS → NPU → HPU → XLA → MTIA → CPU; CUDA/XPU use bf16 autocast, other backends
-  use fp32. `make_release` limits the release
-  Python to the interpreter, pip/ensurepip and the MCP BLE backend; every other site-packages entry
-  (including torch / numpy / transformers and all transitive dependencies) is removed and the
-  whitelisted packages are import-checked. Training deps stay only in the local `.runtime\python`.
-  README / AGENTS files are not copied into the release; only LICENSE and THIRD-PARTY-NOTICES.txt
-  are, together with the trained `model\chat_demo` and its `res\chat_demo` corpus. The project
-  copyright notice is at the top of LICENSE; there is no separate COPYRIGHT file.
+  use fp32. `make_release_env.ps1 -AuditOnly` checks dependencies, notices and offline workflows.
+  The build copies the runtime packages from distribution metadata and RECORD, then rechecks the
+  trimmed Python environment. Training packages stay local. The WebUI inventory lists only packages
+  used by the WebUI. Keep its `LICENSE`, `THIRD-PARTY-NOTICES.txt` and `licenses\` under `bin\`.
+  Copy the MCP equivalents from `.runtime\` into `bin\.runtime\` unchanged. Module notices stay
+  under `java\legal\`. Ship `model\chat_demo`
+  and `res\chat_demo`. Exclude repository README and AGENTS files. The project copyright is at the
+  top of LICENSE.
   Installation skips already-installed libraries with the same version. The install log is written to
   `.cache\logs\env\install-*.log` and restored with `GET /api/env/log` after an SSE disconnect or
   browser refresh; the Environment page uses xterm to render pip’s native `\r` / ANSI progress bar
@@ -334,7 +372,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | GET | `/api/env` | inspect/check the project Python (`check=1` probes; returns torch/numpy/transformers/pip/CUDA, `system.chip/devices`, the last `system.ragflow` status, and `system.torch_recommend`; the Environment page does not probe RAGFlow here again) |
 | GET | `/api/env/log` | return the readable tail of the latest install log under `logs\env\` (live progress frames and ANSI removed) plus `running`, used to restore the Environment install log after a browser refresh |
 | GET | `/api/env/latest` | query PyPI / PyTorch for the latest torch, numpy and transformers versions plus the actually available PyTorch build list; falls back to installed/recommended versions when the network is down |
-| GET | `/api/env/ollama` | legacy: detect Ollama URL, version and model counts (main flow uses API configs) |
+| GET | `/api/licenses?component=webui` or `component=mcp` | Read the selected component's license texts, notices, package inventory and missing items. Defaults to WebUI. |
 | GET | `/api/configs` | config list with parsed key/values |
 | GET | `/api/models` | standard model directories under `model\` (with signed flag) |
 | GET | `/api/version` | current `project_name` / `version` / `formal` / `channel`; alpha/beta/rc/preview/dev suffixes are preview builds |
@@ -368,7 +406,6 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | GET | `/api/workspaces` | Agent workspace registry (path, title, default workspace) |
 | POST | `/api/workspaces` | `action=add` adds an absolute-path workspace; `rename` rejects the default workspace; `delete` removes a non-default workspace and requires both `confirm_name` (title) and `confirm_path` (absolute path), moving its Agent sessions into the default workspace first |
 | POST | `/api/workspaces/pick` | open the native directory picker and return the absolute path |
-| GET | `/api/workspace` | legacy: default workspace id, title, and last sessions |
 | POST | `/api/mcp/restart` | manually reconnect one MCP server and refresh its tools |
 | GET | `/api/rag/config` | read the RAGFlow connection config (never returns the API key; returns `api_key_env` and `env_ready`) |
 | POST | `/api/rag/config` | save RAGFlow address / port / API key environment variable name / timeout / page size / default datasets / retrieval model / workflow to `.cache/config/rag/ragflow.json` (never the key itself) |
@@ -416,7 +453,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | POST | `/api/env/install` | install torch / numpy / transformers into the project Python; `torch_type=cpu|gpu|xpu|auto`; `torch_version` / `numpy_version` / `transformers_version` may be empty; `torch_index` accepts `auto` / `cpu` / `xpu` / any `cuNNN` / `rocmX.Y` / a wheel index URL; Apple MPS uses an empty index and the default PyPI; raw output via `env-raw` |
 | POST | `/api/env/stop` | stop a running dependency install and force-kill the pip process tree; returns `stopped` |
 | POST | `/api/train/start` `train/stop` | start / stop the training child |
-| POST | `/api/chat` | chat, returns SSE: `context` / `compaction` / `inject` / `meta` / `reasoning` / `token` / `tool` / `tool_result` / `done` / `error`; with `web_search=true` it gives tool-capable API / Ollama models the `dlqq_deepseek_web_search` and `dlqq_deepseek_web_fetch` definitions from `dlqq-mcp`; the model initiates the calls, results return as tool messages and the turn continues. Always uses `.runtime\default_workspace` as the MCP workspace. The system prompt/time are injected only on first request or change; tool definitions/changes only on toggle or schema change; tool failures return a failed result and continue |
+| POST | `/api/chat` | Use `config + text` for local character models and `config + messages` for API, CLI or Ollama. Web tools run in at most one batch per turn. Returns SSE: `context` / `compaction` / `inject` / `meta` / `reasoning` / `token` / `tool` / `tool_result` / `done` / `error`; with `web_search=true` it gives tool-capable API / Ollama models the `dlqq_deepseek_web_search` and `dlqq_deepseek_web_fetch` definitions from `dlqq-mcp`; the model initiates the calls, results return as tool messages and the turn continues. Always uses `.runtime\default_workspace` as the MCP workspace. The system prompt/time are injected only on first request or change; tool definitions/changes only on toggle or schema change; tool failures return a failed result and continue |
 | POST | `/api/server/start` `server/stop` | start / stop the bridge child |
 | POST | `/api/sign` | `mode=compute|verify`, runs the signature tool |
 
@@ -504,8 +541,13 @@ format, Q/A fields) + `max_vocab` + `val_frac`; **changing any of these invalida
 
 **Validation** is split from the **tail** of the corpus; shuffle category-sorted corpora first.
 
-**Context auto-shrink**: `_safe_T = min(train tokens, val tokens) - 2`; a larger `block_size`
-is reduced automatically with a warning.
+**Training graph**. Keep settings in `train.py`'s `CONFIG`. Importing the module and running
+`--check-config` must leave the corpus untouched and never start training. `training_data.py`
+calculates the safe window as the smaller split size minus two and reduces `block_size` if needed,
+with a floor of eight. `training_engine.py` owns the model, optimizer, scheduler and memory maps.
+Only progress and metrics belong in graph state. Restore from Trainer checkpoints and run blocks
+up to evaluation, periodic saves or the final step, including `max_iters`. Evaluate and save the
+best model before a parameter update. Periodic saves after positive steps record the next step.
 
 **Checkpoint policy**: when validation loss improves, update the best model in
 `model\<name>\` and write a `checkpoint-<step>\`; `save_every > 0` writes extra checkpoints.
@@ -614,7 +656,7 @@ The default is 1800 seconds and 0 disables it. Catalog detection has a separate 
 
 **QQ permission commands.** `qq_client.py` and `qq_service.py` share `PERMISSION_COMMANDS`. A separate serial queue handles permission commands during active turns. The ordinary message queue waits for completion at each command’s position so later messages see the result. Release the waiter on approval, refusal and errors.
 
-**Built-in tool permissions.** Check resource access when populating the catalog, before each model step and immediately before execution in `_agent_chat`. Filter stale built-ins when restoring snapshots or checkpoints. At `chat` or when access cannot be verified, allow only `qq_send_reply` during QQ turns. Other built-ins require at least `readonly`. Current built-ins use only resource access. The MCP tool switch controls model exposure while permission checks remain active.
+**Built-in tool permissions.** Check resource access when populating the catalog, before each model step and immediately before execution in `ToolCatalog` and `ToolExecutor`. Filter stale built-ins when restoring snapshots or checkpoints. At `chat` or when access cannot be verified, allow only `qq_send_reply` during QQ turns. Other built-ins require at least `readonly`. Current built-ins use only resource access. The MCP tool switch controls model exposure while permission checks remain active.
 
 **Reading images.** Agent and QQ expose `read_image(file_path)` only to image-capable models. Accept absolute paths on any local drive and workspace-relative paths including `..`. Allow regular PNG, JPEG, WebP and GIF files up to 12 MiB and 40 million pixels per file, at most four per step. Reject links, network shares, device paths, `.git` and `.dlqq`. Keep originals read-only and store copies in session media. In `agent_request_messages` send up to four tool images after their complete group of tool results. Codex CLI uses temporary files for image input.
 
@@ -640,17 +682,37 @@ low-confidence marker. Optional LLM review runs only after evidence passes. Thin
 call appends a flow log to `.cache/logs/rag/trace.jsonl`, shown in the RAG tab's
 Logs pane for both Config-tab and Agent runs (classification, attempts, hit counts, adjustments,
 fallback, duration and errors).
-`_agent_chat` appends selected and permitted RAGFlow tools to `tools`, runs them in the current
-process and returns text results to the model.
+`ToolCatalog` adds the selected and permitted RAGFlow tools. `ToolExecutor` runs them in process.
+The retrieval graph uses `BaseRetriever` and `Document` to preserve sources and similarity scores.
+Rewriting, decomposition and reranking use the LangChain prompt chains in `rag_prompts.py` with
+Pydantic validation. Direct retrieval and model-assisted retrieval share the same retriever.
 
-**QQ bot**: `qq_client.py` implements the QQ Open Platform access token, WebSocket gateway
-(HELLO/Identify/heartbeat/reconnect) and C2C/group message replies using only the standard library.
-`web/qq_service.py` manages `.cache/config/qq/bot.json` (AppID/Secret environment variable names only),
-collects built-in and MCP tools, calls the local `/api/agent/chat` for the full Agent loop, and
+**Graphs and models**. Chat, Agent, QQ and local character inference use the turn graph in
+`agent_workflow.py`. `chat_worker.py` keeps the local model loaded. The `BaseChatModel` adapters
+in `llm_models.py` also serve titles, summaries, retrieval and training previews. `WebModelTurn`
+handles routing, reasoning settings, output limits and safe retries. Each turn owns a separate
+context. `context_workflow.py` prunes tool groups, summarizes history in batches and verifies the
+budget. Run compaction and retrieval with `invoke_subgraph` to isolate them from the parent
+graph's synchronous persistence and event stream. Return only business results. Disable external
+LangSmith tracing at entry points.
+
+**Tools and events**. Use `bind_tools` with the structured tools visible in the current step.
+Keep original schemas, argument strings, call IDs and indexes. Submit one call at a time to
+`ToolNode`. Return errors for incomplete, unauthorized or unavailable calls. A model retry must
+never replay an executed tool. Permission buttons and QQ commands call structured tools directly.
+The server supplies the session and workspace through MCP `_meta`. Keep existing event formats
+for public reasoning summaries, progress, tools, replies, steering and stops. Web clients consume
+the graph's `custom` stream. QQ forwards events synchronously to preserve ordering. The API and
+Ollama bridge chains preserve external tool definitions and raw responses. The caller runs its
+own tools. `BridgeEmbeddings` handles vector requests.
+
+**QQ bot**. `qq_client.py` connects to the gateway via `websockets` with QQ-specific authentication,
+heartbeats and reconnects. `web/qq_service.py` manages `.cache/config/qq/bot.json` (credential
+environment variable names only), collects built-in and MCP tools, calls `AgentService` in process and
 forwards replies to QQ according to `/show`. The Config, Chat and Logs panes cover the **new-session default model and reasoning level**, root, reply and display settings, service controls and workspace sessions. The root defaults to `.runtime/qqbot`. Each target ID has a fixed direct child directory. Moving the root first asks whether to migrate files or not; when migrating, choose `overwrite` (old files win on same-name conflicts) or `skip` (keep target files), and `keep_source` chooses copy versus move: keep the old files by copying only, or delete the old root after a successful copy. `keep_failed` decides whether overwrite failures or skipped files stay in the old directory, defaulting to true. With `keep_source=false`, old files that are not kept are deleted best-effort and undeletable files are left in place. `force=true` accepts a destination that is not already a QQ root and writes `.dlqq-qqbot` there. The workspace tree and current sessions persist in `.cache/workspaces/qq.json`; history uses the existing Agent session store. The first session retains the legacy ID. The bot handles `/session` before model routing. The QQ tab shows chat and runtime logs.
 Logs stream over the `qq-log` SSE
-event and can be backfilled from `/api/qq/logs`. The read-only root path uses the native picker with `scope=qq` and confirmation for relocation. QQ reuses the Agent message and step renderers with an explicit QQ container. New turns persist reasoning, tools and answers in the same playback format. QQ history is lazy-loaded by user turn when scrolling to the top, clicking **Load older messages**, or using the right-side turn rail; the rail reuses the Agent tab's in-conversation quick jump. QQ runs only inside the WebUI process and uses
-its internal port and one-time token. The protocol client was written with reference to Tencent's
+event and can be backfilled from `/api/qq/logs`. The read-only root path uses the native picker with `scope=qq` and confirmation for relocation. QQ reuses the Agent message and step renderers with an explicit QQ container. New turns persist reasoning, tools and answers in the same playback format. QQ history is lazy-loaded by user turn when scrolling to the top, clicking **Load older messages**, or using the right-side turn rail; the rail reuses the Agent tab's in-conversation quick jump. QQ receives Agent events directly inside the WebUI process.
+The protocol client was written with reference to Tencent's
 public `@tencent-connect/qqbot-nodejs` source; the official Node.js SDK is not used at runtime and
 is not distributed. Its MIT license is in `licenses\QQBOT-NODEJS-MIT.txt` and
 `THIRD-PARTY-NOTICES.txt`.
@@ -661,7 +723,7 @@ Agent and QQ pass `-c model_reasoning_summary="auto"` to Codex. Show only public
 
 The QQ tab shows context usage, cache hit rates, input/output token counts and AI answer action bars. Context injections and compaction reuse Agent step cards. All text sent to QQ prefers Markdown and falls back to plain text on errors. The **Workspaces and sessions** sidebar reuses the Agent tab's resizable layout and remembers the collapsed state.
 
-QQ image messages are downloaded from the event's `attachments`, converted to `image_url` data-URL content blocks for `/api/agent/chat`, and saved with the user message in QQ session history; up to 4 images per message, 12 MiB each. The current session model must declare image input (enable it for API models, Ollama vision models are detected automatically); Codex CLI images are written to temporary files and passed through `codex exec --image`.
+QQ image messages are downloaded from the event's `attachments`, converted to `image_url` data-URL content blocks for `AgentService`, and saved with the user message in QQ session history; up to 4 images per message, 12 MiB each. The current session model must declare image input (enable it for API models, Ollama vision models are detected automatically); Codex CLI images are written to temporary files and passed through `codex exec --image`.
 
 All group messages enter the QQ service regardless of mentions or the author’s bot flag. Each session stores `messages` plus `reply_mode` / `reply_threshold` / `history_count` / `history_bytes` / `allowed_models` / `show_*` in `.cache/workspaces/qq.json`. Trim by count first, then UTF-8 bytes, keeping at least one message. Both `/model` and the page filter by `allowed_models` and paginate the list. `_msg_index` uses `msg_idx` and `ref_msg_idx` from `message_scene.ext` to recover quoted message details.
 
@@ -717,7 +779,7 @@ Agent accepts API models whose `tool_use` is `native` or `unknown`, hiding only 
 MCP is multi-server: `mcp_enabled` is the session master switch, `mcp_servers` stores the enabled
 server id list, and `mcp_tools` stores each server's tool selection. The composer popover can
 enable A while disabling B and uses a “tool source” selector to edit one server's tools at a
-time. Sending passes the enabled server list and the merged tool names to `/api/agent/chat`; the
+time. Sending passes the enabled `servers` and merged `tools` to `/api/agent/chat`; the
 backend pulls tools from every enabled server and routes each call back to the owning server.
 When two enabled servers expose the same tool name, the first enabled server wins. A new session
 enables every configured MCP server and selects all tools after each server's first tool load; old
@@ -770,11 +832,13 @@ through one persistence helper that writes completed user messages, tool calls a
 to `model_history`, synthesizing DSH-style `TOOL_NOT_STARTED` / `TOOL_OUTCOME_UNKNOWN` results so the
 next turn does not lose the interrupted segment. UI turns with tool/thinking steps but no final answer
 also persist their `steps`; when the client is gone the final answer is also written into UI `history`
-so it remains visible after refresh. At every model/tool step boundary the current `messages` are atomically written to
-`.cache/runtime/agent/<session>.json` (a DSH-style checkpoint); normal completion/error persistence
-removes it, while a hard crash lets the next request compare it with the stored `model_history` and
-recover the in-flight messages. A saved
-`model_history` never auto-replays unfinished model/tool work, but its context is retained.
+so it remains visible after refresh. `TurnSaver` uses synchronous LangGraph checkpoints. Changes
+such as tool intent and individual results are written atomically to `.cache/runtime/agent/<session>.json`.
+A failed write must block the next tool. Bind `.started.json` to the checkpoint ID so reusing a
+call ID in a later batch cannot mark that call as started. Acknowledge claimed steering only after
+persistence and keep messages that arrived in the meantime. Clear the checkpoint only after a
+successful session save on completion or interruption. Compare against `model_history` before
+recovery. Restore the conversation context and never deserialize executable tasks.
 Session and workspace JSON files are written atomically through a same-directory temp file plus
 `os.replace`. After a process/OS interruption, `GET /api/sessions?id=` returns an `interrupted`
 summary, and the client shows an interruption notice plus a **Continue** entry point. Accepted but
@@ -952,11 +1016,12 @@ training config is rejected (it would slow training and may read a half-written 
   use `flush=True` inside training loops.
 - **Naming**: `snake_case` functions/variables, `UPPER_SNAKE_CASE` constants, `CamelCase` classes;
   config keys match `CONFIG`.
-- **No type annotations**: stay consistent with the existing code.
-- **No logging framework**: `print(..., flush=True)` or the webui log queue.
-- **Single model definition**: `code/model.py` wraps `transformers.GPT2LMHeadModel`; `train.py` /
-  `chat.py` / `http_server.py` all import it and no longer keep inline copies. Training must start
-  from random initialisation; loading any third-party pretrained weights is forbidden.
+- Use type annotations for LangGraph state and context, LangChain models, tool arguments,
+  dataclasses and Pydantic validation.
+- **Logging**. Use `print(..., flush=True)` or the WebUI log queue. Do not add a logging framework.
+- **Single model definition**. `code/model.py` wraps `transformers.GPT2LMHeadModel`. The training
+  engine in `training_engine.py`, `chat.py` and `http_server.py` share this definition. Initialize
+  training randomly. Loading any third-party pretrained weights is forbidden.
 
 ## 8. Known limitations
 

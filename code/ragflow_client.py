@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-r"""RAGFlow 连接配置与 HTTP API 客户端。
+r"""RAGFlow 连接配置、HTTP API 和 LangChain 检索器。
 
-只使用标准库。配置保存在 .cache/config/rag/ragflow.json：
+配置保存在 .cache/config/rag/ragflow.json：
     base_url     RAGFlow 服务地址，例如 http://127.0.0.1
     port         HTTP API 端口，默认 9380
     api_key_env  API Key 的环境变量名，默认 RAGFLOW_API_KEY
@@ -15,10 +15,14 @@ import json
 import os
 import re
 import threading
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from langchain_core.documents import Document
+from langchain_core.retrievers import BaseRetriever
+from langsmith import tracing_context
+from pydantic import Field
 
 import common
 import cache_layout
@@ -417,12 +421,61 @@ def list_datasets(cfg):
     return out
 
 
+def retrieval_datasets(cfg, dataset_ids=None):
+    ids = dataset_ids if isinstance(dataset_ids, list) else []
+    ids = [str(x).strip() for x in ids if str(x).strip()] or list(cfg.get("dataset_ids") or [])
+    if not ids:
+        ids = [d["id"] for d in list_datasets(cfg)]
+    if not ids:
+        raise RAGFlowError("RAGFlow 当前账户没有可访问的知识库")
+    return ids
+
+
+def retrieval_limit(value, default=5):
+    return _int(value, min(20, max(1, default)), 1, 20)
+
+
+class RAGFlowRetriever(BaseRetriever):
+    """每个实例固定一组知识库和候选数。供应商配置不参与跟踪或文档序列化。"""
+    cfg: dict = Field(exclude=True, repr=False)
+    dataset_ids: list[str]
+    page_size: int
+
+    def _get_relevant_documents(self, query, *, run_manager):
+        question = query.strip()
+        if not question:
+            raise RAGFlowError("检索问题不能为空")
+        documents = []
+        for item in _fetch(self.cfg, question, self.dataset_ids, self.page_size):
+            if not isinstance(item, dict):
+                continue
+            content = str(item.get("content") or item.get("content_with_weight") or "")
+            metadata = {
+                "document": str(item.get("document_keyword") or item.get("document_name") or
+                                item.get("document_id") or ""),
+                "dataset": str(item.get("dataset_name") or item.get("dataset_id") or ""),
+                "similarity": item.get("similarity"),
+                "term_similarity": item.get("term_similarity"),
+                "vector_similarity": item.get("vector_similarity"),
+            }
+            documents.append(Document(page_content=content, metadata=metadata))
+        return documents
+
+
+def as_chunks(documents):
+    return [{"content": doc.page_content, **doc.metadata} for doc in documents]
+
+
 def retrieve(cfg, question, dataset_ids=None, top_k=None):
-    question = str(question or "").strip()
-    if not question:
-        raise RAGFlowError("检索问题不能为空")
-    ids = [str(x) for x in (dataset_ids or []) if str(x).strip()]
-    page_size = _int(top_k or cfg.get("top_k"), DEFAULTS["top_k"], 1, 100)
+    """直接检索接口和内置工具使用与检索图相同的文档格式。"""
+    retriever = RAGFlowRetriever(
+        cfg=cfg, dataset_ids=[str(x) for x in dataset_ids or [] if str(x).strip()],
+        page_size=_int(top_k or cfg.get("top_k"), DEFAULTS["top_k"], 1, 100))
+    with tracing_context(enabled=False):
+        return as_chunks(retriever.invoke(str(question or "")))
+
+
+def _fetch(cfg, question, ids, page_size):
     payload = {
         "question": question,
         "page": 1,
@@ -456,22 +509,5 @@ def retrieve(cfg, question, dataset_ids=None, top_k=None):
                 "可在 RAG 配置把超时调大，例如 60 秒）") from retry_error
     data = body.get("data")
     if isinstance(data, dict):
-        chunks = data.get("chunks") or []
-    elif isinstance(data, list):
-        chunks = data
-    else:
-        chunks = []
-    out = []
-    for item in chunks:
-        if not isinstance(item, dict):
-            continue
-        out.append({
-            "content": str(item.get("content") or item.get("content_with_weight") or ""),
-            "document": str(item.get("document_keyword") or item.get("document_name") or
-                            item.get("document_id") or ""),
-            "dataset": str(item.get("dataset_name") or item.get("dataset_id") or ""),
-            "similarity": item.get("similarity"),
-            "term_similarity": item.get("term_similarity"),
-            "vector_similarity": item.get("vector_similarity"),
-        })
-    return out
+        return data.get("chunks") or []
+    return data if isinstance(data, list) else []

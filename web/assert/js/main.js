@@ -788,6 +788,14 @@ async function send() {
             chatScrollIf(stick);
             continue;
           }
+          if (data.commentary) {
+            const progress = agentEnsureAnswer(out, true);
+            progress.body.dataset.commentary = '1';
+            progress.raw = progress.body.dataset.raw = data.text;
+            flushStreamMarkdown(progress.body, progress.raw);
+            chatScrollIf(stick);
+            continue;
+          }
           acc += data.text;
           const a = agentEnsureAnswer(out);
           a.raw += data.text;
@@ -818,13 +826,11 @@ async function send() {
             if (!text.textContent) text.textContent = data.reasoning;
             agentUpdateThinkPreview(think);
           }
-          const a = out.answers[out.answers.length - 1];
-          if (data.text) {
-            const answer = a || agentEnsureAnswer(out);
-            answer.raw = data.text;
+          // done 汇总整轮正文。每个工具前后的回答都已经单独渲染。
+          if (data.text && !out.answers.some(item => !item.body.dataset.commentary && item.raw)) {
+            agentEnsureAnswer(out).raw = data.text;
           }
           flushAgentAnswers(out, true);
-          attachTurnUsage(out, data.usage);
           if (data.usage) {
             out.usage = data.usage;
             state.usage = data.usage;

@@ -10,7 +10,6 @@ import queue
 import re
 import socket
 import subprocess
-import sys
 import threading
 import time
 import traceback
@@ -18,10 +17,16 @@ import urllib.error
 import urllib.request
 from urllib.parse import unquote
 
+from packaging.tags import sys_tags
+from packaging.utils import InvalidWheelFilename, parse_wheel_filename
+
 import common
 import mcp_client
 
-from webui_state import *  # noqa: F401,F403
+from webui_state import (
+    CACHE_DIR, CHAT_LOG_DIR, ENV_LOG_DIR, LOG_DIR, LOG_SUBDIRS, ROOT,
+    SERVER_LOG_DIR, SIGN_LOG_DIR, TRAIN_LOG_DIR,
+)
 
 _VIDEO_NAMES_CACHE = None
 _PNP_NAMES_CACHE = None
@@ -723,6 +728,24 @@ def recommend_torch(gpu, info=None):
                       "建议更新驱动，或手动填写 CUDA 版本")
 
 
+def _torch_channel_wheel(html, channel, supported):
+    """只比较当前解释器和平台可安装的正式 wheel，避免误选 rc 或其他架构。"""
+    versions = []
+    for filename in set(re.findall(r"(?:^|[/'\" >])(torch-[\w.+!-]+\.whl)\b", unquote(html))):
+        try:
+            name, version, _, tags = parse_wheel_filename(filename)
+        except InvalidWheelFilename:
+            continue
+        if (name == "torch" and not version.is_prerelease and not tags.isdisjoint(supported)
+                and version.local in (None, channel)):
+            versions.append(version)
+    if not versions:
+        return "", ""
+    latest = max(versions)
+    return latest.public, f"{latest.public}+{channel}"
+
+
+
 def latest_versions(info=None, gpu=None):
     """查询 PyPI / PyTorch 源，返回实际可选的 PyTorch 变体和最新版本。
 
@@ -765,16 +788,11 @@ def latest_versions(info=None, gpu=None):
             return f"{digits[:-1]}.{digits[-1]}"
         return ""
 
+    supported = frozenset(sys_tags())
+
     def torch_channel(channel):
-        html = unquote(get_text(f"https://download.pytorch.org/whl/{channel}/torch/"))
-        versions = {}
-        for mm in re.finditer(r"torch-([0-9][0-9A-Za-z.]*)(?:\+([0-9A-Za-z]+))?-", html):
-            base, tag = mm.group(1), mm.group(2) or channel
-            versions[f"{base}+{tag}"] = (base, tuple(int(x) for x in re.findall(r"\d+", base)))
-        if not versions:
-            return "", ""
-        full = max(versions, key=lambda v: versions[v][1])
-        return versions[full][0], full
+        html = get_text(f"https://download.pytorch.org/whl/{channel}/torch/")
+        return _torch_channel_wheel(html, channel, supported)
 
     result = {"ok": False, "torch": "", "torch_base": "", "torch_variant": "",
               "torch_cuda": "", "torch_variants": [], "numpy": "", "transformers": "",
@@ -998,4 +1016,3 @@ def port_in_use(port, host="127.0.0.1", timeout=0.3):
 
 
 
-__all__ = [name for name in globals() if not name.startswith("__")]

@@ -1,15 +1,19 @@
 # -*- coding: utf-8 -*-
 r"""DSH v4 会话 ZIP 导入。"""
-import json
-import os
 import time
 import uuid
 
 import dsh_session_import
 
-from webui_state import *  # noqa: F401,F403
-from webui_sessions import *  # noqa: F401,F403
-from webui_agent import *  # noqa: F401,F403
+from webui_state import DSH_IMPORT_MAX_ZIP, SESSION_STORE
+from webui_sessions import (
+    _dsh_import_media_dir, _dsh_public_session, _dsh_workspace_for_cwd, cleanup_dsh_import,
+    default_workspace, delete_session, find_workspace, load_session, load_workspace_registry,
+    save_session, save_session_model_history,
+)
+from webui_agent import _instruction_digest, _runtime_context_sections, _workspace_instruction_files
+
+
 def import_dsh_session_archive(zip_bytes, workspace_id="", source_name=""):
     """解析并保存一份 DSH v4 导出 ZIP，返回导入统计和会话元数据。"""
     if not isinstance(zip_bytes, (bytes, bytearray)) or not zip_bytes:
@@ -101,4 +105,3 @@ def import_dsh_session_archive(zip_bytes, workspace_id="", source_name=""):
         cleanup_dsh_import(sid)
         delete_session(sid)
         raise
-__all__ = [name for name in globals() if not name.startswith("__")]

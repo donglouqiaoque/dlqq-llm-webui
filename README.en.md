@@ -88,7 +88,7 @@ The WebUI has fifteen tabs.
 | Signature | compute or verify SHA-256 for the standard weight file in every `model\<name>\` |
 | MCP | configure STDIO / HTTP MCP servers and inspect their tool lists |
 | RAG | configure a RAGFlow address, port and API key environment variable; test the connection and load datasets; use the Workflow tab to control retrieval and the Logs tab to inspect each retrieval flow |
-| Credits | list all bundled third-party components (frontend libraries, Python runtime/dependencies, Java runtime/libraries, build tools) plus user-installed training dependencies, with versions, licenses and local license paths; also acknowledge the DSH design reference and the QQ official Node.js SDK protocol reference with their MIT licenses |
+| Credits | Open separate WebUI and MCP tabs for project licenses, third-party notices, dependency versions and license texts. The WebUI tab also lists design and protocol references. |
 
 > **Right-click the `start.exe` tray icon → Exit** to stop everything: training, the bridge and any
 > signature job. Closing the browser tab is not an exit — training keeps running; reopen the URL.
@@ -139,9 +139,9 @@ installed, the CUDA field follows the installed `+cuXXX` build (12.8 stays 12.8,
 reports a newer CUDA). Only when torch is not installed: below 12.6 shows
 “未安装-未找到可用的PyTorch版本” and disables installation; 12.6–13.4 uses the actual version
 (`cu128`, `cu132`, …); above 13.4 is clamped to the highest supported `cu134`.
-The three training libraries PyTorch / Numpy / transformers are never shipped: `make_release`
-limits the release Python to the interpreter, pip/ensurepip and the MCP BLE backend, removes other
-user site-packages and dist-info, and verifies the result.
+Install PyTorch, NumPy and transformers locally for training. The release script builds a separate
+environment from the reviewed requirements. It omits local training packages and keeps dependencies
+that the WebUI also needs.
 Empty version fields mean latest, or pin them manually.
 The CUDA PyTorch package is large; pip’s native progress bar is rendered directly in the Environment
 page’s terminal log, with an installing indicator and a Stop install button. The log uses xterm’s own
@@ -155,17 +155,15 @@ Ollama is no longer detected on the Environment tab; it is an OpenAI-compatible 
 **API** tab. The WebUI detects it at startup together with Python / MCP / other APIs, then does not
 auto-detect again before training, chat, or server start.
 
-Dependencies are installed into `.runtime\python\Lib\site-packages`, the same project Python that
-runs the WebUI. The WebUI itself imports only the standard library and never imports torch, so the
-UI stays usable during installation.
+The Environment tab installs training packages in `.runtime\python\Lib\site-packages`. The training
+process loads torch, so the WebUI stays available during installation. The installer matches wheels
+to the interpreter and platform with `packaging.tags` and applies the bundled version constraints.
 
-`script\make_runtime\make_runtime_env.ps1` only writes the CPython and `ensurepip` license texts to
-`.runtime\python\licenses\`; it also installs `bleak` for the built-in MCP BLE backend into the new
-runtime. torch, numpy and transformers are installed by the user into the project Python and are not
-part of the distributed package. `make_release` limits the release Python to the interpreter,
-pip/ensurepip and the MCP BLE backend, removes other user site-packages and dist-info, and verifies
-the result. Files outside the Python environment are maintained manually; make does not create or
-overwrite them.
+`script\make_runtime\requirements.txt` lists runtime requirements. `constraints.txt` records exact
+versions and license identifiers. These include bleak and its Windows packages for MCP Bluetooth,
+LangChain, LangGraph, Pydantic, Tenacity, Pillow and websockets. `langgraph-prebuilt` provides
+the tool node and `langgraph-checkpoint` provides the checkpoint interface. The build follows
+installed package metadata to check dependencies, licenses, copyright notices and vendored components.
 
 ### Rebuilding the project Python
 
@@ -175,27 +173,33 @@ If the runtime is missing or broken, run in PowerShell:
 script\make_runtime\make_runtime_env.ps1
 ```
 
-It copies a complete CPython from the read-only sample `.env\bin\python`, then installs `bleak`
-(the BLE dependency of the built-in MCP server) and its Windows packages through `ensurepip` + pip.
-A failed install rolls back, so it cannot produce a runtime whose BLE backend is unusable.
+The script stages a copy of the read-only `.env\bin\python` sample, installs the runtime requirements
+and runs `pip check`, license checks, import tests and offline workflow tests. Before activation,
+it points console launchers such as pip at `.runtime\python\python.exe` and updates their hashes
+and sizes in `RECORD`. It switches to `.runtime\python` after staging passes. A failed check at
+the final path restores the previous environment. On success it removes only this run's
+`python.old-…` backup and reports any cleanup failure.
 
-- pass `-Source <dir>` to use another CPython directory;
-- add `-NoPause` or `-Ai` for automation (no final key prompt);
-- use `-Packages <pip requirements...>` to install a different dependency set.
-
-The script copies only the interpreter, the standard library, `ensurepip` and the Windows runtime
-DLLs. It **does not copy** torch, numpy, transformers or other user `site-packages`, tkinter or
-Tcl/Tk. Training dependencies are lost after a rebuild; reinstall them from the Environment tab.
-
-> An older `.runtime\python` may not contain `ensurepip`; run
-> `script\make_runtime\make_runtime_env.ps1` once before using the Environment tab, otherwise pip
-> cannot be bootstrapped.
+- **To keep training packages**, pass `-PreserveInstalled` when the Python versions match. This copies
+  `Lib\site-packages`, `Scripts` and `share` before applying the pins. A default rebuild requires
+  reinstalling training packages.
+- `-Source <dir>` selects another CPython sample. `-Packages` adds local packages. Use `-NoPause` or
+  `-Ai` for unattended execution.
+- `-Plan` only resolves dependencies. `-VerifyOnly` checks the current environment without writing
+  files. `-RefreshNotices` regenerates the notices from installed packages and verifies the result.
 
 ### Building the release package
 
 ```text
 script\make_release\make_release_env.ps1
 ```
+
+Use `-AuditOnly` to check the runtime, license files and offline workflows before compiling or
+packaging. Both this mode and `-VerifyOnly` run `script/make_runtime/check_workflows.py` with
+simulated responses and in-memory training steps. Tests cover streaming, tool order, steering,
+cancellation and recovery, compaction, retrieval, the bridge and training schedules. They run
+without starting services, contacting providers, reading a corpus or training a model. Packaging
+copies only files recorded for reviewed distributions and rechecks the environment, workflows and notices.
 
 The script reads `project_name` / `version` from `code\config\version.json`, builds
 `.runtime\start.exe`, then creates `.release\<project_name>-<version>\`:
@@ -211,8 +215,18 @@ The script reads `project_name` / `version` from `code\config\version.json`, bui
 - `.release\.iss_files\`: Inno Setup scripts generated from
   `script\make_release\installer.iss.template`; the template is the only source of the Chinese UI
   text, and `make_release_env.ps1` stays pure ASCII;
-- `bin\.runtime\THIRD-PARTY-NOTICES.txt`: the bundled MCP server's own notice; the project-root
-  `THIRD-PARTY-NOTICES.txt` keeps the WebUI-side component list.
+- `bin\LICENSE`, `bin\THIRD-PARTY-NOTICES.txt` and `bin\licenses\` belong to the WebUI. The root
+  notice points to the [MCP Server project](https://github.com/donglouqiaoque/dlqq-mcp-server-java-server)
+  which manages its own licenses.
+- The MCP `LICENSE`, `THIRD-PARTY-NOTICES.txt` and `licenses\` sit beside `dlqq_mcp_server.jar` in
+  `.runtime\` during development and `bin\.runtime\` in releases. Java module notices stay under
+  `.runtime\java\legal\`.
+
+The Python inventory at `.runtime\python\licenses\packages.json` covers the packages used by the
+WebUI. Under Credits, the MCP tab displays the server's own license files. The release script
+copies them verbatim and verifies their contents. When updating MCP, keep the original notices for that version
+beside the JAR. Before publishing, check matching source and build materials against
+`licenses\SOURCE-AVAILABILITY.txt` and the license terms supplied with each component.
 
 The project copyright notice is at the top of `LICENSE` (`Copyright (c) 2026 鸫楼桥鹊`); there is
 no separate `COPYRIGHT` file. Third-party copyrights and licenses, plus the non-distributed
@@ -298,8 +312,12 @@ so the new file shows up immediately.
 If `data_path` is empty, training stops with a clear error asking for a corpus directory;
 it never downloads data.
 
-Every evaluation point prints the validation loss, and **only the best validation checkpoint is
-saved**. After training a sample is generated so you can see where the model stands.
+LangGraph prepares data, initializes the model, restores progress, schedules training and evaluation,
+then generates a sample. PyTorch updates the weights in blocks between evaluation and save points.
+An improvement in validation loss updates the best model. `save_every` can add periodic checkpoints.
+Training resumes with the step number, optimizer, scheduler and random state from a Trainer checkpoint.
+`--check-config` checks the configuration and builds the graph without loading a corpus, weights or
+training libraries.
 
 ---
 
@@ -909,14 +927,15 @@ moving them. Target backups cannot restore deleted source files.
 ```
 script\                 source build scripts (launcher, runtime, release)
   compile_start\        builds .runtime\start.exe (C launcher + icon)
-  make_runtime\         make_runtime_env.ps1: rebuilds .runtime\python from .env\bin\python
-  make_release\         make_release_env.ps1 / installer.iss.template: produces .release\dlw-<version>\
+  make_runtime\         rebuild Python, pin dependencies, generate notices and test workflows offline
+  make_release\         release checks, runtime trimming, packaging scripts and installer template
 .env\                   read-only upstream environment samples (bin\python, bin\java, bin\mingw64, zip)
 .runtime\               local runtime and build output (not in git)
   start.exe             double-click tray entry: uses .runtime\python\python.exe to run code\webui.py
   logo.ico              executable / tray icon
   logo.png              high-resolution site icon (/logo.png), copied from the script folder by compile_start
-  python\               project Python: stdlib + ensurepip + bleak for the MCP BLE backend (training deps installed from Environment tab)
+  python\               project Python, WebUI and MCP Bluetooth dependencies, WebUI Python license manifest
+  LICENSE  THIRD-PARTY-NOTICES.txt  licenses\   MCP server and dependency license materials
   java\ libs\ dlqq_mcp_server.jar   built-in MCP server runtime
   default_workspace\    default Agent workspace
 licenses\               bundled third-party license texts and licenses of non-distributed reference implementations
@@ -936,24 +955,42 @@ code\                   all Python
     webui_mcp.py        MCP config, status, reconnect, and health monitoring
     webui_permissions.py  Agent / QQ workspace permissions and built-in tool checks
     webui_openai_tools.py Local search for large OpenAI tool catalogs
-    webui_agent.py      model config, context estimation, usage, compaction, injection
+    webui_agent.py      model settings, token estimates, usage, injection and steering
+    agent_service.py    Agent and QQ turn entry points
+    agent_history.py    model history, injection, steering and checkpoints
+    agent_model.py      model routing, settings and retry middleware for Chat, Agent and QQ
+    agent_catalog.py    tool discovery, permissions and execution
+    chat_service.py     Chat turns, web tools and history prefix reuse
+    chat_context.py     Chat injection baseline and web tool discovery
+    context_workflow.py history pruning, incremental summaries and budget verification
+    webui_credits.py    component-specific licenses and notices
     webui_dsh.py        DSH v4 session ZIP import
     qq_service.py       QQ service config, Agent calls and runtime logs
     webui_runtime.py    child processes, training logs, environment probing
   dsh_session_import.py DSH v4 ZIP parser: display history, folded surface model history, media map
   env_install.py        install training / chat deps into the project Python
-  train.py              training (data pipeline + model + loop + sampling)
+  train.py              settings, CLI and LangGraph training graph
+  training_data.py      corpus, character vocabulary, token cache and batches
+  training_engine.py    PyTorch computation, evaluation, Trainer checkpoints and sampling
   chat.py               chat core: ChatSession (load / streaming reply / set params)
   chat_worker.py        chat child: keeps ChatSession alive, JSON lines over stdin/stdout
-  http_server.py        OpenAI-compatible bridge (local models + API / CLI proxy)
-  ollama_client.py      Ollama native metadata helper (for API-config capability enrichment)
+  http_server.py        OpenAI-compatible bridge and HTTP responses
+  bridge_chain.py       streaming proxy chain and Embeddings adapter
+  ollama_client.py      Ollama capabilities, chat and embeddings protocol
   openai_client.py      OpenAI-compatible API client (Base URL / env-var Key / SSE / embeddings)
   openai_models.py      Official OpenAI model profiles and endpoint selection
   openai_responses.py   Responses requests, tool continuations and streaming
   mcp_client.py         MCP client (STDIO / Streamable HTTP / tool schemas)
   agent_tools.py        Agent built-in tools (local image reading, RAGFlow dataset list / search)
-  qq_client.py          QQ official bot WebSocket / REST client (stdlib, no Node)
-  ragflow_client.py     RAGFlow HTTP API client (config, dataset list, retrieval)
+  agent_workflow.py     shared LangGraph turn graph and event stream
+  llm_models.py         LangChain chat models for APIs, CLIs, Ollama and character models
+  llm_messages.py       messages, tool argument validation and wire conversion
+  llm_tools.py          structured tools, MCP results and serial ToolNode execution
+  turn_checkpoint.py    LangGraph checkpoints and subgraph isolation
+  rag_workflow.py       RAGFlow retrieval and reranking graph
+  rag_prompts.py        LangChain prompt chains and structured result validation
+  qq_client.py          official QQ bot WebSocket / REST client (websockets)
+  ragflow_client.py     RAGFlow client and LangChain document retriever
   common.py             find_root / order-preserving properties I/O / watchdog / hide dir
   cache_layout.py       data paths, legacy upgrades and training fingerprints
   model.py              GPT-2 wrapper (transformers)
@@ -969,6 +1006,7 @@ web\                    frontend served by webui.py
     js\
       markdown.js       Markdown/LaTeX renderer wrapper (ours; uses libraries under libs)
       core.js           base utilities, global state, tabs, and training terminal
+      credits.js        WebUI and MCP license tabs and document viewer
       sessions.js       session/workspace open, save, delete, move, attachments
       composer.js       composer controls, popovers, MCP panel, and config forms
       models.js         model capability config, context labels, tool render helpers
@@ -989,7 +1027,8 @@ model\                  training output (model\<name>\ standard HF directory + c
                         config.json / model.safetensors / chars.json / meta.json
 .cache\                 training cache/logs/config backups/MCP and API configs/workspace registry/sessions/composer attachments/DSH import media/Agent runtime checkpoints (directory tracked, contents ignored)
 .ai_res\                AI scratch area (not in git, never used for training)
-THIRD-PARTY-NOTICES.txt  license inventory for Python / dependencies / frontend libraries and non-distributed design/protocol references (manual)
+THIRD-PARTY-NOTICES.txt  WebUI notices, design and protocol references, separate MCP license information
+licenses\               WebUI dependency licenses and source information
 ```
 
 - The project root is found by walking up to the directory containing `code\train.py`.
@@ -1014,8 +1053,8 @@ Python on PATH.
 
 **Q: Training reports missing dependencies after rebuilding `.runtime\python`.**
 
-`script\make_runtime\make_runtime_env.ps1` only rebuilds the minimal WebUI runtime without
-torch / numpy / transformers. Reinstall them from the Environment tab after a rebuild.
+The default rebuild installs only the bundled requirements. Reinstall training packages on the
+Environment tab. Pass `-PreserveInstalled` next time if the Python versions match.
 
 **Q: Running from an IDE's Run button fails with "cannot read keyboard input".**
 
@@ -1316,8 +1355,9 @@ Use the pencil on a session row to rename it. Non-current sessions also have a d
 
 Send `/session` in QQ to list the chat’s numbered sessions and current selection. Use `/session new [name]` to create and activate a session, or `/session 2` or `/session use 2` to switch to session number 2. The selection survives restarts. When an existing chat contacts the upgraded bot, its original session ID becomes session 1.
 
-QQ uses a standard-library Python WebSocket implementation and requires access to
-`bots.qq.com` and `api.sgroup.qq.com`; Node/MCP is not involved. Group messages are processed only
+QQ uses the Python `websockets` library for its gateway with QQ-specific heartbeat and reconnection.
+It invokes `AgentService` in process to receive progress, tool events and replies directly.
+Allow access to `bots.qq.com` and `api.sgroup.qq.com`. Group messages are processed only
 when the bot is mentioned by default; mentioning another group member does not trigger a reply.
 This can be changed on the QQ tab. The protocol client was
 written with reference to Tencent's public `@tencent-connect/qqbot-nodejs` source, but the official
@@ -1381,11 +1421,29 @@ sidebar and shows the original path in the result; an API call without `workspac
 The import builds both a display history (raw append events) and a model history (folded DSH
 surface append/replace events), so the model context keeps the original effective length; images
 are converted to DataURLs only when a request is sent.
-For each message:
 
-```text
-user message → model tool_calls → MCP tools/call → tool result → model continues
-```
+### How models and tools run
+
+Chat, Agent and QQ share a LangGraph turn graph. APIs, Ollama, Codex CLI and local character models
+use LangChain's `BaseChatModel`. The character model stays loaded in a separate worker. Automatic
+titles, context summaries and knowledge retrieval reuse the relevant model adapters.
+
+Each turn prepares context and checks the selected model's budget. The compaction subgraph prunes
+large tool results, protects the current input and steering, summarizes complete tool groups in batches
+and verifies the budget again. If summaries are unavailable, it trims whole groups. The retrieval
+subgraph uses a LangChain retriever and `Document` to keep sources and similarity scores. It routes
+questions through rewriting, decomposition, retrieval, evaluation, adjustment and reranking according
+to the settings. Both subgraphs return their results to the caller.
+
+Workspace permissions and user selections determine which tools the model sees. `ToolNode` runs
+one call at a time. Agent and QQ record intent before execution and checkpoint each result before
+the next call. The timeline shows public reasoning summaries, progress, tool arguments, results and
+replies in event order. In QQ, `/show reply all` forwards each completed Codex progress message
+immediately. The workflows disable external LangSmith tracing.
+
+The bridge uses a LangChain streaming chain for API and Ollama requests. It preserves client tool
+definitions, extension fields and upstream response bytes. External clients execute their own tools.
+Vector requests use the `Embeddings` interface and preserve the API's original encoding.
 
 Each tool call sends the current Agent workspace's **absolute path** as
 `params._meta["dsh/workspace"]`; the session and agent ids are sent as
@@ -1648,9 +1706,10 @@ segment. UI turns with tool/thinking steps but no final answer are also saved an
 reopening the session. Refreshing or closing the browser tab does not stop a background Agent turn;
 only Stop cancels it, and reopening the page restores the background-running state and refreshes the
 final result.
-At every model/tool step boundary the current `messages` are atomically written to
-`.cache/runtime/agent/<session>.json`; normal completion removes the checkpoint, while a hard crash
-lets the next request recover from it (modeled on DSH's durable checkpoint policy). Session and
+Agent and QQ atomically save changes to the model history, step and tool cursor in
+`.cache/runtime/agent/<session>.json`. Saving the session clears the checkpoint. Recovery preserves
+context and distinguishes calls that never started from calls whose outcome is unknown. No tool
+runs automatically during recovery. Session and
 workspace JSON files are also written atomically through a temp file plus `os.replace`. After a
 process/OS shutdown, reopening the session shows an “interrupted” notice and a **Continue** button;
 context saved at step boundaries is retained, and accepted-but-unclaimed steering is restored from

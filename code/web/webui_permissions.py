@@ -4,6 +4,9 @@ import os
 import re
 import uuid
 
+from langsmith import tracing_context
+
+from llm_tools import mcp_result, schema_tool
 import mcp_client
 import session_store
 import webui_mcp as mcp
@@ -66,13 +69,22 @@ def _client(meta):
 
 
 def _call(client, name, args, meta):
-    result = client.call_tool(name, args, meta=meta)
-    if not isinstance(result, dict):
+    # 权限按钮和 QQ 指令没有模型请求。直接使用同一种结构化工具，不把它加入模型目录。
+    if name not in (GET_TOOL, SET_TOOL):
+        raise mcp_client.MCPError("权限工具无效")
+    fields = ({key: {"type": "string", "enum": list(values)} for key, values in LEVELS.items()}
+              if name == SET_TOOL else {})
+    schema = {"type": "function", "function": {"name": name, "parameters": {
+        "type": "object", "properties": fields, "additionalProperties": False}}}
+    tool = schema_tool(schema, lambda uid, values: mcp_result(client, name, values, meta))
+    with tracing_context(enabled=False):
+        result = tool.invoke(args)
+    if not isinstance(result.raw, dict):
         raise mcp_client.MCPError("MCP 权限工具返回格式无效")
-    text = mcp_client.tool_result_text(result).strip()
-    if result.get("isError") or (name == SET_TOOL and "用户拒绝提升权限" in text):
+    text = result.text.strip()
+    if result.failed or (name == SET_TOOL and "用户拒绝提升权限" in text):
         raise mcp_client.MCPError(text.splitlines()[0] if text else "MCP 权限请求失败")
-    return result, text
+    return result.raw, text
 
 
 def _parse(result, text, meta):

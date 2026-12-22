@@ -14,18 +14,16 @@
 
 ## 一、硬性规则（必须遵守）
 
-本地控制台启动或手动检测时通过 `GET /api/cli` 检查程序、登录和模型目录。提供方在 `code/cli_client.py` 注册。各模型菜单复用缓存，以 `提供方/模型显示名（CLI）` 展示，以 `cli:<提供方>/<模型标识>` 路由。Codex 使用 `exec --model` 指定实际模型；旧会话的 `cli:codex` 沿用默认模型。对话走 `/api/chat`，Agent 和 QQ 共用 `/api/agent/chat`。桥接服务也会发布已检测的 CLI 模型。
+本地控制台启动或手动检测时通过 `GET /api/cli` 检查程序、登录和模型目录。提供方在 `code/cli_client.py` 注册。各模型菜单复用缓存，以 `提供方/模型显示名（CLI）` 展示，以 `cli:<提供方>/<模型标识>` 路由。Codex 使用 `exec --model` 指定实际模型；旧会话的 `cli:codex` 沿用默认模型。对话走 `/api/chat`，Agent 的 `/api/agent/chat` 与 QQ 在进程内共用 `AgentService`。桥接服务也会发布已检测的 CLI 模型。
 
 CLI 子进程通过 `code/cli_logs.py` 建立独立的内存日志。生成和目录检测按块增量解码 UTF-8，保留回车、退格和 ANSI 序列。登录检测记录结果，标准输入不写入日志。本地控制台的 `GET /api/cli/logs` 按调用 ID 和字符游标分页，CLI 日志页使用 xterm 回放。保留运行中的调用和最近 24 条结束记录，每条最多 1,048,576 个字符。
 
 `_codex_reply` 保留 `--ignore-user-config` 和现有 Codex 登录，通过进程级 `-c features.respect_system_proxy=true` 启用系统代理。由 Codex 内置提供方按登录方式选择端点，管理 WebSocket 连接和 HTTP 回退。日志只说明代理策略，不记录代理地址或凭据。具名模型通过 `model_catalog_json` 使用同一可执行文件检测时返回的完整内置目录，旧版默认模型会话继续由 CLI 选择模型。
 
-1. **技术栈固定**：Python 3.11+ / PyTorch 2.x / transformers。后端允许 `torch`、`numpy`、
-   `transformers` 三个第三方库，其余一律标准库；前端以原生 HTML/CSS/JS 为主，
-   **前端允许的本地第三方库**：`web/libs/` 中的 `xterm.js`（MIT）、`marked`（MIT）、
-   `DOMPurify`（Apache-2.0 / MPL-2.0）和 `KaTeX`（代码 MIT，字体 OFL-1.1）；
-   **不引其他框架、不引 CDN**（断网也要能用）。
-2. **只使用算法和框架，禁止任何已有模型权重**：字符级模型，词表由 `code/train.py` 自己统计；
+1. **依赖与分发**。允许根据功能需要选择可再分发的开源库。
+   新增随包依赖须同步更新 `script/make_runtime/` 的依赖、版本约束、许可和版权清单，并验证发行环境。
+   前端依赖及字体放在 `web/libs/`，保留上游许可证和版权说明。资源必须支持离线加载，不依赖 CDN。
+2. **只使用算法和框架，禁止任何已有模型权重**。字符级词表由 `code/training_data.py` 根据本次训练语料统计。
    网络使用 `transformers.GPT2LMHeadModel`，但必须从 `GPT2Config(...)` 随机初始化开始训练。
    **禁止**：
    - 用 `from_pretrained("gpt2")` / `AutoModel...from_pretrained(第三方)` 加载外部预训练权重；
@@ -98,7 +96,9 @@ CLI 子进程通过 `code/cli_logs.py` 建立独立的内存日志。生成和�
     Python 版本以 `.runtime/python/VERSION.txt` 和 `python --version` 为准，
     前端版本以 bundle header 或官方包元数据为准，版权文字以随包 LICENSE 原文为准；
     禁止凭记忆写版本，禁止保留过期版本号或错误版权。训练依赖由用户安装且不随包分发，
-    不写入随包声明；新增随包第三方组件必须同步补通知。
+    不写入随包声明。WebUI 根目录只列自己的依赖，并在版权声明中指明 MCP 由服务器项目单独管理，
+    附仓库和 `.runtime/LICENSE`、`.runtime/THIRD-PARTY-NOTICES.txt`、`.runtime/licenses/` 的位置。
+    `.runtime` 保持忽略。版权鸣谢页的 WebUI、MCP 选项卡按组件分别读取。
 23. **解决不了先问用户，不要自行硬做**：遇到平台限制、缺少凭据/权限、需要用户操作服务器或
     仓库，或连续两次尝试仍无法验证结果时，必须立即停下来说明：当前结论、卡在哪里、可选方案、
     需要用户提供什么协助；禁止反复修改文件、盲目试错，或把未验证的改动当成结果交付。
@@ -114,14 +114,15 @@ CLI 子进程通过 `code/cli_logs.py` 建立独立的内存日志。生成和�
 除 script\ 的源码构建脚本和 .runtime\ 的构建产物外，其余都在 code\ 与 web\ 里。
 script/                 源码构建脚本
   compile_start/        compile_start_exe.bat / start.c / start.rc / resource.h / logo.ico / logo.png：编译 .runtime\start.exe
-  make_runtime/         make_runtime_env.ps1：从 .env\bin\python 重建 .runtime\python
-  make_release/         make_release_env.ps1 / installer.iss.template：生成 .release\dlw-<version>\
+  make_runtime/         Python 重建、版本约束、许可生成、离线流程测试
+  make_release/         运行时和许可预检、发行脚本与安装模板
 .env/                   只读上游环境样本（bin\python、bin\java、bin\mingw64、zip）
 .runtime/               本地运行时与构建产物（不进版本库）
   start.exe             双击托盘入口：固定用 .runtime\python\python.exe 运行 code\webui.py
   logo.ico              可执行文件/托盘图标
   logo.png              高分辨率站点图标（/logo.png），compile_start 从脚本目录复制
-  python/               项目 Python：标准库 + ensurepip + MCP BLE 依赖 bleak（构建产物，不进版本库）
+  python/               项目 Python、随包依赖和 WebUI 的 Python 许可清单
+  LICENSE  THIRD-PARTY-NOTICES.txt  licenses/   MCP 自有许可和依赖声明，与 JAR 同级
   java/ libs/           内置 MCP 服务器的 Java 运行时和依赖 jar
   dlqq_mcp_server.jar   内置 MCP 服务器
   default_workspace/    Agent 默认工作区
@@ -141,7 +142,15 @@ code/                   所有 Python
     webui_mcp.py        MCP 配置、状态、重连和健康监控
     webui_permissions.py  Agent / QQ 工作区权限查询、变更与内置工具校验
     webui_openai_tools.py 官方 OpenAI 大工具目录的本地检索
-    webui_agent.py      模型配置、上下文估算、usage、压缩与注入辅助
+    webui_agent.py      模型配置、上下文计量、用量、注入与运行时插话
+    agent_service.py    Agent 和 QQ 的轮次入口
+    agent_history.py    模型历史、注入、插话和检查点
+    agent_model.py      对话、Agent 和 QQ 的模型路由、参数与重试中间件
+    agent_catalog.py    工具目录、权限和执行
+    chat_service.py     对话轮次、联网工具和历史前缀复用
+    chat_context.py     对话注入基线和联网工具发现
+    context_workflow.py 上下文裁剪、分段摘要和预算复核子图
+    webui_credits.py    按组件读取许可证和版权声明
     webui_dsh.py        DSH v4 会话 ZIP 导入
     qq_service.py       QQ 服务配置、Agent 调用和运行日志
     webui_migration.py  当前布局及 0.1.0 迁移分类、预览、工作区及会话映射
@@ -149,18 +158,28 @@ code/                   所有 Python
     webui_runtime.py    子进程、训练日志和环境探测
   dsh_session_import.py DSH v4 会话 ZIP 解析（展示历史 / surface 模型历史 / 媒体映射）
   env_install.py        用项目 Python 安装训练 / 对话依赖
-  train.py              训练（数据管线 + 模型 + 训练循环 + 采样）
+  train.py              训练参数、命令行和 LangGraph 训练图
+  training_data.py      语料、字符表、切词缓存和批次
+  training_engine.py    PyTorch 计算、评估、Trainer 存档和采样
   chat.py               对话核心：ChatSession（load / reply_stream / set_params）
   chat_worker.py        对话子进程：常驻 ChatSession，stdin/stdout 走 JSON 行
-  http_server.py        OpenAI 兼容桥接服务（本地模型 + API / CLI 代理）
-  ollama_client.py      Ollama 原生元数据辅助（只用于 API 配置的能力补齐）
+  http_server.py        OpenAI 兼容桥接服务和 HTTP 响应
+  bridge_chain.py       透明转发链和 Embeddings 适配
+  ollama_client.py      Ollama 能力探测、对话和向量协议
   openai_client.py      OpenAI 兼容客户端（Base URL、Key、SSE、tools、embeddings）
   openai_models.py      OpenAI 官方模型规格和接口选择
   openai_responses.py   Responses 请求、工具续跑和流式输出适配
   mcp_client.py         MCP 客户端（STDIO / Streamable HTTP、工具 schema、tools/call）
   agent_tools.py        Agent 内置工具（本机图片读取、RAGFlow 知识库列表 / 检索）
-  qq_client.py          QQ 官方机器人 WebSocket / REST 客户端（标准库，不依赖 Node）
-  ragflow_client.py     RAGFlow HTTP API 客户端（连接配置、知识库列表、检索）
+  agent_workflow.py     共用 LangGraph 轮次图和事件流
+  llm_models.py         LangChain API、CLI、Ollama 和字符级聊天模型
+  llm_messages.py       模型消息、工具参数校验和协议转换
+  llm_tools.py          结构化工具、MCP 结果和串行 ToolNode
+  turn_checkpoint.py    LangGraph 检查点和子图隔离
+  rag_workflow.py       RAGFlow 检索与重排图
+  rag_prompts.py        LangChain 提示链和结构化结果校验
+  qq_client.py          QQ 官方机器人 WebSocket / REST 客户端（websockets）
+  ragflow_client.py     RAGFlow 客户端和 LangChain 文档检索器
   common.py             find_root / properties 保序读写 / 路径解析 / 父进程看门狗 / 隐藏目录
   cache_layout.py       统一存储路径、布局升级和训练指纹
   device_utils.py       跨后端设备探测与选择（CUDA/ROCm、XPU、MPS、NPU、HPU、XLA、MTIA、CPU）
@@ -177,6 +196,7 @@ web/                    前端（被 webui.py 托管，不需要单独服务器�
     js/
       markdown.js       Markdown/LaTeX 渲染封装（自有，依赖 libs 中的库）
       core.js           基础工具、全局状态、标签页和训练终端
+      credits.js        分组件展示许可证、依赖和版权声明
       sessions.js       会话/工作区打开、保存、删除、移动和附件
       composer.js       输入区控件、浮层、MCP 面板和配置表单
       models.js         模型能力配置、上下文标签和工具渲染辅助
@@ -195,7 +215,8 @@ properties/             四个训练配置（要开源，注释写给外人看�
 model/                  本地权重（model\<名字>\ 标准 HF 目录 + checkpoint-<step>\）
 res/                    语料目录（不进版本库）
 .cache/                 训练缓存/日志/配置备份/MCP 与 API 配置、检测结果、工作区注册表、会话、输入区附件、DSH 导入媒体、Agent 运行时 checkpoint（内容忽略；Windows 下自动隐藏）
-THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库及未分发设计/协议参考的许可证清单（人工维护）
+THIRD-PARTY-NOTICES.txt  WebUI 依赖、设计与协议参考、独立 MCP 许可指引
+licenses/               WebUI 依赖的许可证和源码说明
 ```
 
 - 工程根目录靠「向上找到含 `code\train.py` 的那一级」定位（`common.find_root`），脚本搬家不失效。
@@ -208,7 +229,7 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库及未分发设计/
 ```
 script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
   └─ .runtime\start.exe
-       └─ .runtime\python\python.exe code\webui.py    ← 前台运行；标准库 + ensurepip + bleak，不 import torch
+       └─ .runtime\python\python.exe code\webui.py    ← 前台运行，加载随包依赖，torch 留给训练和推理子进程
             ├─ 子进程 .runtime\python\python.exe code\train.py --config <cfg> --parent-pid <webui_pid>
             ├─ 子进程 .runtime\python\python.exe code\chat_worker.py --config <cfg> --parent-pid <webui_pid>
             ├─ 子进程 .runtime\python\python.exe code\http_server.py --port <port> --events --parent-pid <webui_pid>
@@ -223,9 +244,16 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 - **解释器统一**：WebUI、训练、对话、桥接服务、签名和环境安装全部使用
   `.runtime\python\python.exe`；`common.resolve_python()` 不再读取 `properties\python=`，
   也不回退 PATH，缺失时直接提示运行 `script\make_runtime\make_runtime_env.ps1`。
-- **依赖安装**：随包 Python 带标准库 + `ensurepip`，并预装内置 MCP BLE 后端所需的
-  `bleak`；训练 / 对话依赖由「环境」页调用
-  `code\env_install.py` 安装到同一个项目 Python，不引导用户另装系统 Python。
+- **依赖安装**。`script\make_runtime\requirements.txt` 定义 LangChain、LangGraph、Pydantic、Tenacity、
+  Pillow、websockets、bleak 等运行依赖。`constraints.txt` 锁定直接及间接依赖的版本并标明许可。
+  `langgraph-prebuilt` 和 `langgraph-checkpoint` 是直接依赖。只读验证与发行审计都运行 `check_workflows.py`。
+  离线测试使用模拟模型、工具和训练步骤，检查事件顺序、故障恢复、子图隔离、转发协议与续训边界。
+  `make_runtime_env.ps1` 在同级临时目录安装并检查。切换前将命令行入口指向正式解释器并更新 `RECORD`。
+  切换后复检，失败回滚，成功只清理本次备份。
+  `-PreserveInstalled` 在同版 Python 上保留本地已装包。`-Plan` 只解析，`-VerifyOnly` 做只读检查。
+  `-RefreshNotices` 重建 WebUI 的 Python 许可清单。自动化始终传 `-NoPause`。
+  MCP 自行维护许可文件，WebUI 直接展示原文，发行时只做原样复制和一致性检查。
+  「环境」页由 `code\env_install.py` 在版本约束下安装训练依赖。wheel 兼容性按 `packaging.tags` 判断。
   安装表单按 PyTorch / Numpy / transformers 三行填写；PyTorch 的芯片类型下拉框来自实际可用的
   硬件后端（CPU / GPU NVIDIA / AMD / Apple / XPU 等），CUDA 版本输入框填数字版本
   （CUDA 12.6 / ROCm 6.2），Torch 库版本单独填写。`cu126` 等只做内部映射。
@@ -238,12 +266,12 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
   填入；12.6～13.4 之间按实际版本填入。安装时跳过已安装且版本相同的库。版本输入框留空即安装最新版。
   训练 / 对话 / 桥接服务统一通过 `device_utils.select_device()` 选择设备：CUDA/ROCm → XPU
   → MPS → NPU → HPU → XLA → MTIA → CPU；CUDA/XPU 使用 bf16 autocast，其它后端走 fp32。
-  `make_release` 把发行包 Python 限定为解释器 + pip/ensurepip + MCP BLE 后端，
-  site-packages 白名单之外（包括 torch / numpy / transformers 及其全部传递依赖）全部删除，
-  并校验白名单包可导入；训练依赖只留在本地 `.runtime\python`。发行包不复制 README /
-  AGENTS，只复制 LICENSE 与 THIRD-PARTY-NOTICES.txt；同时带上
-  `model\chat_demo`（已训练权重）和 `res\chat_demo`（演示语料）。项目版权声明写在 LICENSE 首部，
-  不单独维护 COPYRIGHT 文件。
+  `make_release_env.ps1 -AuditOnly` 只核对依赖、许可和离线工作流。打包按包元数据与 RECORD 复制
+  完整的随包依赖，再以精简后的 Python 复检，不带本地训练包。清单只列 WebUI 用到的包。
+  `bin\` 放 WebUI 的 `LICENSE`、`THIRD-PARTY-NOTICES.txt` 和 `licenses\`。MCP 的三项从
+  `.runtime\` 原样复制到 `bin\.runtime\`。Java 模块声明保留在 `java\legal\`。
+  随包附带 `model\chat_demo` 和 `res\chat_demo`，仓库 README 和 AGENTS 不进发行包。
+  项目版权见 LICENSE 首部。
   安装日志落盘到 `.cache\logs\env\install-*.log`，SSE 断开或浏览器刷新后用
   `GET /api/env/log` 回填；环境页实时用 xterm 原样渲染 pip 的 `\r` / ANSI 原生进度条，
   历史日志回填时会去掉进度条刷新的中间帧和 ANSI，只保留最终可读内容，避免窄窗口重放出现残影。
@@ -286,7 +314,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | GET | `/api/env` | 查询/检测项目 Python（`check=1` 才 probe；返回 torch/numpy/transformers/pip/CUDA、`system.chip/devices`、最近一次 `system.ragflow` 状态，以及 `system.torch_recommend` 显卡/驱动推荐；环境页不会在这里重新探测 RAGFlow） |
 | GET | `/api/env/log` | 返回 `logs\env\` 中最近一份安装日志的**可读历史尾部**（实时进度帧和 ANSI 已清理）和 `running`，用于浏览器刷新后回填环境安装日志 |
 | GET | `/api/env/latest` | 查询 PyPI / PyTorch 源的最新 torch、numpy、transformers 版本，并返回实际可用的 PyTorch 构建列表；网络失败时回退到已安装/推荐版本 |
-| GET | `/api/env/ollama` | 兼容旧接口：检测 Ollama 地址、版本和模型数量（主流程已改用 API 配置） |
+| GET | `/api/licenses?component=webui` 或 `component=mcp` | 按固定组件读取声明、许可文件、Python 包清单和缺失项，默认 WebUI |
 | GET | `/api/configs` | 配置列表 + 解析后的键值 |
 | GET | `/api/models` | `model\` 下的标准模型目录清单（含是否已签名） |
 | GET | `/api/version` | 当前 `project_name` / `version` / `formal` / `channel`；版本后缀含 alpha/beta/rc/preview/dev 时标为预览版 |
@@ -320,7 +348,6 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | GET | `/api/workspaces` | Agent 工作区注册表（路径、标题、默认工作区） |
 | POST | `/api/workspaces` | `action=add` 添加绝对路径工作区；`rename` 改名，默认工作区拒绝改名；`delete` 删除非默认工作区，必须带 `confirm_name` 和 `confirm_path`，分别与工作区标题、绝对路径一致；删除前把该工作区的 Agent 会话迁入默认工作区 |
 | POST | `/api/workspaces/pick` | 弹出本机原生目录选择窗口，返回绝对路径 |
-| GET | `/api/workspace` | 兼容旧接口：默认工作区 ID、标题和最近会话 |
 | POST | `/api/mcp/restart` | 手动重连指定 MCP 服务器并刷新工具列表 |
 | GET | `/api/rag/config` | 读取 RAGFlow 连接配置（不返回 API Key，只返回 `api_key_env` 和 `env_ready`） |
 | POST | `/api/rag/config` | 保存 RAGFlow 地址 / 端口 / API Key 环境变量名 / 超时 / 返回片段数 / 默认知识库 / 检索大模型 / 工作流到 `.cache/config/rag/ragflow.json`（不保存 Key 本身） |
@@ -368,7 +395,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | POST | `/api/env/install` | 用项目 Python 安装 torch / numpy / transformers；`torch_type=cpu|gpu|xpu|auto`，`torch_version` / `numpy_version` / `transformers_version` 可留空；`torch_index` 支持 `auto` / `cpu` / `xpu` / 任意 `cuNNN` / `rocmX.Y` / wheel 索引 URL；Apple MPS 用空 index 走默认 PyPI；原始输出走 `env-raw` |
 | POST | `/api/env/stop` | 停止正在运行的依赖安装，连同 pip 子进程树一起强制结束；返回 `stopped` |
 | POST | `/api/train/start` `train/stop` | 启动 / 停止训练子进程 |
-| POST | `/api/chat` | 对话，返回 SSE：`context` / `compaction` / `inject` / `meta` / `reasoning` / `token` / `tool` / `tool_result` / `done` / `error`；`web_search=true` 时向支持工具的 API / Ollama 模型提供 `dlqq-mcp` 的 `dlqq_deepseek_web_search` 和 `dlqq_deepseek_web_fetch` 工具定义，由模型发起工具调用，结果以 tool 消息返回后继续回答；固定以 `.runtime\default_workspace` 作为 MCP 工作区；系统提示词/时间只在首次或变化时注入，工具定义/变更只在开关或 schema 变化时注入；工具失败只返回失败结果并继续回答 |
+| POST | `/api/chat` | 本地字符模型传 `config + text`，API、CLI、Ollama 传 `config + messages`。支持联网的模型每轮最多执行一批联网工具。返回 SSE：`context` / `compaction` / `inject` / `meta` / `reasoning` / `token` / `tool` / `tool_result` / `done` / `error`；`web_search=true` 时向支持工具的 API / Ollama 模型提供 `dlqq-mcp` 的 `dlqq_deepseek_web_search` 和 `dlqq_deepseek_web_fetch` 工具定义，由模型发起工具调用，结果以 tool 消息返回后继续回答；固定以 `.runtime\default_workspace` 作为 MCP 工作区；系统提示词/时间只在首次或变化时注入，工具定义/变更只在开关或 schema 变化时注入；工具失败只返回失败结果并继续回答 |
 | POST | `/api/server/start` `server/stop` | 启停桥接服务 |
 | POST | `/api/sign` | `mode=compute|verify`，跑签名工具 |
 
@@ -444,7 +471,11 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 
 **验证集**从语料**尾部**切；按类别排序的语料要先打乱。
 
-**上下文自动缩水**：`_safe_T = min(训练 token, 验证 token) - 2`，`block_size` 更大时会被自动调小。
+**训练图**。`train.py` 的 `CONFIG` 是参数来源。导入模块和 `--check-config` 都不能加载语料或触发训练。
+`training_data.py` 按训练集和验证集长度的较小值减 2 计算安全窗口，必要时下调 `block_size`，下限为 8。
+`training_engine.py` 持有模型、优化器、调度器与内存映射。图状态只保存步号和指标。
+先恢复进度，再按区间计算到下次评估、定时存档或最后一步。步号包含 `max_iters`。
+在该步参数更新前评估并保存最佳模型，定时存档在正数步更新后保存下一步的步号。训练续跑以 Trainer 存档为准。
 
 **保存策略**：验证损失变好时更新 `model\<名字>\` 最佳模型，并写一个
 `checkpoint-<step>\`；`save_every > 0` 时额外写 checkpoint。
@@ -536,7 +567,7 @@ Markdown（先不跑 KaTeX，公式显示为 `$...$` 原文），结束后再做
 
 **QQ 权限指令**。`qq_client.py` 的 `PERMISSION_COMMANDS` 与 `qq_service.py` 共用。权限指令走单独的串行队列，可在长轮次中处理。普通队列按接收顺序等待对应指令的完成信号，避免后续消息抢在权限变更前开始。无论审批成功、被拒或调用失败都要释放等待。
 
-**内置工具权限**。`_agent_chat` 在挂载、每个模型步骤和执行前核对资源权限，恢复快照或检查点时也要过滤失效的内置工具。资源为 `chat` 或权限不可确认时，仅保留 QQ 回合的 `qq_send_reply`。其余内置工具至少需要 `readonly`，暂不判断操作权限。MCP 工具开关只控制模型可选的 MCP 工具，独立的权限查询始终生效。
+**内置工具权限**。`ToolCatalog` 和 `ToolExecutor` 在挂载、每个模型步骤和执行前核对资源权限，恢复快照或检查点时也要过滤失效的内置工具。资源为 `chat` 或权限不可确认时，仅保留 QQ 回合的 `qq_send_reply`。其余内置工具至少需要 `readonly`，暂不判断操作权限。MCP 工具开关只控制模型可选的 MCP 工具，独立的权限查询始终生效。
 
 **读取图片**。Agent 和 QQ 仅向支持图片输入的模型提供 `read_image(file_path)`。绝对路径可跨盘符，相对路径从工作区解析并支持 `..`。读取普通本机 PNG、JPEG、WebP、GIF，拒绝链接、网络共享路径、设备路径、`.git` 和 `.dlqq`，限制 12 MiB 和 4000 万像素，每步最多四张。原图只读，副本存入会话媒体目录。`agent_request_messages` 在完整的工具结果组后附上图片，单次请求至多四张工具图片。Codex CLI 传图会使用临时文件。
 
@@ -555,14 +586,28 @@ API Key 环境变量时，前端工具列表会显示这些工具，默认全选
 标注低置信；证据足够后才做可选的大模型复核。思考等级支持按问题难度自动选择或固定档位；
 每次执行写入 `.cache/logs/rag/trace.jsonl` 的流程日志，可在 RAG 页「日志」页签查看分类、
 查询拆分、轮次、相似度过滤、重试调整、回退和复核步骤。
-`_agent_chat` 将勾选且符合资源权限的 RAGFlow 工具加入 `tools`，在当前进程内执行并将结果以文本返回给模型。
+`ToolCatalog` 收录勾选且获授权的 RAGFlow 工具，`ToolExecutor` 在本进程内执行。
+检索图通过 `BaseRetriever` 返回带来源和相似度的 `Document`。改写、拆分和重排使用
+`rag_prompts.py` 的 LangChain 提示链与 Pydantic 校验，直接检索与大模型检索共用同一个检索器。
 
-**QQ 机器人**：`qq_client.py` 用标准库实现 QQ 开放平台 access_token、WebSocket gateway
-（HELLO/Identify/心跳/重连）和 C2C/群聊消息回复；`web/qq_service.py` 管理
-`.cache/config/qq/bot.json`（只保存 AppID/Secret 环境变量名）、收集本机内置工具和 MCP 工具，
-并通过本机 `/api/agent/chat` 执行完整 Agent 循环，按 `/show` 设置向 QQ 转发回复。QQ 页分为配置 / 会话 / 日志三个选项卡，可配置
+**执行图与模型**。对话、Agent、QQ 和本地字符级推理使用 `agent_workflow.py` 的轮次图。
+`chat_worker.py` 保持字符级模型常驻。`llm_models.py` 的 `BaseChatModel` 适配器也用于标题、摘要、
+检索与训练预览。`WebModelTurn` 负责选择模型、配置思考与输出、限制重试。每轮持有独立上下文。
+`context_workflow.py` 负责按工具组裁剪、逐段摘要和预算复核。压缩和检索通过 `invoke_subgraph`
+隔离父图的同步持久化与事件流，只返回业务结果。各入口关闭外部 LangSmith 跟踪。
+
+**工具与事件**。模型通过 `bind_tools` 绑定本步可见的结构化工具。保留原始 schema、参数字符串、调用 ID 和下标。
+`ToolNode` 每次只运行一个调用。参数不完整、未授权或本步不可见的调用回填错误。重试禁止重放已执行工具。
+MCP 权限按钮与 QQ 指令直接调用结构化工具。会话和工作区通过服务端的 `_meta` 传入。
+模型公开的推理摘要、进度、工具、回答、插话和停止沿用现有事件与步骤格式。网页消费图的 `custom` 流，
+QQ 同步转发以保持逐条时序。桥接的 API 和 Ollama 转发链保留外部工具定义和响应原文，由调用方执行工具。
+向量请求由 `BridgeEmbeddings` 处理。
+
+**QQ 机器人**。`qq_client.py` 用 `websockets` 连接 QQ 网关，按 QQ 协议完成鉴权、心跳和重连。
+`web/qq_service.py` 管理 `.cache/config/qq/bot.json`（凭据只保存环境变量名），收集内置和 MCP 工具，
+在进程内调用 `AgentService`，按 `/show` 设置向 QQ 转发回复。QQ 页分为配置 / 会话 / 日志三个选项卡，可配置
 「新会话默认模型」及思考等级、根工作区、回复/显示策略，启停服务并按工作区查看会话。默认根目录为 `.runtime/qqbot`，每个目标 ID 对应固定的一级子目录。移动根工作区时先选择迁移文件或不迁移文件；迁移时再选择 `overwrite`（同名文件用旧目录覆盖）或 `skip`（保留目标同名文件），并由 `keep_source` 决定复制还是移动：保留旧文件时只复制，不保留时在复制成功后删除旧根目录。覆盖失败或被跳过的文件由 `keep_failed` 决定是否留在旧目录，默认保留；`keep_source=false` 时未保留的旧文件尽力删除，删不掉的保持原样，不强制处理。`force=true` 允许目标不是已有 QQ 根工作区，并在目标写入 `.dlqq-qqbot` 标记。工作区与当前会话持久化在 `.cache/workspaces/qq.json`，Agent 会话历史沿用已有存储。旧目标的首个会话保留原 ID；`/session` 命令先于模型处理。日志通过 SSE `qq-log` 实时推送并支持
-`/api/qq/logs` 回填。QQ 根路径只读，浏览按钮向 `/api/workspaces/pick` 传 `scope=qq`，选择新目录并确认后才迁移。QQ 会话复用 Agent 的消息和步骤回放组件，显式传入 QQ 容器。新回答按同一格式保存思考、工具和答案步骤。QQ 会话历史按用户轮次分页懒加载，滚动到顶部、点击「加载更早消息」或右侧轮次轨道时补旧页；右侧轨道复用 Agent 页的会话内快速跳转。QQ 服务依赖 WebUI 内部端口和一次性 token，只在 WebUI 进程内运行。
+`/api/qq/logs` 回填。QQ 根路径只读，浏览按钮向 `/api/workspaces/pick` 传 `scope=qq`，选择新目录并确认后才迁移。QQ 会话复用 Agent 的消息和步骤回放组件，显式传入 QQ 容器。新回答按同一格式保存思考、工具和答案步骤。QQ 会话历史按用户轮次分页懒加载，滚动到顶部、点击「加载更早消息」或右侧轮次轨道时补旧页；右侧轨道复用 Agent 页的会话内快速跳转。QQ 在 WebUI 进程内直接接收 Agent 事件。
 协议客户端参考官方 `@tencent-connect/qqbot-nodejs` 的公开源码，但运行时未使用、也未分发
 官方 Node.js SDK；其 MIT 许可证见 `licenses\QQBOT-NODEJS-MIT.txt` 和 `THIRD-PARTY-NOTICES.txt`。
 
@@ -572,7 +617,7 @@ Agent 和 QQ 调用 Codex 时传 `-c model_reasoning_summary="auto"`。只把 CL
 
 QQ 页显示上下文占用、缓存命中率、输入/输出 Token 和 AI 回答操作栏，上下文注入与压缩复用 Agent 步骤。所有发送到 QQ 的文本优先走 Markdown，发送异常时回退为纯文本。QQ 页左侧「工作区与会话」栏复用 Agent 页的收起、展开、拖动宽度和记住收起状态的布局。
 
-QQ 图片消息从事件的 `attachments` 下载，转成 `image_url` data URL 内容块交给 `/api/agent/chat`，并随用户消息写入 QQ 会话历史；最多 4 张、单张 12 MiB。当前会话模型必须声明图片输入（API 模型设置勾选图片、Ollama 视觉模型自动识别）；Codex CLI 图片写入临时文件并传给 `codex exec --image`。
+QQ 图片消息从事件的 `attachments` 下载，转成 `image_url` data URL 内容块交给 `AgentService`，并随用户消息写入 QQ 会话历史；最多 4 张、单张 12 MiB。当前会话模型必须声明图片输入（API 模型设置勾选图片、Ollama 视觉模型自动识别）；Codex CLI 图片写入临时文件并传给 `codex exec --image`。
 
 群聊全量消息进入 QQ 服务，客户端不按 @ 或作者 bot 标记丢弃消息。每个 QQ 会话在 `.cache/workspaces/qq.json` 保存 `messages` 历史和 `reply_mode` / `reply_threshold` / `history_count` / `history_bytes` / `allowed_models` / `show_*` 字段。历史先按条数、再按 UTF-8 内容长度裁剪，至少保留一条。`/model` 和页面都按 `allowed_models` 筛选并分页。`_msg_index` 根据 `message_scene.ext` 的 `msg_idx` / `ref_msg_idx` 补齐引用信息。
 
@@ -616,7 +661,7 @@ DeepSeek 继续使用 Chat Completions。为降低工具变化导致的 prompt c
 Agent 允许 `tool_use` 为 `native` 或 `unknown` 的 API 模型，只隐藏明确 `none` 的模型；
 MCP 是多服务器模型：会话里 `mcp_enabled` 是总开关，`mcp_servers` 保存启用服务器 id 列表，
 `mcp_tools` 按服务器保存工具勾选；前端浮层可同时启用 A、关闭 B，并用「工具来源」下拉
-选择当前编辑哪台服务器的工具。发送时把启用服务器列表和合并后的工具名发给 `/api/agent/chat`，
+选择当前编辑哪台服务器的工具。发送时把启用服务器列表 `servers` 和合并后的工具名 `tools` 发给 `/api/agent/chat`，
 后端从各服务器拉取工具并在调用时按工具名路由回对应服务器；多台服务器工具重名时保留
 先启用的那台。总开关关闭或某台服务器关闭时，其工具不发送、不执行，MCP 进程仍保持常驻；
 开启但一个工具都没勾选时同样不发送 `tools`，两种状态分开保存。新会话默认启用全部
@@ -656,10 +701,11 @@ tool_calls 和 tool 结果写回 `model_history`，缺失的 tool 结果按 DSH 
 `TOOL_NOT_STARTED` / `TOOL_OUTCOME_UNKNOWN` 结果，避免下一轮丢掉中断段；UI 侧没有
 最终回答但已有步骤的轮次也写入 `history` 的 `steps`。客户端已断开时最终回答也会补写
 一条 UI `history`，刷新后仍能看到结果。
-每个模型/工具步骤边界把 `messages` 原子写入 `.cache/runtime/agent/<会话>.json`（仿 DSH
-checkpoint）；正常结束/错误落盘成功后清理，进程被强杀时下一次请求先与 session 旧
-`model_history` 比对，再决定是否用 checkpoint 恢复。`model_history` 保存后，下一轮不会
-自动重放未完成的模型/工具轮次，但会保留其上下文。会话/工作区 JSON 采用同目录临时文件 +
+`TurnSaver` 使用 LangGraph 同步检查点。在工具意图和每次结果等状态变化后，原子写入
+`.cache/runtime/agent/<会话>.json`。写入失败时不得继续执行下一项。`.started.json` 按检查点 ID
+绑定工具发出标记，避免跨批次复用调用 ID 时误判。领取插话后等待落盘确认，保留期间新到的消息。
+正常结束或中断后的会话保存成功才清理。恢复时先比对 `model_history`，只读取业务上下文，禁止还原可执行任务。
+会话和工作区 JSON 采用同目录临时文件 +
 `os.replace` 原子写；进程/关机中断后，`GET /api/sessions?id=` 会返回 `interrupted` 摘要，
 前端显示中断提示和【继续执行】入口；已 accepted 但未注入的插话写入
 `.cache/runtime/agent/<会话>.pending.json`，下一轮先恢复再处理新消息。
@@ -790,10 +836,10 @@ base64 字符数计费。聊天消息里的图片和输入框待发送图片预�
 - **打印格式**：`[标签] 内容`，标签用 `[数据]` / `[训练]` / `[设备]` / `[错误]` / `[警告]`；
   训练循环里带 `flush=True`。
 - **命名**：函数/变量 `snake_case`，常量 `UPPER_SNAKE_CASE`，类 `CamelCase`；配置键与 `CONFIG` 一致。
-- **不用类型注解**：与现有代码保持一致。
-- **不引入日志框架**：`print(..., flush=True)`，或交给 webui 的日志队列。
-- **模型唯一定义**：`code/model.py` 封装 `transformers.GPT2LMHeadModel`；`train.py` / `chat.py` /
-  `http_server.py` 都从这里 import，不再各自复制网络定义。训练必须随机初始化，禁止加载任何第三方预训练权重。
+- LangGraph 状态和运行上下文、LangChain 模型、工具参数、数据类和 Pydantic 校验使用类型注解。
+- **不引入日志框架**。使用 `print(..., flush=True)` 或 WebUI 日志队列。
+- **模型唯一定义**。`code/model.py` 封装 `transformers.GPT2LMHeadModel`。`training_engine.py`、`chat.py`
+  和 `http_server.py` 共用该定义。训练必须随机初始化，禁止加载任何第三方预训练权重。
 
 ## 八、已知限制
 

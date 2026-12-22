@@ -11,10 +11,14 @@ import subprocess
 import time
 import uuid
 
-import common
 import dsh_session_import
 
-from webui_state import *  # noqa: F401,F403
+import cache_layout
+from webui_state import (
+    AGENT_INBOX, AGENT_INBOX_LOCK, AGENT_RUNTIME_DIR, ATTACHMENT_EXTS, ATTACHMENT_MAX_BYTES,
+    CACHE_DIR, DEFAULT_WORKSPACE_DIR, LEGACY_WORKSPACE_FILE, ROOT, SESSION_LOCK, SESSION_STORE,
+    WORKSPACE_FILE, _canonical_path, ensure_cache_dir,
+)
 from qq_workspaces import QQ_SPACES
 
 
@@ -344,31 +348,6 @@ def delete_workspace(wid, confirm_name=None, confirm_path=None):
         reg["last_agent_workspace"] = default.get("id")
     save_workspace_registry(reg)
     return True
-
-
-def load_workspace():
-    """兼容旧接口：返回默认工作区及最近会话。"""
-    reg = load_workspace_registry()
-    w = dict(default_workspace(reg))
-    w["last_session"] = {
-        "chat": reg.get("last_chat_session") or "",
-        "agent": (reg.get("last_agent_session") or {}).get(w.get("id")) or "",
-    }
-    return w
-
-
-def save_workspace(data):
-    """兼容旧调用；现代码统一写 workspaces 注册表。"""
-    if isinstance(data, dict) and isinstance(data.get("workspaces"), list):
-        save_workspace_registry(data)
-        return
-    if isinstance(data, dict) and data.get("path"):
-        w = _new_workspace(data["path"], data.get("title") or "")
-        w["id"] = data.get("id") or w["id"]
-        save_workspace_registry({"workspaces": [w],
-                                 "last_chat_session": "",
-                                 "last_agent_session": {},
-                                 "last_agent_workspace": w["id"]})
 
 
 def _session_id(value):
@@ -1222,8 +1201,8 @@ def _agent_checkpoint_path(sid):
     return os.path.join(AGENT_RUNTIME_DIR, sid + ".json")
 
 
-def save_agent_checkpoint(sid, messages, updates=None, started_call_ids=None):
-    """仿 DSH checkpoint：在模型/工具步骤边界保存运行中的 model_history。
+def save_agent_checkpoint(sid, messages, updates=None, started_call_ids=None, *, graph=None):
+    """LangGraph 检查点仅持久化恢复通道、步骤和调用游标。
 
     不写完整 session（导入会话可达几十 MB），只写体积小得多的 messages sidecar；
     正常结束时会清理；进程被强杀时留下，下次请求由 load_agent_checkpoint 恢复。
@@ -1239,6 +1218,7 @@ def save_agent_checkpoint(sid, messages, updates=None, started_call_ids=None):
     data = {
         "session_id": sid,
         "saved_at": time.time(),
+        "graph": graph or {},
         "messages": clean,
         "started_tool_calls": sorted(str(x) for x in (started_call_ids or [])),
         "updates": updates if isinstance(updates, dict) else {},
@@ -1253,17 +1233,18 @@ def _agent_started_path(sid):
     return path[:-5] + ".started.json" if path.endswith(".json") else path + ".started.json"
 
 
-def save_agent_started_calls(sid, started_call_ids):
-    """只写很小的 started 标记，避免每次工具调用都重写完整 checkpoint。"""
+def save_agent_started_calls(sid, started_call_ids, *, checkpoint_id):
+    """把发出标记绑定到最近提交的图检查点，避免供应商在下一批复用调用 ID 时误判。"""
     path = _agent_started_path(sid or "")
     if not path:
         return
-    data = {"session_id": sid,
+    data = {"session_id": sid, "checkpoint_id": checkpoint_id,
             "started_tool_calls": sorted(str(x) for x in (started_call_ids or []))}
-    _write_json_atomic(path, data, indent=None)
+    if not _write_json_atomic(path, data, indent=None):
+        raise OSError("无法记录工具执行状态，本次调用未发出")
 
 
-def load_agent_started_calls(sid):
+def load_agent_started_calls(sid, checkpoint_id):
     path = _agent_started_path(sid or "")
     if not path:
         return []
@@ -1272,7 +1253,11 @@ def load_agent_started_calls(sid):
             data = json.load(f)
     except (OSError, ValueError):
         return []
-    return data.get("started_tool_calls") if isinstance(data, dict) else []
+    if (not isinstance(data, dict) or data.get("session_id") != sid
+            or data.get("checkpoint_id") != checkpoint_id):
+        return []
+    ids = data.get("started_tool_calls")
+    return ids if isinstance(ids, list) else []
 
 
 def load_agent_checkpoint(sid):
@@ -1284,10 +1269,14 @@ def load_agent_checkpoint(sid):
             data = json.load(f)
     except (OSError, ValueError):
         return None
-    if not isinstance(data, dict) or not isinstance(data.get("messages"), list):
+    if (not isinstance(data, dict) or data.get("session_id") != sid
+            or not isinstance(data.get("messages"), list)):
         return None
     data = SESSION_STORE.resolve_paths(sid, data)
-    extra_started = load_agent_started_calls(sid)
+    graph = data.get("graph") or {}
+    if not isinstance(graph, dict):
+        return None
+    extra_started = load_agent_started_calls(sid, graph.get("checkpoint_id"))
     if extra_started:
         merged = set(data.get("started_tool_calls") or [])
         merged.update(str(x) for x in extra_started)
@@ -1426,4 +1415,3 @@ def move_session(sid, workspace_id):
         reg["last_agent_workspace"] = target["id"]
         save_workspace_registry(reg)
     return data
-__all__ = [name for name in globals() if not name.startswith("__")]

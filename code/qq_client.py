@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-r"""QQ 官方机器人协议的最小标准库实现。
+r"""QQ 官方机器人 HTTP 客户端和 WebSocket 网关。
 
 只实现本项目需要的能力：
     - AppID / AppSecret 获取 access_token；
@@ -8,9 +8,8 @@ r"""QQ 官方机器人协议的最小标准库实现。
     - 调用 HTTP API 回复文本和文件；
     - 心跳、断线重连。
 
-QQ 平台只提供 WebSocket/Webhook 接入；本项目使用 WebSocket，避免额外
-安装 Node 或第三方 WebSocket 库。协议细节参考腾讯 QQ 开放平台文档和
-dlqq-qq-bot 中 @tencent-connect/qqbot-nodejs 的行为。
+网关由 websockets 处理握手、分片与控制帧。QQ 的鉴权、心跳和消息协议
+参考腾讯 QQ 开放平台文档和 @tencent-connect/qqbot-nodejs 的行为。
 """
 import base64
 from functools import partial
@@ -21,15 +20,14 @@ import os
 import queue
 import random
 import re
-import socket
-import ssl
-import struct
 import stat
 import threading
 import time
 import urllib.error
 import urllib.request
 from urllib.parse import quote, urlsplit
+
+from websockets.sync.client import connect
 
 TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
 API_BASE = "https://api.sgroup.qq.com"
@@ -265,129 +263,6 @@ class QQApi:
         return self.request("POST", base + "/files", {"upload_id": upload_id}, timeout=60)
 
 
-class _WebSocket:
-    """RFC 6455 客户端；只处理 QQ gateway 使用的文本/控制帧。"""
-
-    def __init__(self, url, timeout=30):
-        parts = urlsplit(url)
-        if parts.scheme not in ("ws", "wss") or not parts.hostname:
-            raise QQError(f"QQ gateway 地址不合法：{url}")
-        host = parts.hostname
-        port = parts.port or (443 if parts.scheme == "wss" else 80)
-        path = parts.path or "/"
-        if parts.query:
-            path += "?" + parts.query
-        sock = socket.create_connection((host, port), timeout=timeout)
-        if parts.scheme == "wss":
-            sock = ssl.create_default_context().wrap_socket(
-                sock, server_hostname=host)
-        self.sock = sock
-        self.sock.settimeout(timeout)
-        self._recv_buf = b""
-        self._send_lock = threading.Lock()
-        self._closed = False
-        key = base64.b64encode(os.urandom(16)).decode("ascii")
-        req = (
-            f"GET {path} HTTP/1.1\r\n"
-            f"Host: {host}\r\n"
-            "Upgrade: websocket\r\n"
-            "Connection: Upgrade\r\n"
-            f"Sec-WebSocket-Key: {key}\r\n"
-            "Sec-WebSocket-Version: 13\r\n"
-            f"User-Agent: {USER_AGENT}\r\n\r\n"
-        ).encode("ascii")
-        sock.sendall(req)
-        head = b""
-        while b"\r\n\r\n" not in head:
-            piece = sock.recv(4096)
-            if not piece:
-                raise QQError("QQ gateway 在握手时断开")
-            head += piece
-            if len(head) > 65536:
-                raise QQError("QQ gateway 握手响应过长")
-        header, self._recv_buf = head.split(b"\r\n\r\n", 1)
-        first = header.split(b"\r\n", 1)[0]
-        if b" 101 " not in first:
-            raise QQError(
-                f"QQ gateway 握手失败：{first.decode('utf-8', 'replace')}")
-
-    def send_text(self, text):
-        self._send_frame(0x1, str(text).encode("utf-8"))
-
-    def _send_frame(self, opcode, payload):
-        with self._send_lock:
-            if self._closed:
-                raise QQError("WebSocket 已关闭")
-            mask = os.urandom(4)
-            first = 0x80 | (opcode & 0x0F)
-            length = len(payload)
-            header = bytearray([first])
-            if length < 126:
-                header.append(0x80 | length)
-            elif length < 65536:
-                header.append(0x80 | 126)
-                header.extend(struct.pack("!H", length))
-            else:
-                header.append(0x80 | 127)
-                header.extend(struct.pack("!Q", length))
-            header.extend(mask)
-            masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
-            self.sock.sendall(bytes(header) + masked)
-
-    def _read_exact(self, n):
-        while len(self._recv_buf) < n:
-            piece = self.sock.recv(max(4096, n - len(self._recv_buf)))
-            if not piece:
-                raise QQError("QQ gateway 连接已关闭")
-            self._recv_buf += piece
-        out, self._recv_buf = self._recv_buf[:n], self._recv_buf[n:]
-        return out
-
-    def recv_text(self):
-        """读取下一条文本消息；控制帧在内部处理。"""
-        fragments = []
-        while True:
-            head = self._read_exact(2)
-            b1, b2 = head[0], head[1]
-            opcode = b1 & 0x0F
-            masked = bool(b2 & 0x80)
-            length = b2 & 0x7F
-            if length == 126:
-                length = struct.unpack("!H", self._read_exact(2))[0]
-            elif length == 127:
-                length = struct.unpack("!Q", self._read_exact(8))[0]
-            mask = self._read_exact(4) if masked else b""
-            payload = self._read_exact(length) if length else b""
-            if masked:
-                payload = bytes(b ^ mask[i % 4]
-                                for i, b in enumerate(payload))
-            if opcode == 0x8:
-                self.close()
-                raise QQError("QQ gateway 发送了 close 帧")
-            if opcode == 0x9:
-                self._send_frame(0xA, payload)
-                continue
-            if opcode == 0xA:
-                continue
-            if opcode in (0x1, 0x2, 0x0):
-                fragments.append(payload)
-                if b1 & 0x80:
-                    return b"".join(fragments).decode("utf-8", "replace")
-
-    def close(self):
-        if self._closed:
-            return
-        self._closed = True
-        try:
-            self._send_frame(0x8, b"")
-        except Exception:
-            pass
-        try:
-            self.sock.close()
-        except OSError:
-            pass
-
-
 class QQBotClient:
     """QQ gateway 连接、消息分发和重连。
 
@@ -512,9 +387,17 @@ class QQBotClient:
                 self.api.token(force=True)
                 url = self.api.gateway()
                 self._log("info", "正在连接 QQ gateway")
-                ws = _WebSocket(url, timeout=60)
-                self._ws = ws
-                self._gateway_loop(ws)
+                # 禁用通用定时 ping，网关的 op=10 会给出 QQ 自己的心跳间隔。
+                with connect(url, proxy=None, compression=None, ping_interval=None,
+                             user_agent_header=USER_AGENT, open_timeout=60, close_timeout=2,
+                             max_size=16 * 1024 * 1024) as ws:
+                    self._ws = ws
+                    hb_stop = threading.Event()
+                    try:
+                        self._gateway_loop(ws, hb_stop)
+                    finally:
+                        hb_stop.set()
+                        self._ws = None
                 backoff = 1
             except Exception as e:
                 if self._stop.is_set():
@@ -522,32 +405,18 @@ class QQBotClient:
                 self._log("error", f"QQ gateway 连接失败：{e}")
                 self._stop.wait(backoff)
                 backoff = min(30, backoff * 2)
-            finally:
-                hb = getattr(self, "_hb_stop", None)
-                if hb is not None:
-                    hb.set()
-                ws, self._ws = self._ws, None
-                if ws:
-                    try:
-                        ws.close()
-                    except Exception:
-                        pass
-            if self._stop.is_set():
-                break
         self._log("info", "QQ gateway 已停止")
 
-    def _gateway_loop(self, ws):
+    def _gateway_loop(self, ws, hb_stop):
         seq = 0
         heartbeat = None
-        hb_stop = threading.Event()
-        self._hb_stop = hb_stop
 
         def send_heartbeat():
             while not hb_stop.wait(interval):
                 if self._stop.is_set():
                     return
                 try:
-                    ws.send_text(json.dumps({"op": 1, "d": seq}))
+                    ws.send(json.dumps({"op": 1, "d": seq}))
                 except Exception:
                     return
 
@@ -555,7 +424,7 @@ class QQBotClient:
         hello = False
         while not self._stop.is_set():
             try:
-                text = ws.recv_text()
+                text = ws.recv(timeout=max(60, 2 * interval))
             except Exception:
                 if self._stop.is_set():
                     return
@@ -563,6 +432,8 @@ class QQBotClient:
             try:
                 payload = json.loads(text)
             except ValueError:
+                continue
+            if not isinstance(payload, dict):
                 continue
             op = payload.get("op")
             data = payload.get("d")
@@ -573,7 +444,7 @@ class QQBotClient:
                     interval = max(5, int(data.get("heartbeat_interval") or 30000) / 1000.0)
                 except (TypeError, ValueError, AttributeError):
                     interval = 30.0
-                ws.send_text(json.dumps({
+                ws.send(json.dumps({
                     "op": 2,
                     "d": {
                         "token": "QQBot " + self.api.token(),
@@ -604,7 +475,6 @@ class QQBotClient:
                 if not hello:
                     continue
                 self._dispatch(payload)
-        hb_stop.set()
 
     def _dispatch(self, payload):
         event = str(payload.get("t") or "")

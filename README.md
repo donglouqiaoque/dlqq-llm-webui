@@ -81,7 +81,7 @@
 | 签名 | 给 `model\<名字>\` 下的标准权重文件计算或校验 SHA-256 |
 | MCP | 配置 STDIO / HTTP 两种 MCP 服务器，并测试工具列表 |
 | RAG | 配置 RAGFlow 地址、端口和 API Key 环境变量名，测试连接、拉取知识库；工作流控制检索步骤，日志查看每次检索流程 |
-| 版权鸣谢 | 列出全部随包第三方组件（前端库、Python 运行时/依赖、Java 运行时/依赖库、构建工具）及用户自行安装的训练依赖，附版本、许可证和本地许可证路径；并鸣谢 DSH 设计参考、QQ 官方机器人 Node.js SDK 协议参考及各自 MIT 许可证 |
+| 版权鸣谢 | 在 WebUI 和 MCP 两个选项卡中分别查看项目许可证、第三方版权声明、依赖版本和许可文件。WebUI 中另列设计和协议参考 |
 
 > **右键 `start.exe` 托盘图标 → 退出 = 结束程序**：训练、桥接服务、签名任务都会一起结束。
 > 关掉浏览器标签**不算**退出，训练照跑，重新访问控制台地址即可。
@@ -124,16 +124,19 @@
 `nvidia-smi` 报告的 CUDA 低于 12.6 时显示“未安装-未找到可用的PyTorch版本”并禁止安装；
 12.6～13.4 之间按实际版本填入对应通道（如 12.8 → `cu128`、13.2 → `cu132`）；
 高于 13.4 时按最高支持的 `cu134` 填入。不会只映射两个固定版本。版本输入框默认留空即安装最新版，也可以手动指定。`2.14.1` 只是示例。
-PyTorch / Numpy / transformers 三个训练主库不会随发行包分发：`make_release` 会从发行包 Python 中排除它们及其发行信息，并在打包后校验这些目录不存在。
+PyTorch、NumPy 和 transformers 由用户按训练需要安装。发行脚本按随包依赖清单构建独立环境，跳过本地训练包，保留 WebUI 也需要的共用依赖。
 PyTorch 的 CUDA 包很大，下载时 pip 的原生进度条会直接显示在环境页下方的终端日志里；按钮旁同时显示“安装中…”，需要中断时点【停止安装】。日志区使用 xterm 自己的滚动视口，上下拖动都有效。
 安装日志同时落盘到 `.cache\logs\env\install-*.log`，刷新浏览器后会自动回填，不会因为断 SSE 而丢失；实时安装保留 pip 原生进度条，历史回填会清理进度中间帧和 ANSI，避免窄窗口重放留下残影。
 
 Ollama 不再在环境页单独检测，而是作为一条 OpenAI 兼容 API 配置放在「API」页；WebUI 启动时
 和 Python / MCP / 其他 API 一起检测，之后训练、对话、服务启动前不会重复自动检测。
 
-依赖会安装到 `.runtime\python\Lib\site-packages`，也就是 WebUI 自己使用的项目 Python。WebUI 进程本身只 import 标准库，不 import torch，因此安装期间界面仍可用。
+「环境」页将训练依赖安装到 `.runtime\python\Lib\site-packages`。训练进程负责加载 torch，WebUI 在安装时仍可使用。
+安装器按 `packaging.tags` 选择适配当前解释器和平台的 wheel，并遵守随包依赖的版本约束。
 
-`script\make_runtime\make_runtime_env.ps1` 只会在 `.runtime\python\licenses\` 生成 CPython 与 `ensurepip` 的许可证；同时会把内置 MCP BLE 后端所需的 `bleak` 安装进新运行时。torch、numpy、transformers 等训练依赖由用户安装到项目 Python，不属于随包分发内容；`make_release` 会把发行包 Python 限定为解释器 + pip/ensurepip + MCP BLE 后端，删除其他用户 site-packages 及其 dist-info，并校验结果。Python 环境目录之外的声明文件由人工维护，make 脚本不创建、不覆盖。
+`script\make_runtime\requirements.txt` 指定运行依赖，`constraints.txt` 锁定版本并记录许可证。
+随包运行时包含蓝牙后端所需的 bleak 和 Windows 组件，以及 LangChain、LangGraph、Pydantic、Tenacity、Pillow 和 websockets。
+`langgraph-prebuilt` 提供工具节点，`langgraph-checkpoint` 提供检查点接口。构建时递归核对实际安装的包、许可证、版权声明和内嵌组件。
 
 ### 重建项目 Python
 
@@ -143,24 +146,24 @@ Ollama 不再在环境页单独检测，而是作为一条 OpenAI 兼容 API 配
 script\make_runtime\make_runtime_env.ps1
 ```
 
-默认从只读样本 `.env\bin\python` 复制一份完整 CPython，并通过 `ensurepip` + pip 安装内置 MCP 的 BLE 依赖 `bleak`（Windows 下连带 `winrt-runtime` / `winrt-Windows.*`）；安装失败会回滚，避免生成无法启动 BLE 后端的运行时。
+默认从只读的 `.env\bin\python` 创建临时环境，安装随包依赖，执行 `pip check`、许可证校验、导入测试和离线工作流测试。
+脚本在切换前将 pip 等命令行入口指向正式路径 `.runtime\python\python.exe`，并同步更新安装清单 `RECORD` 中的哈希和文件大小。
+验证通过后才切换到 `.runtime\python`。新路径复检失败会恢复原环境。成功后只清理本次生成的 `python.old-…`，清理失败会报告残留路径。
 
-- 要指定另一份 CPython 目录，用 `-Source <目录>`；
-- 自动化模式加 `-NoPause` 或 `-Ai`，脚本不会等待按键；
-- 只想换依赖集合时用 `-Packages <pip 包...>`。
-
-脚本只复制解释器本体、标准库、`ensurepip` 和 Windows 运行库；**不会复制**用户
-`site-packages` 里的 torch、numpy、transformers，也不会复制 tkinter/Tcl-Tk。
-重建后训练依赖会丢失，需要重新到「环境」页安装。
-
-> 如果旧版 `.runtime\python` 没有 `ensurepip`，先运行一次
-> `script\make_runtime\make_runtime_env.ps1`，否则「环境」页无法初始化 pip。
+- **保留训练环境**时加 `-PreserveInstalled`，要求原环境与样本的 Python 版本一致。脚本保留 `Lib\site-packages`、`Scripts` 和 `share`，再应用随包版本约束。默认重建后需要重新安装训练依赖。
+- `-Source <目录>` 可指定 CPython 样本。`-Packages` 可追加本地依赖。自动化运行时加 `-NoPause` 或 `-Ai`。
+- `-Plan` 只解析依赖。`-VerifyOnly` 只读检查当前环境。`-RefreshNotices` 从已安装的包重新生成许可清单并复检。
 
 ### 打包发行
 
 ```text
 script\make_release\make_release_env.ps1
 ```
+
+加 `-AuditOnly` 可在编译和打包前只读检查当前环境、许可文件和离线工作流。
+它与 `-VerifyOnly` 都会运行 `script/make_runtime/check_workflows.py`。测试用模拟响应和内存中的训练步骤验证编排，
+覆盖流式事件、工具次序、插话、停止恢复、上下文压缩、检索、桥接和续训调度。测试不会启动服务、访问供应商、读取语料或训练模型。
+打包时仅复制依赖清单中各包登记的文件，在精简环境中再校验依赖、运行工作流测试和检查版权材料。
 
 脚本读取 `code\config\version.json` 的 `project_name` / `version`，先编译 `.runtime\start.exe`，
 再生成 `.release\<project_name>-<version>\`：
@@ -174,8 +177,12 @@ script\make_release\make_release_env.ps1
   选择「保留」保留 `.cache` / `model` / `res` / Agent 工作区，选择「删除」连同这些用户数据一起删除；
 - `.release\.iss_files\`：由 `script\make_release\installer.iss.template` 生成的 Inno Setup
   脚本；模板是中文界面文本的唯一来源，`make_release_env.ps1` 保持纯 ASCII；
-- `bin\.runtime\THIRD-PARTY-NOTICES.txt`：内置 MCP 服务器自身的版权声明；
-  项目根 `THIRD-PARTY-NOTICES.txt` 仍保留 WebUI 的第三方组件清单。
+- `bin\LICENSE`、`bin\THIRD-PARTY-NOTICES.txt` 和 `bin\licenses\` 属于 WebUI。根声明注明 MCP 许可由 [MCP 服务器项目](https://github.com/donglouqiaoque/dlqq-mcp-server-java-server) 单独管理。
+- MCP 的 `LICENSE`、`THIRD-PARTY-NOTICES.txt` 和 `licenses\` 在开发目录 `.runtime\`、发行目录 `bin\.runtime\` 内均与 `dlqq_mcp_server.jar` 同级。Java 模块许可保留在 `.runtime\java\legal\`。
+
+WebUI 的 Python 清单位于 `.runtime\python\licenses\packages.json`，只列 WebUI 用到的包。
+「版权鸣谢」中的 MCP 选项卡直接显示服务器随附的许可证和声明。发行脚本原样复制这些文件并核对内容。升级 MCP 时，请将与 JAR 配套的原始许可材料放在同一目录。
+发布前请按 `licenses\SOURCE-AVAILABILITY.txt` 和各组件随附的许可条款核对相应版本的源码及构建材料。
 
 项目版权声明写在 `LICENSE` 文件首部（`Copyright (c) 2026 鸫楼桥鹊`），不单独维护 `COPYRIGHT` 文件；第三方版权与许可证、未随包分发的设计/协议参考（含 DSH 与 QQ 官方 Node.js SDK）见 `THIRD-PARTY-NOTICES.txt` 和 `licenses\`。
 
@@ -218,6 +225,10 @@ script\make_release\make_release_env.ps1
    `data_path` 决定；
 4. 点【开始训练】。日志会实时滚动，同时写入 `.cache\logs\train\<配置名>-<时间>.log`；
 5. 想停就点【停止】；想接着上次的存档训，点【继续训练】（需要 `checkpoint-<step>/optimizer.pt`）。
+
+LangGraph 按顺序准备数据、初始化模型、恢复进度、执行训练和评估，最后生成样例。
+PyTorch 在相邻评估或存档点之间连续更新参数。验证损失改善时更新最佳模型，`save_every` 可以额外保存定时存档。
+续训从 Trainer 存档读取步号、优化器、调度器和随机数状态。`--check-config` 只检查配置和构建训练图，不加载语料、权重或训练库。
 
 页面上看不到参数？参数都在配置文件里：`properties\` 下四个文件（`chat_demo` / `dlqq_exam` /
 `dlqq_llm` / `dlqq_poem`），键和含义见下文的参数表，也可以在「配置」页直接改。
@@ -785,14 +796,15 @@ QQ 文件迁移要求来源有 `.dlqq-qqbot` 标记，非空目标也须是有�
 ```
 script\                 源码构建脚本（构建入口、运行时、发行包）
   compile_start\        编译 .runtime\start.exe（C 启动器 + 图标）
-  make_runtime\         make_runtime_env.ps1：从 .env\bin\python 重建 .runtime\python
-  make_release\         make_release_env.ps1 / installer.iss.template：生成 .release\dlw-<version>\
+  make_runtime\         重建项目 Python、锁定依赖、生成许可清单、离线验证工作流
+  make_release\         发行预检、精简运行环境和打包脚本、安装模板
 .env\                   只读的上游环境样本（bin\python、bin\java、bin\mingw64、zip）
 .runtime\               本地运行时与构建产物（不进版本库）
   start.exe             双击托盘入口：用 .runtime\python\python.exe 起 code\webui.py
   logo.ico              可执行文件/托盘图标
   logo.png              高分辨率站点图标（/logo.png），由 compile_start 从脚本目录复制
-  python\               项目 Python：标准库 + ensurepip + MCP BLE 依赖 bleak（训练依赖由环境页安装）
+  python\               项目 Python、WebUI 与 MCP 蓝牙依赖、WebUI 的 Python 许可清单
+  LICENSE  THIRD-PARTY-NOTICES.txt  licenses\   MCP 服务器及其依赖的许可材料
   java\ libs\ dlqq_mcp_server.jar   内置 MCP 服务器运行时
   default_workspace\    Agent 默认工作区
 licenses\               随包第三方许可证文本，以及未随包分发的参考实现许可证
@@ -812,24 +824,42 @@ code\                   所有 Python
     webui_mcp.py        MCP 配置、状态、重连和健康监控
     webui_permissions.py  Agent / QQ 工作区权限查询、变更与内置工具校验
     webui_openai_tools.py 官方 OpenAI 大工具目录的本地检索
-    webui_agent.py      模型配置、上下文估算、usage、压缩与注入辅助
+    webui_agent.py      模型配置、上下文计量、用量、注入与运行时插话
+    agent_service.py    Agent 和 QQ 的轮次入口
+    agent_history.py    模型历史、注入、插话和检查点
+    agent_model.py      对话、Agent 和 QQ 的模型路由、参数与重试中间件
+    agent_catalog.py    工具目录、权限和执行
+    chat_service.py     对话轮次、联网工具和历史前缀复用
+    chat_context.py     对话注入基线和联网工具发现
+    context_workflow.py 上下文裁剪、分段摘要和预算复核子图
+    webui_credits.py    按组件读取许可证和版权声明
     webui_dsh.py        DSH v4 会话 ZIP 导入
     qq_service.py       QQ 服务配置、Agent 调用和运行日志
     webui_runtime.py    子进程、训练日志和环境探测
   dsh_session_import.py DSH v4 会话 ZIP 解析：展示历史、surface 模型历史、媒体映射
   env_install.py        用项目 Python 安装训练 / 对话依赖
-  train.py              训练（数据管线 + 模型 + 训练循环 + 采样）
+  train.py              训练参数、命令行和 LangGraph 训练图
+  training_data.py      语料、字符表、切词缓存和批次
+  training_engine.py    PyTorch 计算、评估、Trainer 存档和采样
   chat.py               对话核心：ChatSession（加载 / 流式回复 / 改参数）
   chat_worker.py        对话子进程：常驻 ChatSession，stdin/stdout 走 JSON 行
-  http_server.py        OpenAI 兼容桥接服务（本地模型 + API / CLI 代理）
-  ollama_client.py      Ollama 原生元数据辅助（仅用于 API 配置的模型能力补齐）
+  http_server.py        OpenAI 兼容桥接服务和 HTTP 响应
+  bridge_chain.py       透明转发链和 Embeddings 适配
+  ollama_client.py      Ollama 能力探测、对话和向量协议
   openai_client.py      OpenAI 兼容 API 客户端（Base URL / 环境变量 Key / SSE / embeddings）
   openai_models.py      OpenAI 官方模型规格和接口选择
   openai_responses.py   Responses 请求、工具续跑和流式输出适配
   mcp_client.py         MCP 客户端（STDIO / Streamable HTTP / 工具 schema）
   agent_tools.py        Agent 内置工具（本机图片读取、RAGFlow 知识库列表 / 检索）
-  qq_client.py          QQ 官方机器人 WebSocket / REST 客户端（标准库，不依赖 Node）
-  ragflow_client.py     RAGFlow HTTP API 客户端（配置、知识库列表、检索）
+  agent_workflow.py     共用 LangGraph 轮次图和事件流
+  llm_models.py         LangChain API、CLI、Ollama 和字符级聊天模型
+  llm_messages.py       模型消息、工具参数校验和协议转换
+  llm_tools.py          结构化工具、MCP 结果和串行 ToolNode
+  turn_checkpoint.py    LangGraph 检查点和子图隔离
+  rag_workflow.py       RAGFlow 检索与重排图
+  rag_prompts.py        LangChain 提示链和结构化结果校验
+  qq_client.py          QQ 官方机器人 WebSocket / REST 客户端（websockets）
+  ragflow_client.py     RAGFlow 客户端和 LangChain 文档检索器
   common.py             find_root / properties 保序读写 / 父进程看门狗 / 隐藏目录
   cache_layout.py       应用数据路径、旧目录升级和训练指纹
   model.py              GPT-2 封装（transformers）
@@ -845,6 +875,7 @@ web\                    前端页面（由 webui.py 托管）
     js\
       markdown.js       Markdown/LaTeX 渲染封装（自有，使用 libs 里的库）
       core.js           基础工具、全局状态、标签页和训练终端
+      credits.js        WebUI、MCP 版权选项卡与许可文件查看器
       sessions.js       会话/工作区打开、保存、删除、移动和附件
       composer.js       输入区控件、浮层、MCP 面板和配置表单
       models.js         模型能力配置、上下文标签和工具渲染辅助
@@ -865,7 +896,8 @@ model\                  训练产物（model\<名字>\ 标准 HF 目录 + checkp
                         每个目录含 config.json / model.safetensors / chars.json / meta.json
 .cache\                 训练缓存/日志/配置备份/MCP 与 API 配置、工作区注册表、会话、输入区附件、DSH 导入媒体、Agent 运行时 checkpoint（目录纳入版本控制，内容忽略）
 .ai_res\                AI 临时目录（不进版本库，不参与训练）
-THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库及未分发设计/协议参考的许可证清单（人工维护）
+THIRD-PARTY-NOTICES.txt  WebUI 的版权声明、设计和协议参考及 MCP 独立许可指引
+licenses\               WebUI 依赖的许可文本和源代码说明
 ```
 
 - 工程根目录靠「向上找到含 `code\train.py` 的那一级」定位，整个目录搬到哪都能跑；
@@ -888,8 +920,7 @@ THIRD-PARTY-NOTICES.txt  Python / 依赖 / 前端第三方库及未分发设计/
 
 **Q：重建 `.runtime\python` 后训练报缺少依赖？**
 
-`script\make_runtime\make_runtime_env.ps1` 只重建 WebUI 最小运行时，不包含 torch / numpy /
-transformers。重建后回到「环境」页重新安装训练依赖即可。
+默认重建只安装随包依赖。回到「环境」页重新安装训练依赖即可。下次在相同 Python 版本上重建时可加 `-PreserveInstalled`。
 
 **Q：在 IDE 的「运行」按钮里跑，报「读不到键盘输入」？**
 
@@ -1130,7 +1161,7 @@ QQ 会话标题栏保持单行，长模型名可横向滚动。点击模型按�
 
 在 QQ 里发 `/session` 查看本聊天的编号和当前会话，`/session new [名称]` 新建并立即切换，`/session 2` 或 `/session use 2` 切到编号 2。重启后继续使用上次选择。升级前的聊天在再次收到该目标消息时沿用原会话标识，作为会话 1。
 
-QQ 接入使用本机 Python 标准库实现 WebSocket，不依赖 Node/MCP；需要能访问
+QQ 接入通过 Python 的 `websockets` 库连接网关，按 QQ 协议处理心跳和重连。收到消息后在进程内调用 `AgentService`，直接接收进度、工具和回复事件。需要能访问
 `bots.qq.com` 和 `api.sgroup.qq.com`。群聊默认只有 @机器人时才会处理，@其他群成员不会触发回复；可在 QQ 页关闭该选项。
 协议客户端在实现时参考了 QQ 官方 `@tencent-connect/qqbot-nodejs` 的公开源码，但运行时
 没有使用、也没有分发该官方 Node.js SDK；详情和其 MIT 许可证见「版权鸣谢」和
@@ -1176,11 +1207,22 @@ WebUI 导入按钮以侧栏当前工作区为目标，导入结果会显示原�
 `workspace_id` 时，才按 `cwd` 匹配已有工作区，匹配不到再回退默认工作区。
 导入同时生成展示历史（原始 append 事件）和模型历史（DSH surface 的 append/replace 折叠
 结果），后者保留原会话的有效上下文长度；图片在发请求前才转成 DataURL。
-发送任务后：
 
-```text
-用户消息 → 模型 tool_calls → MCP tools/call → 工具结果回填 → 模型继续生成
-```
+### 模型与工具如何执行
+
+对话、Agent 和 QQ 共用一张 LangGraph 轮次图。API、Ollama、Codex CLI 和本地字符级模型都通过
+LangChain 的 `BaseChatModel` 调用。字符级模型常驻独立推理进程。自动标题、压缩摘要和知识库检索复用对应的模型适配器。
+
+每轮先准备上下文，再按实际模型检查预算。需要压缩时，子图依次裁剪过长的工具结果、保留本轮输入与插话、
+按完整工具组分段生成摘要，最后复核预算。摘要不可用时按组裁剪。检索子图使用 LangChain 检索器和
+`Document` 保留来源与相似度，按设置完成问题改写、拆分、检索、评估、调整与重排。两张子图只把结果交回主流程。
+
+模型可见的工具由工作区权限和用户选择决定。`ToolNode` 每次执行一个调用。Agent 和 QQ 在执行前保存意图，
+每次结果写入检查点后才进入下一个调用。页面按事件顺序展示供应商返回的公开推理摘要、进度、工具参数、结果和回答。
+QQ 的 `/show reply all` 在每条 Codex 进度消息完成时立即转发。工作流关闭外部 LangSmith 跟踪。
+
+桥接服务用 LangChain 流式链转发 API 和 Ollama 请求，保留客户端的工具定义、扩展字段和上游响应字节。
+工具由外部客户端执行。向量请求使用 `Embeddings` 接口，API 返回的原始编码保持不变。
 
 调用工具时会把当前 Agent 工作区的**绝对路径**通过 MCP `params._meta["dsh/workspace"]`
 一起发送；会话 ID 和 Agent ID 分别放在 `dsh/sessionId`、`dsh/agentId`。MCP 服务端可据此
@@ -1386,8 +1428,8 @@ Agent 运行中可以用 Enter 排队发送，用 Ctrl+Enter 插话发送；输�
 `TOOL_OUTCOME_UNKNOWN` 结果，下一轮不会丢掉中断段；UI 里没有最终回答但
 已有工具/思考步骤的轮次也会保存，重开会话仍能看到。页面刷新或关闭浏览器标签不会停止
 后台 Agent 轮次，只有点击停止才取消；重新打开页面会恢复后台运行状态并刷新最终结果。
-Agent 每个模型/工具步骤边界还会把 `messages` 原子写入 `.cache/runtime/agent/<会话>.json`；
-正常结束清理，进程被强杀时下一次请求优先从该 checkpoint 恢复（仿 DSH 的持久化 checkpoint）。
+Agent 和 QQ 把有变化的模型历史、步骤和工具游标原子保存到 `.cache/runtime/agent/<会话>.json`。
+正常写回会话后清理检查点。恢复时区分未开始的工具与已发出但结果未知的工具，保留上下文，避免自动重放。
 会话/工作区 JSON 也改为临时文件 + `os.replace` 原子写；进程或电脑关机中断后，重新打开会话会
 显示“上次运行被中断”的提示和【继续执行】按钮，已保存到步骤边界的上下文不会丢；已 accepted
 但未注入的插话会从 sidecar 恢复后再处理新消息。

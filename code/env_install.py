@@ -2,7 +2,7 @@
 r"""给项目内置 Python 安装训练 / 对话依赖。
 
 由 WebUI「环境」页启动，解释器就是 .runtime\python\python.exe 本身。
-这个脚本只使用标准库：先确保 pip 可用，再执行 pip install。
+训练依赖解析时沿用随包版本约束，避免升级共享依赖破坏 WebUI。
 """
 import argparse
 import importlib.util
@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 # pip 的 rich 进度条在管道输出下默认不刷新；强制启用交互式输出，
 # 让 xterm 能收到原生进度条。NO_COLOR 会压制该行为，这里一并清掉。
@@ -95,6 +96,11 @@ def main():
         return rc
 
     pip = [sys.executable, "-m", "pip", "install", "--upgrade"]
+    constraints = Path(sys.prefix) / "licenses" / "runtime-constraints.txt"
+    if not constraints.is_file():
+        print("[错误] 缺少运行时依赖约束，请先运行 make_runtime_env.ps1 重建项目 Python", flush=True)
+        return 1
+    pip.extend(["--constraint", str(constraints)])
     cache = ["--no-cache-dir"] if a.no_cache_dir else []
 
     index = (a.torch_index or "auto").strip()

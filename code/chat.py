@@ -34,6 +34,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import common                                                   # noqa: E402
 import device_utils                                             # noqa: E402
+from agent_workflow import character_stream                      # noqa: E402
 
 ROOT = common.find_root()
 DEFAULT_MODEL = os.path.join(ROOT, "model", "chat_demo")
@@ -168,6 +169,10 @@ class ChatSession:
     # ---- 生成 ----
     def reply_stream(self, text, temperature=None, top_k=None, max_new=None):
         """逐段产出回复文本；调用方可以随时停止迭代来中断生成。"""
+        yield from character_stream(self.config_name or os.path.basename(self.path), self._sample_text, text,
+                                    temperature=temperature, top_k=top_k, max_new=max_new)
+
+    def _sample_text(self, text, temperature=None, top_k=None, max_new=None):
         p = dict(self.params)
         if temperature is not None:
             p["temperature"] = float(temperature)

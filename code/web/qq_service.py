@@ -5,7 +5,7 @@ QQ 协议在 qq_client.py；本模块负责：
     - .cache/config/qq/bot.json 配置（只保存环境变量名，不保存 Secret）；
     - 启动/停止 QQBotClient；
     - 收集本机 Agent 工具（内置工具 + MCP 工具）；
-    - 通过本机 /api/agent/chat 运行会话，按显示等级转发回复并接收插话；
+    - 在进程内调用 AgentService，按显示等级转发回复并接收插话；
     - 维护 QQ 运行/对话日志并通过 SSE qq-log 推给前端。
 """
 import base64
@@ -29,7 +29,7 @@ import webui_permissions as permissions
 from webui_mcp import ensure_mcp_client, load_mcp_servers
 from qq_workspaces import QQ_SPACES
 from webui_sessions import load_session, remove_session_files, save_qq_turn
-from webui_state import cache_layout, HUB, STATE, AGENT_INBOX, AGENT_INBOX_LOCK
+from webui_state import cache_layout, HUB, AGENT_INBOX, AGENT_INBOX_LOCK
 
 QQ_CONFIG_FILE = cache_layout.config("qq_bot.json")
 QQ_LOG_LIMIT = 500
@@ -1531,10 +1531,9 @@ class QQService:
         return "\n".join(lines)
 
     def _call_agent(self, turn, content, thinking):
-        port = int(STATE.get("port") or 0)
-        token = str(STATE.get("token") or "")
-        if not port or not token:
-            raise RuntimeError("WebUI 内部地址未就绪")
+        # 延迟导入避免 Agent 模块加载 QQ 工具声明时形成循环。
+        from agent_service import AgentService
+
         show = turn.show
         codex = turn.model.partition("/")[0] == "cli:codex"
         with self._lock:
@@ -1553,12 +1552,7 @@ class QQService:
             "local_tools": local_tools,
             "thinking": thinking,
         }
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/agent/chat?t={token}",
-            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+        result = failure = None
         answer_part = ""
         sent_answer = False
         think_part = ""
@@ -1581,96 +1575,89 @@ class QQService:
             answer_part = ""
             sent_answer = False
 
-        try:
-            with urllib.request.urlopen(req, timeout=600) as resp:
-                event = ""
-                for raw_line in resp:
-                    line = raw_line.decode("utf-8", "replace").rstrip("\r\n")
-                    if line.startswith("event:"):
-                        event = line[6:].strip()
-                    elif line.startswith("data:"):
-                        try:
-                            data = json.loads(line[5:].strip())
-                        except ValueError:
-                            continue
-                        if turn.cancelled.is_set():
-                            if event in ("done", "error"):
-                                return ""
-                            continue
-                        if event == "token":
-                            chunk = str(data.get("text") or "")
-                            if data.get("commentary"):
-                                flush_think()
-                                if show["reply"] == "all":
-                                    send(chunk)
-                                continue
-                            if codex:
-                                # Codex 只在 item.completed 时转发整条正文，包括带工具的结构化回答。
-                                flush_think()
-                                answer_part = chunk
-                                sent_answer = show["reply"] == "all" and bool(chunk.strip())
-                                if sent_answer:
-                                    send(chunk)
-                            else:
-                                answer_part += chunk
-                        elif event == "reasoning":
-                            chunk = str(data.get("text") or "")
-                            if show.get("think"):
-                                think_part += chunk
-                        elif event in ("tool_pending", "tool", "steer"):
-                            # 工具是否展示不影响回答的分段。插话后也从新的一段开始。
-                            finish_step()
-                            if event != "tool":
-                                continue
-                            name = str(data.get("name") or "")
-                            args = data.get("arguments") or {}
-                            if show.get("tools"):
-                                send(self._tool_message(name, args))
-                            if name:
-                                self.log("tool", f"调用工具：{name}")
-                        elif event == "tool_result":
-                            name = str(data.get("name") or "")
-                            is_error = bool(data.get("is_error"))
-                            text_value = str(data.get("text") or "")
-                            if name == agent_tools.READ_IMAGE:
-                                text_value = text_value.split("\n/session-media/", 1)[0]
-                            if name:
-                                if is_error:
-                                    self.log("warn", f"工具失败：{name} · {text_value[:400]}")
-                                else:
-                                    self.log("tool", f"工具完成：{name}")
-                            if show.get("tools") and (not is_error or show.get("tools_error")):
-                                send(self._tool_message(name, {}, text_value, is_error))
-                        elif event == "inject" and show.get("inject"):
-                            items = data.get("items") or []
-                            chunks = []
-                            for item in items:
-                                if not isinstance(item, dict):
-                                    continue
-                                title = (item.get("label") or item.get("title")
-                                         or item.get("kind") or "上下文")
-                                body = (item.get("content") or item.get("text")
-                                        or item.get("body") or "")
-                                chunks.append(f"📎 {title}\n{str(body)[:3000]}")
-                            if chunks:
-                                send("\n\n".join(chunks))
-                        elif event == "error":
-                            raise RuntimeError(
-                                str(data.get("error") or "Agent 返回错误"))
-                        elif event == "done":
-                            if data.get("stopped") or show["simple"]:
-                                return ""
-                            flush_think()
-                            if sent_answer:
-                                return ""
-                            answer = str(data.get("text") or answer_part).strip()
-                            return answer or ("" if show["reply"] == "all" else "（Agent 没有返回内容）")
-        except urllib.error.HTTPError as e:
-            raw = e.read().decode("utf-8", "replace")
-            raise RuntimeError(f"Agent HTTP {e.code}: {raw[:300]}") from e
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise RuntimeError(f"调用本机 Agent 失败：{e}") from e
-        raise RuntimeError("本机 Agent 响应中断，未收到结束事件")
+        def receive(event, data):
+            nonlocal answer_part, sent_answer, think_part, result, failure
+            if turn.cancelled.is_set():
+                result = ""
+                return
+            if event == "token":
+                chunk = str(data.get("text") or "")
+                if data.get("commentary"):
+                    flush_think()
+                    if show["reply"] == "all":
+                        send(chunk)
+                    return
+                if codex:
+                    # Codex 只在 item.completed 时转发整条正文，包括带工具的结构化回答。
+                    flush_think()
+                    answer_part = chunk
+                    sent_answer = show["reply"] == "all" and bool(chunk.strip())
+                    if sent_answer:
+                        send(chunk)
+                else:
+                    answer_part += chunk
+            elif event == "reasoning":
+                chunk = str(data.get("text") or "")
+                if show.get("think"):
+                    think_part += chunk
+            elif event in ("tool_pending", "tool", "steer"):
+                # 工具是否展示不影响回答的分段。插话后也从新的一段开始。
+                finish_step()
+                if event != "tool":
+                    return
+                name = str(data.get("name") or "")
+                args = data.get("arguments") or {}
+                if show.get("tools"):
+                    send(self._tool_message(name, args))
+                if name:
+                    self.log("tool", f"调用工具：{name}")
+            elif event == "tool_result":
+                name = str(data.get("name") or "")
+                is_error = bool(data.get("is_error"))
+                text_value = str(data.get("text") or "")
+                if name == agent_tools.READ_IMAGE:
+                    text_value = text_value.split("\n/session-media/", 1)[0]
+                if name:
+                    if is_error:
+                        self.log("warn", f"工具失败：{name} · {text_value[:400]}")
+                    else:
+                        self.log("tool", f"工具完成：{name}")
+                if show.get("tools") and (not is_error or show.get("tools_error")):
+                    send(self._tool_message(name, {}, text_value, is_error))
+            elif event == "inject" and show.get("inject"):
+                items = data.get("items") or []
+                chunks = []
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    title = (item.get("label") or item.get("title")
+                             or item.get("kind") or "上下文")
+                    body = (item.get("content") or item.get("text")
+                            or item.get("body") or "")
+                    chunks.append(f"📎 {title}\n{str(body)[:3000]}")
+                if chunks:
+                    send("\n\n".join(chunks))
+            elif event == "error":
+                failure = str(data.get("error") or "Agent 返回错误")
+            elif event == "done":
+                if data.get("stopped") or show["simple"]:
+                    result = ""
+                    return
+                flush_think()
+                answer = str(data.get("text") or answer_part).strip()
+                if sent_answer:
+                    result = ""
+                else:
+                    result = answer or ("" if show["reply"] == "all" else "（Agent 没有返回内容）")
+
+        AgentService(receive).run(body)
+        if turn.cancelled.is_set():
+            return ""
+        if failure:
+            raise RuntimeError(failure)
+        if result is None:
+            raise RuntimeError("本机 Agent 响应中断，未收到结束事件")
+        return result
 
 
 QQ = QQService()
