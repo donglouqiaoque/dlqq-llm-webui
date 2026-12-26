@@ -1,0 +1,28 @@
+  .licenses { width:100%; border-collapse:collapse; margin-top:8px; }
+  .licenses th, .licenses td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--line); }
+  .licenses th { color:var(--muted); font-weight:600; font-size:12px; }
+  .licenses a { color:#7db0ff; }
+  #credits { overflow:hidden; }
+  .credit-header { flex:0 0 auto; gap:18px; }
+  .credit-header h2 { margin:0; font-size:18px; }
+  .credit-header .subtabs { margin:0; }
+  .credit-pane { flex:1; min-height:0; overflow:auto; padding-right:8px;
+                 scrollbar-width:thin; scrollbar-color:var(--line) transparent; }
+  .credit-pane[hidden] { display:none; }
+  .credit-pane h3 { margin:18px 0 8px; font-size:15px; }
+  .credit-pane .licenses { overflow-wrap:anywhere; min-width:530px; }
+  .credit-pane .licenses td { vertical-align:top; }
+  .credit-pane .licenses th { white-space:nowrap; }
+  .credit-pane summary { cursor:pointer; }
+  .credit-intro { border:1px solid var(--line); border-radius:8px; padding:12px;
+                  margin-bottom:12px; overflow-wrap:anywhere; }
+  .credit-intro strong { display:block; font-size:15px; margin-bottom:4px; }
+  .credit-intro p { margin:8px 0; line-height:1.65; }
+  .credit-intro a { color:var(--accent); }
+  .credit-docs > details { border-top:1px solid var(--line); padding:6px 0; font-size:13px; }
+  .credit-docs details details { padding:5px 0 0 16px; }
+  .credit-docs summary:hover { color:var(--accent); }
+  .credit-docs pre { max-height:42vh; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere;
+                      color:var(--fg); background:var(--bg); padding:12px; border-radius:6px;
+                      margin:8px 0 0; font:12px/1.6 Consolas,monospace; }
+  .credit-status:not(:empty) { margin-top:8px; }

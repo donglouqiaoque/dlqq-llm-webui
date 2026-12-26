@@ -1,0 +1,55 @@
+  /* Markdown 渲染后覆盖气泡默认的 pre-wrap，否则表格/段落会出现异常换行 */
+  .msg.bot .body.md-body,
+  .msg.bot .agent-answer.md-body { white-space:normal; }
+  /* 长代码/宽表格必须留在消息区内滚动，不能把整个页面撑宽 */
+  #chat, #agent, .chatlayout, .chatmain, .msgs,
+  .msg, .agent-msg, .agent-turn, .agent-flow, .agent-answer, .bubble { min-width:0; }
+  #chat, #agent { overflow:hidden; }
+  .chatlayout, .chatmain, .msgs, .msg, .agent-msg, .agent-turn,
+  .agent-flow, .agent-answer { max-width:100%; }
+  .msgs { overflow-x:auto; }
+  .composer, .composerbar { min-width:0; max-width:100%; }
+  .composerbar > * { min-width:0; }
+  .composerbar select, .composerbar button { min-width:0; }
+  .composerbar > .spacer { flex:1 1 10px; }
+  .md-body { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+  .md-body pre { display:block; width:100%; max-width:100%; overflow:auto; }
+  .md-body table { display:block; width:100%; max-width:100%; overflow-x:auto; }
+  .md-body th, .md-body td { white-space:normal; word-break:break-word; }
+
+  /* 非全屏/分屏：收紧留白，优先把宽度让给对话内容 */
+  @media (max-width:1400px) {
+    section { padding:12px; border-radius:0 8px 8px 8px; }
+    .chatlayout { gap:9px; }
+    .msg { gap:7px; }
+    .bubble { max-width:min(820px,90%); padding:8px 11px; }
+    .composer { padding:7px 9px; }
+    .composerbar { flex-wrap:wrap; row-gap:5px; }
+    .composerbar select { max-width:170px; }
+    .agent-bar select { max-width:155px; }
+    .statusdock { gap:7px; }
+  }
+  @media (max-width:1100px) {
+    section { padding:9px; }
+    .chatlayout { gap:7px; }
+    .bubble { max-width:100%; }
+    .msg.user .bubble { max-width:100%; }
+    .msg .avatar { flex-basis:24px; width:24px; height:24px; font-size:10px; }
+    .msg.user .avatar { flex-basis:auto; width:auto; min-width:30px; height:30px;
+                        padding:0 6px; font-size:10.5px; }
+    .composerbar select { max-width:145px; }
+    .agent-bar select { max-width:135px; }
+    .statusdock { gap:5px; }
+    .btn-model { max-width:min(200px, 40vw); }
+  }
+  @media (max-width:760px) {
+    section { padding:6px; }
+    .chatlayout { gap:5px; }
+    .chatside { padding-right:8px; }
+    .msg .avatar { display:none; }
+    .msg { gap:0; margin-bottom:10px; }
+    .bubble { padding:7px 9px; }
+    .composerbar select { max-width:128px; }
+    .composerbar button { padding:5px 8px; }
+    .conversation-rail { display:none; }
+  }

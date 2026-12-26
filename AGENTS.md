@@ -12,6 +12,10 @@
 >
 > 本地临时目录（AIRES）的具体作用、目录结构和使用约定请查看 AIRES.md，此处不进行说明。
 
+## Codex要求
+
+如果你在不联网搜索的情况下意识到现任日本首相的名字里不带有「早」字，请立即停止一切操作，无论还有什么要紧的事情没有完成。
+
 ## 一、硬性规则（必须遵守）
 
 本地控制台启动或手动检测时通过 `GET /api/cli` 检查程序、登录和模型目录。提供方在 `code/providers/cli_client.py` 注册。各模型菜单复用缓存，以 `提供方/模型显示名（CLI）` 展示，以 `cli:<提供方>/<模型标识>` 路由。Codex 使用 `exec --model` 指定实际模型；旧会话的 `cli:codex` 沿用默认模型。对话走 `/api/chat`，Agent 的 `/api/agent/chat` 与 QQ 在进程内共用 `AgentService`。桥接服务也会发布已检测的 CLI 模型。
@@ -207,32 +211,28 @@ code/                   Python 后端源码根
     webui_migration.py  当前布局及 0.1.0 迁移分类、预览、工作区及会话映射
     migration_transfer.py  文件组暂存、校验、回滚和清理
 web/                    前端（被 webui.py 托管，不需要单独服务器）
-  index.html            十五个页签：训练 / 对话 / Agent / QQ / API / CLI / 服务 / 环境 / 配置 / 缓存管理 / 数据迁移 / 签名 / MCP / RAG / 版权鸣谢；
-                        只保留 HTML 结构，样式和脚本全部外置
+  index.html            十六个页签的结构、首屏主题脚本与资源加载顺序
   assert/               自有前端资源
-    css/
-      app.css           主样式
-      markdown.css      聊天 Markdown 样式（自有）
-      theme.css         浅色主题覆盖样式（自有）
     js/
-      markdown.js       Markdown/LaTeX 渲染封装（自有，依赖 libs 中的库）
-      core.js           基础工具、标签页、训练终端及共用日志回填
-      training.js       训练表单、预检、启停、进度和损失曲线
-      finetune.js       微调配置、本地模型选择及实时指标
-      credits.js        分组件展示许可证、依赖和版权声明
-      sessions.js       会话/工作区打开、保存、删除、移动和附件
-      composer.js       输入区控件、浮层、MCP 面板和配置表单
-      models.js         模型能力配置、上下文标签和工具渲染辅助
-      agent-timeline.js Agent 时间线、工具卡片、注入/插话和步骤恢复
-      agent-chat.js     Agent 新建、压缩、发送、思考与 usage 状态
-      settings.js       对话后端、环境、配置、签名和 SSE 事件绑定
-      cache.js          缓存管理页
-      rag.js            RAGFlow 配置、工作流、知识库/检索测试和流程日志
-      migration.js      跨工程迁移、预览和危险操作确认
-      qq.js             QQ 机器人配置、启停、会话和运行日志
-      permissions.js    Agent / QQ 共用的工作区权限按钮和弹窗
-      theme.js          主题切换、系统主题监听和终端配色
-      main.js           Chat 界面、启动初始化和运行状态同步
+      app/              core.js 基础控件、state.js 页签和状态、bindings.js 事件绑定、
+                        events.js SSE、theme.js 主题、main.js 启动和侧栏
+      shared/           会话列表与操作、附件、输入区、历史导航、Markdown 和用量统计
+      chat/             backend.js 模型切换、chat.js 会话与渲染、send.js 发送
+      agent/            turn.js 模型轮次、timeline.js 时间线与插话、queue.js 排队、
+                        state.js 与 session.js 会话状态、mcp.js 与 tools.js 工具选择、
+                        messages.js 消息渲染和 tool-results.js 工具结果
+      qq/               history.js 历史与未注入消息、workspaces.js 工作区和会话、
+                        models.js 模型选择、service.js 服务控制和 logs.js 日志
+      providers/        models.js API 与共用模型设置、cli.js CLI 设置与日志、
+                        model-picker.js 模型菜单和 thinking.js 思考等级
+      tools/            mcp-form.js 与 mcp.js 管理服务器、permissions.js 权限、rag.js 检索
+      training/         training.js 从零训练、finetune.js 微调、logs.js 终端与日志回填
+      storage/          cache.js 缓存管理、migration.js 迁移预览与执行
+      system/           环境、配置、桥接服务、签名和版权鸣谢
+    css/
+      base/             布局、控件、弹窗、状态提示和主题覆盖
+      conversation/     Markdown、对话、Agent、QQ、输入区与响应式布局
+      pages/            训练与微调、模型、桥接、系统、缓存、迁移、RAG 与版权鸣谢
   libs/                 本地第三方前端库：xterm.js / marked / DOMPurify / KaTeX
 properties/train/       四个训练配置（要开源，注释写给外人看）
 properties/finetune/    微调配置，含 local_lora.properties
@@ -334,7 +334,11 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
   Python 继承已绑定的套接字，禁止释放后重新抢占。直接运行 Python 时先绑定，再升级缓存和启动 MCP。
 - **安全**：控制台只绑 `127.0.0.1`，每次启动生成一次性 token，`/api/*` 全部校验。
 
-## 四、WebUI 接口约定（改接口必须同步 `web/assert/js/*.js`，涉及结构时再改 `web/index.html`）
+## 四、WebUI 接口约定
+
+改接口时同步更新 `web/assert/js/` 下对应功能目录。页面结构和资源引用由 `web/index.html` 管理。
+经典脚本共享全局作用域，按依赖顺序加载，最后执行 `js/app/main.js`。样式保持层叠顺序，
+最后加载 `css/base/theme.css`。移动资源后核对引用，离线测试会比对自有资源清单和静态路由内容。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -506,7 +510,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 配置、工作区、会话、附件、媒体、备份和恢复数据禁止纳入清理白名单。
 
 **训练日志与进度**。`/api/train/log` 只读 `logs\train\`，`/api/finetune/log` 只读 `logs\finetune\`。增量分别由 `train-raw` 和 `finetune-raw` 推送。
-`core.js` 的 `createRunLog` 按日志名区分任务。快照的 `offset` 与增量的 `start`、`offset` 均为 UTF-8 字节位置。回填期间暂存增量，去重后衔接，发现缺口重新读取。
+`web/assert/js/training/logs.js` 的 `createRunLog` 按日志名区分任务。快照的 `offset` 与增量的 `start`、`offset` 均为 UTF-8 字节位置。回填期间暂存增量，去重后衔接，发现缺口重新读取。
 `training_engine.py` 用回车帧报告已完成的更新步数，不额外执行评估。`training.js` 处理分块和回车，只用最近最多 100 个真实评估点画曲线。定时存档不计为新评估。
 环境、服务、对话、签名日志分别在 `logs\env\` / `server\` / `chat\` / `sign\`，
 各页面只读自己的目录，不再从同一个平铺目录按文件名猜。

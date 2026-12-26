@@ -128,6 +128,26 @@ class WorkflowChecks(unittest.TestCase):
                 self.assertTrue(Path(script).is_relative_to(ROOT / "code"))
                 self.assertEqual(Path(script), Path(find_spec(module).origin))
 
+    def test_web_assets_match_index_and_static_routes(self):
+        web = ROOT / "web"
+        html = (web / "index.html").read_text(encoding="utf-8")
+        for tag, attr, ext, last in (("script", "src", "js", "app/main.js"),
+                                     ("link", "href", "css", "base/theme.css")):
+            urls = re.findall(rf'<{tag}\b[^>]*\b{attr}="(/assert/[^"]+)"', html)
+            files = (web / "assert").rglob(f"*.{ext}")
+            self.assertCountEqual(urls, ["/" + f.relative_to(web).as_posix() for f in files])
+            self.assertEqual(urls[-1], f"/assert/{ext}/{last}")
+            for url in urls:
+                with self.subTest(url=url):
+                    handler = object.__new__(webui_server.Handler)
+                    handler.path, handler.headers, handler.wfile = url, {}, BytesIO()
+                    handler.send_response = Mock()
+                    handler.send_header = Mock()
+                    handler.end_headers = Mock()
+                    handler.do_GET()
+                    handler.send_response.assert_called_once_with(200)
+                    self.assertEqual(handler.wfile.getvalue(), (web / url.lstrip("/")).read_bytes())
+
     def test_credits_read_only_selected_component(self):
         handler = object.__new__(webui_server.Handler)
         handler._auth = Mock(return_value=True)

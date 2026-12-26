@@ -143,7 +143,7 @@ def audit(root, release):
     notices = read(root / "THIRD-PARTY-NOTICES.txt", "dlqq-llm-webui", "SOURCE-AVAILABILITY.txt",
                    "单独管理", "https://github.com/donglouqiaoque/dlqq-mcp-server-java-server",
                    ".runtime/LICENSE", ".runtime/THIRD-PARTY-NOTICES.txt", ".runtime/licenses/")
-    html = read(root / "web/index.html", 'data-credit="webui"', 'data-credit="mcp"', '/assert/js/credits.js')
+    html = read(root / "web/index.html", 'data-credit="webui"', 'data-credit="mcp"', '/assert/js/system/credits.js')
     ui_html, mcp_html = html.split('id="creditWebui"', 1)[1].split('id="creditMcp"', 1)
     mcp_html = mcp_html.split("</section>", 1)[0]
     check("credit-docs" in mcp_html and "credit-python" not in mcp_html, "MCP must display server notices")

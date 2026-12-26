@@ -20,7 +20,7 @@ Core capabilities:
 - **Local models** include GPT-2 training from scratch with a character vocabulary, chat and sampling. Fine-tune supports full and LoRA updates on local HF and Ollama / GGUF text models.
 - **Agent / QQ**: the Agent supports built-in tools, MCP tools and RAGFlow retrieval; the official QQ bot supports groups, private chats, images, quotes, reply policies and command keyboards.
 - **External models**: OpenAI-compatible APIs, Ollama and Codex CLI; an OpenAI-compatible bridge serves DSH and other clients.
-- **Engineering**: a 15-tab WebUI, bundled project Python, environment detection/installation, MCP/RAG configuration, SHA-256 model signing and release packaging.
+- **Engineering**: a 16-tab WebUI, bundled project Python, environment detection/installation, MCP/RAG configuration, SHA-256 model signing and release packaging.
 
 **Project history**: This project was migrated here from the `dlqq-llm` repository and was then named **`dlqq-llm-train`**. The old repository was deleted and rebuilt; this is a new repository with a fresh commit history; the open-source license was changed from Apache 2.0 to MIT. It has since grown into a comprehensive local AI project and is now further renamed **`dlqq-llm-webui`**.
 
@@ -66,7 +66,7 @@ run on different ports even when their versions match. Hover over a tray icon to
 launcher path. Copies in one project directory share project data. Use separate directories for
 independent data.
 
-The WebUI has fifteen tabs.
+The WebUI has sixteen tabs.
 
 | Tab | What it does |
 |---|---|
@@ -192,8 +192,10 @@ script\make_release\make_release_env.ps1
 ```
 
 Use `-AuditOnly` to check the runtime, license files and offline workflows before compiling or
-packaging. Both this mode and `-VerifyOnly` run `script/make_runtime/check_workflows.py` with
-simulated responses and in-memory training steps. Tests cover streaming, tool order, steering,
+packaging. Both this mode and `-VerifyOnly` run `script/make_runtime/check_workflows.py`.
+The offline checks compare first-party scripts and styles with the references in the home page
+and verify that each static route returns the corresponding file.
+Tests with simulated responses and in-memory training steps cover streaming, tool order, steering,
 cancellation and recovery, compaction, retrieval, local character dialogue, the bridge and training schedules.
 With NumPy installed, they also check answer masking, long answers, sampling and resume order on in-memory fixtures.
 They never start services, contact providers, read real corpora or train a model. Packaging
@@ -926,32 +928,23 @@ code\                   Python backend organized by feature
   bridge\               OpenAI-compatible bridge (http_server.py) and upstream forwarding
   storage\              Sessions, attachments, DSH imports, cache management and data migration
 web\                    frontend served by webui.py
-  index.html            fifteen tabs: train / chat / Agent / QQ / API / CLI / service / environment / config / cache management / data migration / signature / MCP / RAG / credits;
-                        HTML structure only; styles and scripts are external files
-  assert\
-    css\
-      app.css           main stylesheet
-      markdown.css      chat Markdown styles (ours)
-      theme.css         light-theme overrides (ours)
+  index.html            markup for sixteen tabs, initial theme and asset loading order
+  assert\               project frontend assets
     js\
-      markdown.js       Markdown/LaTeX renderer wrapper (ours; uses libraries under libs)
-      core.js           base utilities, tabs, training terminal and shared log replay
-      training.js       training form, preflight, controls, progress and loss curves
-      finetune.js       fine-tuning configs, local models and live metrics
-      credits.js        WebUI and MCP license tabs and document viewer
-      sessions.js       session/workspace open, save, delete, move, attachments
-      composer.js       composer controls, popovers, MCP panel, and config forms
-      models.js         model capability config, context labels, tool render helpers
-      agent-timeline.js Agent timeline, tool cards, injections/steering, turn restore
-      agent-chat.js     Agent new chat, compaction, send, thinking, and usage state
-      settings.js       chat backend, environment, configuration, signatures and SSE handlers
-      cache.js          cache management page
-      migration.js      data migration and preview
-      rag.js            RAGFlow config, workflow, retrieval tests and flow logs
-      qq.js             QQ bot config, start/stop, chat and runtime logs
-      permissions.js    Shared Agent / QQ workspace permission controls
-      theme.js          theme switching, system-theme listener and terminal colors
-      main.js           chat UI, startup initialization and task status synchronization
+      app\              startup, tabs, global state, theme, control bindings and SSE events
+      shared\           session lists, composer, attachments, Markdown, message actions and usage
+      chat\             model switching, rendering and sending messages in Chat
+      agent\            Agent turns, timeline, queue, steering, tool selection and results
+      qq\               QQ bot settings, workspaces, sessions, history, models and logs
+      providers\        API and CLI model settings, model picker, reasoning levels and CLI logs
+      tools\            MCP configuration, workspace permissions and RAGFlow retrieval
+      training\         training from scratch, fine-tuning and shared log replay
+      storage\          cache management and cross-project migration
+      system\           environment, configuration, bridge, weight signatures and credits
+    css\
+      base\             layout, controls, dialogs, status messages and theme
+      conversation\     Chat, Agent, QQ, composer, Markdown and narrow-screen layouts
+      pages\            training, fine-tuning, models, bridge, system, cache, migration and RAG styles
   libs\                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
 properties\train\       four training configs
 properties\finetune\    fine-tuning presets including local_lora.properties

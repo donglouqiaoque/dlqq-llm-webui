@@ -1,0 +1,60 @@
+  section > .row { flex:0 0 auto; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
+  .row.oneline { flex-wrap:nowrap; min-width:0; }
+  label { color:var(--muted); font-size:12px; }
+  select, input[type=text], input[type=number], textarea, button {
+    background:#0d1015; color:var(--fg); border:1px solid var(--line);
+    border-radius:7px; padding:6px 9px; font:inherit; font-size:13px; }
+  select { color-scheme:dark; }
+  select option { background:#111722; color:var(--fg); }
+  select option:checked { background:#2b3f58; color:#fff; }
+  button { cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.danger { border-color:var(--err); color:var(--err); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .log:empty { display:none; }          /* 没有输出时不显示黑框 */
+  .log { flex:1; min-height:140px; overflow:auto; background:#0a0c10; border:1px solid var(--line);
+         border-radius:8px; padding:10px; font-family:Consolas, monospace; font-size:12px;
+         white-space:pre-wrap; word-break:break-all; }
+  .xterm-log:empty { display:block; }
+  .xterm-log { position:relative; flex:1 1 0; min-height:0; padding:0;
+               overflow:hidden; white-space:normal; word-break:normal; }
+  .xterm-log .xterm { position:relative; inset:auto; width:100%;
+                      height:100% !important; padding:8px; box-sizing:border-box; }
+  /* 滚动交给 xterm 自己的 viewport；外层不再套一层滚动，避免两套滚动条
+     抢鼠标事件，也保证上下两个方向都能正常拖动。 */
+  .xterm-log .xterm-viewport {
+    overflow-y:auto !important; overflow-x:hidden !important;
+    background:#0a0c10 !important; scrollbar-width:thin;
+    scrollbar-color:#43546d transparent; }
+  .xterm-log .xterm-viewport::-webkit-scrollbar { width:8px; }
+  .xterm-log .xterm-viewport::-webkit-scrollbar-track {
+    background:#0a0f16; border-radius:999px; }
+  .xterm-log .xterm-viewport::-webkit-scrollbar-thumb {
+    background:linear-gradient(180deg, #40536e, #5a708e);
+    border:2px solid #0a0f16; border-radius:999px; }
+  .xterm-log .xterm-viewport::-webkit-scrollbar-button {
+    display:none; width:0; height:0; }
+  .xterm-progress { position:sticky; bottom:0; z-index:3; display:none;
+                    padding:2px 8px 8px; background:#0a0c10; color:#d8dee9;
+                    font:12px Consolas, "Courier New", monospace;
+                    white-space:pre; overflow:hidden; text-overflow:ellipsis; }
+  .chat { flex:1; min-height:200px; overflow:auto; background:#0a0c10; border:1px solid var(--line);
+          border-radius:8px; padding:12px; margin-bottom:10px; }
+  .msg { margin-bottom:10px; }
+  .msg .who { font-size:11px; color:var(--muted); }
+  .msg.user .body { color:#bcd2ff; }
+  .msg.bot .body { color:#dfe6f5; white-space:pre-wrap; }
+  /* 配置页：一行一个配置项，左边键名 + 中文解释，右边控件 */
+  .cfglist { flex:1; min-height:0; overflow:auto; border:1px solid var(--line); border-radius:10px; }
+  .cfgrow { display:flex; align-items:center; gap:18px; padding:9px 14px;
+            border-bottom:1px solid var(--line); }
+  .cfgrow:last-child { border-bottom:0; }
+  .cfgmeta { width:340px; flex:0 0 340px; }
+  .cfgmeta .k { font-family:Consolas, monospace; font-size:13px; color:#cfd6e4; }
+  .cfgmeta .d { font-size:12px; color:var(--muted); line-height:1.4; }
+  .cfgrow .ctl { flex:1; display:flex; min-width:0; }
+  .cfgrow .ctl input, .cfgrow .ctl select { width:100%; max-width:460px; }
+  .field { display:flex; flex-direction:column; gap:4px; }
+  .field input, .field select { width:100%; }
+  .muted { color:var(--muted); font-size:12px; }

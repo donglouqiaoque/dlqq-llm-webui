@@ -1,0 +1,74 @@
+  #api input:not([type="checkbox"]) { flex:1 1 auto; min-width:0; padding:7px 10px;
+                                     color:var(--fg); background:#0b1017;
+                                     border:1px solid var(--line); border-radius:8px;
+                                     outline:none; font:inherit; }
+  #api input:not([type="checkbox"]):focus { border-color:var(--accent); }
+  #api input:not([type="checkbox"])::placeholder { color:#6f7788; }
+  #api input[type="checkbox"] { appearance:none; -webkit-appearance:none; position:relative;
+                                width:14px; height:14px; margin:0 2px 0 0; vertical-align:-2px;
+                                background:#0b1017; border:1px solid var(--line);
+                                border-radius:3px; cursor:pointer; }
+  #api input[type="checkbox"]:checked { background:var(--accent); border-color:var(--accent); }
+  #api input[type="checkbox"]:checked::after { content:""; position:absolute; left:4px; top:1px;
+                                               width:3px; height:7px; border:solid #081018;
+                                               border-width:0 2px 2px 0; transform:rotate(45deg); }
+  .provider-panel { overflow:hidden; }
+  #cli [hidden] { display:none; }
+  #cliLogCall { min-width:0; max-width:100%; }
+  .provider-panel .api-models-row { flex:1 1 0; min-height:0; height:0; overflow:hidden;
+                         align-items:stretch; }
+  .provider-panel .api-models-row > label { padding-top:9px; }
+  .provider-panel .api-models-row .siglist { flex:1 1 0; min-height:0; height:100%; max-height:100%;
+                    overflow-y:auto; overflow-x:hidden; }
+  .provider-panel .api-models-row .sigrow { flex:0 0 auto; flex-wrap:wrap; row-gap:3px; }
+  .provider-panel .api-models-row .name { flex:1 1 220px; }
+  .provider-panel .api-models-row .siglist::-webkit-scrollbar { width:8px; }
+  .provider-panel .api-models-row .siglist::-webkit-scrollbar-track { background:#0b1017; border-radius:999px; }
+  .provider-panel .api-models-row .siglist::-webkit-scrollbar-thumb { background:#43546d; border-radius:999px; }
+  #api #apiTestState { flex:0 0 auto; max-height:120px; }
+  :is(#api, #cli) .modelcard { border:1px solid #2b3648; border-radius:10px; background:#0d1219;
+                    padding:8px 10px; margin:0 0 8px; }
+  :is(#api, #cli) .modelcard .name { color:#cfdcff; font:12px Consolas, monospace; }
+  :is(#api, #cli) .modelcard input[type="text"] { background:#0b1017; color:var(--fg);
+                                       border:1px solid #3b4a60; border-radius:7px;
+                                       padding:5px 8px; outline:none; }
+  :is(#api, #cli) .modelcard select { background:#0b1017; color:var(--fg);
+                           border:1px solid #3b4a60; border-radius:7px; padding:5px 8px; }
+  :is(#api, #cli) .modelcard input[type="number"] { background:#0b1017; color:var(--fg);
+                                         border:1px solid #3b4a60; border-radius:7px;
+                                         padding:5px 8px; }
+  :is(#api, #cli) .reasonrow { display:flex; flex-wrap:wrap; align-items:center; gap:7px; margin:5px 0; }
+  :is(#api, #cli) .reasonrow select { width:130px; }
+  :is(#api, #cli) .reasonrow input { flex:1 1 180px; min-width:100px; }
+  :is(#api, #cli) .reasonrow button { padding:3px 8px; }
+  /* 模型设置卡片内的下拉/输入/删除按钮统一使用可见边框 */
+  :is(#api, #cli) .modelcard select,
+  :is(#api, #cli) .modelcard input[type="text"],
+  :is(#api, #cli) .modelcard button:not(.primary):not(.danger) {
+    border:1px solid #526987;
+    background-color:#0b1017;
+  }
+  :is(#api, #cli) .modelcard select:hover,
+  :is(#api, #cli) .modelcard input[type="text"]:hover,
+  :is(#api, #cli) .modelcard button:not(.primary):not(.danger):hover {
+    border-color:#708caf;
+  }
+  :is(#api, #cli) .modelcard select:focus,
+  :is(#api, #cli) .modelcard input[type="text"]:focus,
+  :is(#api, #cli) .modelcard button:not(.primary):not(.danger):focus {
+    outline:none;
+    border-color:var(--accent);
+    box-shadow:0 0 0 2px rgba(79,140,255,.18);
+  }
+  :is(#api, #cli) .sigrow { cursor:pointer; }
+  #api .sigrow.special-model { cursor:default; }
+  #api #apiModelSearch { flex:0 1 250px; max-width:100%; }
+  :is(#api, #cli) .sigrow.selected { background:#162134; border-radius:6px; }
+  #cliModelEdit { flex:0 1 auto; max-height:54%; min-height:0; overflow:auto; }
+  #cliModelEdit .row { flex-wrap:wrap; gap:8px; }
+  #cliModelEdit .row input:not([type="checkbox"]) { min-width:90px; flex:1 1 108px; }
+  #cliLimits { margin-bottom:9px; }
+  #cliModelEdit .muted { line-height:1.6; }
+  #cliModelsRow { min-height:68px; }
+  .model-choices .thinking-empty { margin:0 0 6px; padding:6px 8px; border-radius:6px;
+      background:rgba(78,135,232,.1); color:var(--fg); white-space:normal; line-height:1.6; }

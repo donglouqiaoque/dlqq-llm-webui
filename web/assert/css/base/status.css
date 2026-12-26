@@ -1,0 +1,54 @@
+  .scroll-text { overflow-x:auto; white-space:nowrap; max-width:100%; min-width:0; display:block; }
+  .scroll-text::-webkit-scrollbar { height:5px; }
+  .scroll-text::-webkit-scrollbar-thumb { background:#3a4353; border-radius:4px; }
+  .thinking { margin:0 0 8px; border:1px solid #2b3444; border-radius:8px; background:#0e1219; }
+  .thinking summary { display:flex; align-items:baseline; gap:7px; cursor:pointer;
+                      color:var(--muted); font-size:12px; padding:6px 9px; user-select:none; }
+  .thinking summary .think-label { flex:0 0 auto; }
+  .thinking summary .think-preview { flex:1 1 auto; min-width:0; overflow:hidden;
+                                     text-overflow:ellipsis; white-space:nowrap;
+                                     color:#e3a15c; font-size:12px; font-weight:600; }
+  .thinking summary .think-preview:empty { display:none; }
+  .thinking[open] .think-preview { display:none; }
+  .thinking summary .msgtime { margin-left:auto; color:#66748a; font:10px/1.4 Consolas, "Courier New", monospace; }
+  .thinking pre { margin:0; padding:0 10px 9px; white-space:pre-wrap; word-break:break-word;
+                  max-height:220px; overflow:auto; color:#aab4c4; font:12px/1.55 Consolas, monospace; }
+  .boot-mask { position:fixed; inset:0; z-index:9999; background:#0a0d12;
+               display:flex; flex-direction:column; align-items:center; justify-content:center;
+               gap:14px; color:var(--muted); font-size:13px; transition:opacity .22s ease; }
+  .boot-mask.hide { opacity:0; pointer-events:none; }
+  .boot-status { color:var(--fg); font-size:14px; }
+  .boot-progress { color:var(--muted); font-size:12px; }
+  .boot-skip { margin-top:4px; padding:5px 14px; border:1px solid #35465e;
+               border-radius:7px; background:#111a26; color:#9fb8d8; font:inherit;
+               font-size:12px; cursor:pointer; }
+  .boot-skip:hover { border-color:#5b8dff; color:#d7e6ff; }
+  .envragdatasets { margin:-4px 0 10px 110px; line-height:1.5; white-space:normal; }
+  .boot-spinner { width:30px; height:30px; border:3px solid #263244; border-top-color:#5b8dff;
+                  border-radius:50%; animation:boot-spin .8s linear infinite; }
+  @keyframes boot-spin { to { transform:rotate(360deg); } }
+  .envfields { display:flex; flex-direction:column; gap:8px; margin:2px 0 10px; }
+  .envhelp { margin:0 0 12px; line-height:1.6; }
+  .envfield { display:flex; align-items:center; gap:9px; flex-wrap:wrap; }
+  .envfield .k { flex:0 0 110px; color:var(--muted); }
+  .envfield input[type="text"] { min-width:200px; }
+  .envfield select { min-width:170px; }
+  /* MCP 配置页的命令/参数/工作目录等文本框要占满整行剩余宽度。 */
+  #mcp .envfield .k { flex:0 0 90px; }
+  #mcp .envfield input[type="text"] {
+    flex:1 1 auto; width:auto; min-width:200px; max-width:none;
+    box-sizing:border-box; }
+  #mcp .envfield select {
+    width:220px; max-width:100%; min-width:0; flex:0 1 220px; }
+  .mcp-http { display:none; }
+  .ollama-url { width:min(360px,32vw); min-width:200px; font-family:Consolas, monospace;
+                font-size:12px; }
+  .torch-driver { display:inline-flex; align-items:center; gap:5px; }
+  .torch-prefix { color:#8fa3bf; font:12px Consolas, monospace; padding:0 1px; }
+  .envfield .installed { flex:1 1 220px; min-width:0; color:var(--muted);
+                          overflow-x:auto; white-space:nowrap; }
+  .envfield .installed.pending { color:var(--fg); }
+  .envfield .installed.ok { color:var(--ok); }
+  .envfield .installed.missing { color:var(--err); }
+  .envfield.actions { margin-top:4px; }
+  #envLog.xterm-log { flex:1 1 0; min-height:0; }

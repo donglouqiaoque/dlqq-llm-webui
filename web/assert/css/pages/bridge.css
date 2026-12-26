@@ -1,0 +1,16 @@
+  .embedlist { overflow:auto; display:flex; flex-direction:column; gap:8px;
+               padding:2px 2px 10px; scrollbar-width:thin; scrollbar-color:#43546d transparent; }
+  .embedlist::-webkit-scrollbar { width:8px; }
+  .embedlist::-webkit-scrollbar-track { background:#0a0f16; border-radius:999px; }
+  .embedlist::-webkit-scrollbar-thumb { background:linear-gradient(180deg, #40536e, #5a708e);
+                                         border:2px solid #0a0f16; border-radius:999px; }
+  .embedcard { border:1px solid var(--line); border-radius:10px; background:#121820;
+               padding:10px 12px; }
+  .embedcard .etop { display:flex; align-items:center; gap:10px; margin-bottom:5px; }
+  .embedcard .emodel { color:#cfdcff; font:12px Consolas, monospace; }
+  .embedcard .etime { margin-left:auto; color:var(--muted); font-size:11px; }
+  .embedcard .emeta { color:var(--muted); font-size:12px; margin-bottom:6px; }
+  .embedcard .einput { color:#d7deea; font-size:13px; line-height:1.55;
+                       white-space:pre-wrap; word-break:break-word; margin-bottom:6px; }
+  .embedcard .einput::before { content:"输入："; color:var(--muted); }
+  .embedcard .thinking { margin:6px 0 0; }

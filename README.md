@@ -17,7 +17,7 @@
 - **本地模型**支持字符级 GPT-2 从零训练、对话与采样。独立的「微调」页可对本机 HF 与 Ollama / GGUF 文本底座执行全量或 LoRA 微调。
 - **Agent / QQ**：Agent 支持内置工具、MCP 工具和 RAGFlow 知识库检索；QQ 官方机器人支持群聊/私聊、图片、引用、回复策略和指令键盘。
 - **外部模型**：接入 OpenAI 兼容 API、Ollama 和 Codex CLI；提供 OpenAI 兼容桥接服务，可接 DSH 等客户端。
-- **工程能力**：WebUI 十五个标签页、项目内置 Python、环境检测与安装、MCP/RAG 配置、权重 SHA-256 签名和发行包构建。
+- **工程能力**：WebUI 十六个标签页、项目内置 Python、环境检测与安装、MCP/RAG 配置、权重 SHA-256 签名和发行包构建。
 
 **项目沿革**：本项目由 `dlqq-llm` 仓库迁移至此，随后更名为 **`dlqq-llm-train`**；旧仓库已删除并重建，当前仓库为新仓库，提交历史从零开始；开源许可证由 Apache 2.0 调整为 MIT。项目现已扩展为综合性本地 AI 工程，并进一步更名为 **`dlqq-llm-webui`**。
 
@@ -61,7 +61,7 @@
 每个实例使用独立的端口。将鼠标停在托盘图标上可以查看端口和启动器路径。
 同一项目目录下的多份 EXE 仍会共享项目数据，需要隔离数据时请使用不同的项目目录。
 
-页面共有十五个标签页。
+页面共有十六个标签页。
 
 | 标签 | 用途 |
 |---|---|
@@ -160,7 +160,8 @@ script\make_release\make_release_env.ps1
 ```
 
 加 `-AuditOnly` 可在编译和打包前只读检查当前环境、许可文件和离线工作流。
-它与 `-VerifyOnly` 都会运行 `script/make_runtime/check_workflows.py`。测试用模拟响应和内存中的训练步骤验证编排，
+它与 `-VerifyOnly` 都会运行 `script/make_runtime/check_workflows.py`。离线检查会核对首页引用的自有脚本和样式，逐一验证静态路由返回的内容与源文件一致。
+测试还会用模拟响应和内存中的训练步骤验证编排，
 覆盖流式事件、工具次序、插话、停止恢复、上下文压缩、检索、桥接、字符对话和续训调度。
 已安装 NumPy 时还会检查内存中的问答掩码、长回答切分、分组采样与断点一致性。测试不会启动服务、访问供应商、读取真实语料或训练模型。
 打包时仅复制依赖清单中各包登记的文件，在精简环境中再校验依赖、运行工作流测试和检查版权材料。
@@ -815,32 +816,23 @@ code\                   Python 后端，按功能分包
   bridge\               OpenAI 兼容桥接服务（http_server.py）和上游转发
   storage\              会话、附件、DSH 导入、缓存管理和数据迁移
 web\                    前端页面（由 webui.py 托管）
-  index.html            十五个标签：训练 / 对话 / Agent / QQ / API / CLI / 服务 / 环境 / 配置 / 缓存管理 / 数据迁移 / 签名 / MCP / RAG / 版权鸣谢；
-                        只保留 HTML 结构，样式和脚本全部外置
-  assert\
-    css\
-      app.css           主样式
-      markdown.css      聊天消息 Markdown 样式（自有）
-      theme.css         浅色主题覆盖样式（自有）
+  index.html            十六个标签页的页面结构、首次绘制主题和资源加载顺序
+  assert\               项目自有前端资源
     js\
-      markdown.js       Markdown/LaTeX 渲染封装（自有，使用 libs 里的库）
-      core.js           基础工具、页签、训练终端及训练和微调共用的日志回放
-      training.js       训练表单、启停、预检、进度和损失曲线
-      finetune.js       微调配置、本地模型选择及实时指标
-      credits.js        WebUI、MCP 版权选项卡与许可文件查看器
-      sessions.js       会话/工作区打开、保存、删除、移动和附件
-      composer.js       输入区控件、浮层、MCP 面板和配置表单
-      models.js         模型能力配置、上下文标签和工具渲染辅助
-      agent-timeline.js Agent 时间线、工具卡片、注入/插话和步骤恢复
-      agent-chat.js     Agent 新建、压缩、发送、思考与 usage 状态
-      settings.js       对话后端、环境、配置、签名和 SSE 事件绑定
-      cache.js          缓存管理页
-      migration.js      数据迁移与操作预览
-      rag.js            RAGFlow 配置、工作流、检索测试和流程日志
-      qq.js             QQ 机器人配置、启停、会话和运行日志
-      permissions.js    Agent / QQ 共用的工作区权限按钮和弹窗
-      theme.js          主题切换、系统主题监听和终端配色
-      main.js           Chat 界面、启动初始化和运行状态同步
+      app\              启动、页签、全局状态、主题、控件绑定与 SSE 事件
+      shared\           共享会话列表、输入区、附件、Markdown、消息操作和用量统计
+      chat\             普通对话的模型切换、消息显示与发送
+      agent\            Agent 轮次、时间线、排队与插话、工具选择及结果展示
+      qq\               QQ 机器人配置、工作区、会话、消息历史、模型和日志
+      providers\        API 与 CLI 模型设置、模型选择器、思考等级及 CLI 日志
+      tools\            MCP 配置、工作区权限与 RAGFlow 检索
+      training\         从零训练、微调和共用日志回放
+      storage\          缓存管理与跨工程数据迁移
+      system\           环境、配置、桥接服务、权重签名和版权鸣谢
+    css\
+      base\             全局布局、控件、弹窗、状态提示与主题
+      conversation\     对话、Agent、QQ、输入区、Markdown 和窄屏布局
+      pages\            训练与微调、模型、桥接、系统、缓存、迁移和 RAG 页面样式
   libs\                 本地第三方前端库：xterm.js / marked / DOMPurify / KaTeX
 properties\train\       四个训练配置
 properties\finetune\    微调配置，含 local_lora.properties
