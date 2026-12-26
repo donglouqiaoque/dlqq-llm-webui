@@ -16,57 +16,50 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, unquote
 
-import common
-import cli_client
-import cli_logs
-import agent_tools
-from llm_models import ApiChatModel, CliChatModel, OllamaChatModel, complete
-import ollama_client as ollama
-import mcp_client
-import openai_client
-import ragflow_client
-import qq_service
-
-import cache_layout
-from qq_workspaces import QQ_SPACES
-from webui_state import (
-    DSH_IMPORT_MAX_ZIP, DSH_MEDIA_PREFIX, HUB, LOGO_PATH, LOGO_PNG_PATH, ROOT, SESSION_STORE,
-    STATE, WEB_DIR, ensure_cache_dir,
+from agent.agent_service import AgentService
+from agent.webui_agent import (
+    _agent_cancel, _agent_steer, _override_int, agent_models, apply_model_overrides,
+    augment_ollama_models, detect_openai_apis, find_openai_api, list_chat_configs, list_configs,
+    list_corpora, list_models, list_service_configs, load_openai_apis, load_openai_status,
+    parse_openai_model, public_openai_api, save_model_override, save_openai_apis, save_openai_status,
 )
-from webui_sessions import (
+from chat.chat_service import ChatService
+from core import cache_layout, common
+from finetuning import webui_finetune
+from finetuning.finetune_sources import EXTENSIONS, missing_packages, parse_settings
+from llm.llm_models import ApiChatModel, CliChatModel, OllamaChatModel, complete
+from providers import cli_client, cli_logs, ollama_client as ollama, openai_client
+from qq import qq_service
+from qq.qq_workspaces import QQ_SPACES
+from rag import ragflow_client
+from storage import webui_cache, webui_migration
+from storage.webui_dsh import import_dsh_session_archive
+from storage.webui_sessions import (
     _agent_session_running, _dsh_media_file, _session_id, _session_public_meta, add_workspace,
     agent_checkpoint_status, apply_generated_title, default_workspace, delete_session,
     delete_workspace, list_sessions, load_session, load_workspace_registry, move_session,
     pick_workspace_folder, rename_session, rename_workspace, resolve_attachment,
     save_attachment, save_session, session_history_page,
 )
-from webui_mcp import (
+from tools import agent_tools, mcp_client, webui_permissions as permissions
+from tools.webui_mcp import (
     _mcp_public_tools, _mcp_signature, _mcp_start_reconnect, _mcp_status_one,
     _normalize_mcp_server, detect_mcp_servers, find_mcp_server, find_mcp_status,
     load_mcp_servers, load_mcp_status, mcp_update_status, save_mcp_servers,
     save_mcp_status, start_mcp_client, stop_mcp_client,
 )
-from webui_agent import (
-    _agent_cancel, _agent_steer, _override_int, agent_models, apply_model_overrides,
-    augment_ollama_models, detect_openai_apis, find_openai_api, list_chat_configs, list_configs,
-    list_corpora, list_models, list_service_configs, load_openai_apis, load_openai_status,
-    parse_openai_model, public_openai_api, save_model_override, save_openai_apis, save_openai_status,
-)
-from webui_runtime import (
+from training import webui_training
+from web.webui_credits import credits
+from web.webui_runtime import (
     CHAT_LOCK, CHAT_TIMEOUT, CHAT_WORKER, PROBE_CACHE, VERIFIED, _stop_worker, detect_nvidia, detect_system_chip,
     ensure_worker, latest_versions, port_in_use, probe_python, recommend_torch, remember_verified,
     raw_publisher, spawn, tail_env_log_raw, train_log, verified_info,
 )
-from webui_dsh import import_dsh_session_archive
-from webui_credits import credits
-import webui_migration
-import webui_cache
-import webui_finetune
-import webui_training
-from finetune_sources import EXTENSIONS, missing_packages, parse_settings
-import webui_permissions as permissions
-from agent_service import AgentService
-from chat_service import ChatService
+from web.webui_state import (
+    BRIDGE_SCRIPT, CHAT_WORKER_SCRIPT, DSH_IMPORT_MAX_ZIP, DSH_MEDIA_PREFIX, ENV_INSTALL_SCRIPT,
+    HUB, LOGO_PATH, LOGO_PNG_PATH, ROOT, SESSION_STORE, SIGN_SCRIPT, STATE, TRAIN_SCRIPT, WEB_DIR,
+    ensure_cache_dir,
+)
 
 
 def _app_version_info():
@@ -194,7 +187,7 @@ def _title_via_local(config_name, prompt, timeout=90):
     child = None
     try:
         child = spawn(
-            [py, os.path.join(ROOT, "code", "chat_worker.py"),
+            [py, CHAT_WORKER_SCRIPT,
              "--config", config_name, "--parent-pid", str(os.getpid())],
             log_name="chat/title.log", on_line=on_line, stdin_pipe=True)
         deadline = time.time() + timeout
@@ -1195,7 +1188,7 @@ class Handler(BaseHTTPRequestHandler):
                     self._json({"ok": True, "restarting": True, **data})
                 finally:
                     # 客户端断开也必须重新加载已迁入的配置和工作区。
-                    from webui_main import schedule_restart
+                    from web.webui_main import schedule_restart
                     schedule_restart()
             elif path == "/api/sign":
                 self._sign(body)
@@ -1285,7 +1278,7 @@ class Handler(BaseHTTPRequestHandler):
         if body.get("finetune_only") is True:
             if not missing_packages(EXTENSIONS):
                 return self._json({"ok": True, "skipped": True, "message": "微调扩展已安装"})
-            args = [py, os.path.join(ROOT, "code", "env_install.py"), "--finetune-only"]
+            args = [py, ENV_INSTALL_SCRIPT, "--finetune-only"]
             return self._spawn_install(args, body)
         raw_index = body.get("torch_index")
         index = "auto" if raw_index is None else str(raw_index).strip()
@@ -1343,7 +1336,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"ok": True, "skipped": True,
                                "message": "已安装，无需重复安装"})
 
-        args = [py, os.path.join(ROOT, "code", "env_install.py"),
+        args = [py, ENV_INSTALL_SCRIPT,
                 "--torch-index", index]
         if skip_torch:
             args.append("--skip-torch")
@@ -1387,7 +1380,7 @@ class Handler(BaseHTTPRequestHandler):
         name = os.path.splitext(os.path.basename(p))[0]
         py = _training_python()
         log_name = f"train/{name}-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1000000000:09d}.log"
-        args = [py, os.path.join(ROOT, "code", "train.py"),
+        args = [py, TRAIN_SCRIPT,
                 "--config", os.path.relpath(p, ROOT), "--parent-pid", str(os.getpid())]
         if type(body.get("resume", False)) is not bool:
             return self._err(400, "resume 只能为布尔值")
@@ -1549,7 +1542,7 @@ class Handler(BaseHTTPRequestHandler):
             known = {"info": info}
         if not known["info"].get("torch") or not known["info"].get("transformers"):
             return self._err(400, "项目 Python 缺少 torch / transformers；请先在「环境」页安装训练依赖")
-        args = [py, os.path.join(ROOT, "code", "http_server.py"),
+        args = [py, BRIDGE_SCRIPT,
                 "--port", str(port), "--events", "--parent-pid", str(os.getpid()),
                 "--ollama-url", ollama.base_url()]
         for name in local_targets:
@@ -1816,7 +1809,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _sign(self, body):
         mode = "verify" if (body.get("mode") == "verify") else "compute"
-        args = [sys.executable, os.path.join(ROOT, "code", "model_signature.py"),
+        args = [sys.executable, SIGN_SCRIPT,
                 "--mode", mode, "--parent-pid", str(os.getpid())]
         one = (body.get("file") or "").strip()
         if one:

@@ -172,8 +172,8 @@ script\make_release\make_release_env.ps1
   `model\chat_demo`、`res\chat_demo` 和许可证；不包含 README（仓库文档不随安装包分发）；
 - `zip\`：`*-win-x86_64-bin.tar.xz`（没有 `tar.exe` 时回退 zip）；
 - `exe\`：Inno Setup 安装包（找不到 `ISCC.exe` 时用 `-Iscc <路径>` 指定），默认安装到
-  `D:\Soft\dlqq\dlw\<版本号>`；卸载时会额外清理运行时生成的
-  `code\__pycache__` / `code\web\__pycache__`，并弹出「保留 / 删除 / 取消」选择：
+  `D:\Soft\dlqq\dlw\<版本号>`。卸载时会清理 `code\` 和各 Python 包里的
+  `__pycache__`，并弹出「保留 / 删除 / 取消」窗口。
   选择「保留」保留 `.cache` / `model` / `res` / Agent 工作区，选择「删除」连同这些用户数据一起删除；
 - `.release\.iss_files\`：由 `script\make_release\installer.iss.template` 生成的 Inno Setup
   脚本；模板是中文界面文本的唯一来源，`make_release_env.ps1` 保持纯 ASCII；
@@ -285,7 +285,7 @@ LangGraph 依次准备语料、构造随机模型、按需恢复断点、分段�
 
 结果写入新的 `model/finetune/<输出名称>/`，已有目录禁止覆盖。完整 HF 结果含模型、分词器和 `finetune.json`。标准分词器的完整结果另带 `Modelfile`，支持该架构的 Ollama 可以在输出目录运行 `ollama create my-tuned -f Modelfile`，见 [Ollama 导入说明](https://docs.ollama.com/import)。项目字符模型保留 `chars.json`。LoRA 适配器需配合原底座使用，GGUF 来源要先用相同文件加载解量化底座。对话和桥接服务的本地字符模型列表继续读取训练配置，通用 HF 输出不会自动加入该列表。
 
-只检查配置和工作流时，在项目根目录运行 `.runtime\python\python.exe code\finetune.py --config properties\finetune\local_lora.properties --check-config`。
+只检查配置和工作流时，在项目根目录运行 `.runtime\python\python.exe code\finetuning\finetune.py --config properties\finetune\local_lora.properties --check-config`。
 
 ## 跟模型对话
 
@@ -681,7 +681,7 @@ REM 双击 .runtime\start.exe，在「对话」页选 dlqq_poem
 - 输入一句诗 → 接着往下续；
 - 直接输入一段现代诗的句子 → 按现代诗的断行风格续写。
 
-`chat.py` 会读取模型配置里的 `chat_mode=false`，直接按输入文本续写。
+`code\chat\chat.py` 会读取模型配置里的 `chat_mode=false`，直接按输入文本续写。
 
 采样参数也放在 `properties\train\dlqq_poem.properties` 里，改完**不用重训**就生效：
 
@@ -704,7 +704,7 @@ chat_max_new=160
 
 训练启动后，日志显示设备和所选精度。环境页列出检测到的加速器。
 
-设备选择由 `code\device_utils.py` 统一完成，顺序为：
+`code\core\device_utils.py` 按以下顺序选择设备。
 
 ```text
 cuda（NVIDIA CUDA 或 AMD ROCm）
@@ -797,70 +797,23 @@ script\                 源码构建脚本（构建入口、运行时、发行�
   default_workspace\    Agent 默认工作区
 licenses\               随包第三方许可证文本，以及未随包分发的参考实现许可证
 .release\               发行包输出（bin / zip / exe / .iss_files，不进版本库）
-code\                   所有 Python
-  config\version.json   project_name / version（打开发行包时读取）
-  webui.py              本地 Web 服务入口：设置模块路径并调用 main
-  web\                  WebUI 实现模块
-    webui_main.py       端口绑定、HTTP 服务和退出清理
-    webui_server.py     HTTP Handler 与全部 API/SSE 路由
-    webui_training.py   训练参数、语料与断点预检、进程状态
-    webui_finetune.py   微调预检、进程、状态与日志
-    webui_state.py      共享路径、锁、运行时状态和 SSE Hub
-    webui_sessions.py   会话、工作区、附件、历史与 DSH 媒体辅助
-    webui_migration.py  跨工程扫描、预览、工作区映射与迁移
-    migration_transfer.py 文件组暂存、校验、回滚与源文件清理
-    session_store.py    会话分文件存储、升级和中断恢复
-    webui_cache.py      占用统计、清理预览和保留策略
-    webui_mcp.py        MCP 配置、状态、重连和健康监控
-    webui_permissions.py  Agent / QQ 工作区权限查询、变更与内置工具校验
-    webui_openai_tools.py 官方 OpenAI 大工具目录的本地检索
-    webui_agent.py      模型配置、上下文计量、用量、注入与运行时插话
-    agent_service.py    Agent 和 QQ 的轮次入口
-    agent_history.py    模型历史、注入、插话和检查点
-    agent_model.py      对话、Agent 和 QQ 的模型路由、参数与重试中间件
-    agent_catalog.py    工具目录、权限和执行
-    chat_service.py     对话轮次、联网工具和历史前缀复用
-    chat_context.py     对话注入基线和联网工具发现
-    context_workflow.py 上下文裁剪、分段摘要和预算复核子图
-    webui_credits.py    按组件读取许可证和版权声明
-    webui_dsh.py        DSH v4 会话 ZIP 导入
-    qq_service.py       QQ 服务配置、Agent 调用和运行日志
-    webui_runtime.py    子进程、训练日志和环境探测
-  dsh_session_import.py DSH v4 会话 ZIP 解析：展示历史、surface 模型历史、媒体映射
-  env_install.py        用项目 Python 安装训练 / 对话依赖
-  train.py              训练参数、命令行和 LangGraph 训练图
-  training_records.py   正文、问答和多轮样本的解析与分组
-  training_data.py      字符表、索引缓存、训练窗口和评估对照
-  training_checkpoint.py  从零训练来源、续训校验和存档保留
-  training_engine.py    PyTorch 更新、评估、存档和预览
-  character_dialog.py   训练、预览、本地对话和桥接共用的角色、历史与结束符
-  finetune.py           微调命令行、参数校验和 LangGraph 微调图
-  finetune_sources.py   配置、依赖检查、HF 目录和 Ollama 清单解析
-  finetune_data.py      文本切片、对话模板、回答掩码和批次填充
-  finetune_engine.py    本地模型加载、全量和 LoRA 微调、结果导出
-  chat.py               对话核心：ChatSession（加载 / 流式回复 / 改参数）
-  chat_worker.py        对话子进程：常驻 ChatSession，stdin/stdout 走 JSON 行
-  http_server.py        OpenAI 兼容桥接服务和 HTTP 响应
-  bridge_chain.py       透明转发链和 Embeddings 适配
-  ollama_client.py      Ollama 能力探测、对话和向量协议
-  openai_client.py      OpenAI 兼容 API 客户端（Base URL / 环境变量 Key / SSE / embeddings）
-  openai_models.py      OpenAI 官方模型规格和接口选择
-  openai_responses.py   Responses 请求、工具续跑和流式输出适配
-  mcp_client.py         MCP 客户端（STDIO / Streamable HTTP / 工具 schema）
-  agent_tools.py        Agent 内置工具（本机图片读取、RAGFlow 知识库列表 / 检索）
-  agent_workflow.py     共用 LangGraph 轮次图和事件流
-  llm_models.py         LangChain API、CLI、Ollama 和字符级聊天模型
-  llm_messages.py       模型消息、工具参数校验和协议转换
-  llm_tools.py          结构化工具、MCP 结果和串行 ToolNode
-  turn_checkpoint.py    LangGraph 检查点和子图隔离
-  rag_workflow.py       RAGFlow 检索与重排图
-  rag_prompts.py        LangChain 提示链和结构化结果校验
-  qq_client.py          QQ 官方机器人 WebSocket / REST 客户端（websockets）
-  ragflow_client.py     RAGFlow 客户端和 LangChain 文档检索器
-  common.py             find_root / properties 保序读写 / 父进程看门狗 / 隐藏目录
-  cache_layout.py       应用数据路径、旧目录升级和训练指纹
-  model.py              GPT-2 封装（transformers）
-  model_signature.py    权重 SHA-256 签名（只依赖标准库）
+code\                   Python 后端，按功能分包
+  webui.py              启动器调用的 WebUI 入口
+  config\version.json   项目名和版本号
+  web\                  HTTP 服务、API 路由、共享状态、子进程、日志和版权信息
+  core\                 工程路径、配置读写、缓存布局、设备检测和依赖安装
+  local_model\          字符级 GPT-2、对话模板和权重签名
+  training\             从零训练、语料索引、断点和训练页（train.py）
+  finetuning\           本地 HF / Ollama 底座、微调和微调页（finetune.py）
+  chat\                 对话页、上下文、字符模型对话与常驻进程（chat_worker.py）
+  agent\                Agent 轮次、历史注入、模型路由和工具执行
+  qq\                   QQ 机器人协议、消息处理和工作区
+  llm\                  LangChain 模型与消息、LangGraph 轮次图、上下文压缩和检查点
+  providers\            OpenAI 兼容 API、Ollama、CLI 客户端及 CLI 日志
+  tools\                内置工具、MCP 客户端、权限和工具检索
+  rag\                  RAGFlow 连接、检索工作流和提示模板
+  bridge\               OpenAI 兼容桥接服务（http_server.py）和上游转发
+  storage\              会话、附件、DSH 导入、缓存管理和数据迁移
 web\                    前端页面（由 webui.py 托管）
   index.html            十五个标签：训练 / 对话 / Agent / QQ / API / CLI / 服务 / 环境 / 配置 / 缓存管理 / 数据迁移 / 签名 / MCP / RAG / 版权鸣谢；
                         只保留 HTML 结构，样式和脚本全部外置
@@ -901,7 +854,7 @@ THIRD-PARTY-NOTICES.txt  WebUI 的版权声明、设计和协议参考及 MCP �
 licenses\               WebUI 依赖的许可文本和源代码说明
 ```
 
-- 工程根目录靠「向上找到含 `code\train.py` 的那一级」定位，整个目录搬到哪都能跑；
+- 程序通过 `code\webui.py` 定位工程根目录。移动整个工程时保留目录结构即可。
 - 模型 id = 目录名：`model\chat_demo\` 的 id 就是 `chat_demo`。
 - 续训目录 `model\<名字>\checkpoint-<step>\` 包含 `config.json`、`model.safetensors`、`chars.json`、
   `meta.json`、`optimizer.pt`、`scheduler.pt`、`rng_state.pth` 和 `trainer_state.json`。同名冲突时加后缀。

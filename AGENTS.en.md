@@ -14,9 +14,9 @@
 
 ## 1. Hard rules
 
-Startup and manual detection use `GET /api/cli` to check executable discovery, login and model catalogs. Register providers in `code/cli_client.py`. Model menus share the cached catalog, display `Provider/Model display name（CLI）`, and route by `cli:<provider>/<model ID>`. Codex receives the selected ID through `exec --model`. Legacy `cli:codex` sessions retain their default model. Chat uses `/api/chat`, while the Agent endpoint `/api/agent/chat` and QQ share the in-process `AgentService`. The bridge also exposes detected CLI models.
+Startup and manual detection use `GET /api/cli` to check executable discovery, login and model catalogs. Register providers in `code/providers/cli_client.py`. Model menus share the cached catalog, display `Provider/Model display name（CLI）`, and route by `cli:<provider>/<model ID>`. Codex receives the selected ID through `exec --model`. Legacy `cli:codex` sessions retain their default model. Chat uses `/api/chat`, while the Agent endpoint `/api/agent/chat` and QQ share the in-process `AgentService`. The bridge also exposes detected CLI models.
 
-Each CLI invocation has its own in-memory log in `code/cli_logs.py`. Generation and catalog discovery decode UTF-8 incrementally, preserving carriage returns, backspaces and ANSI sequences. Login checks record the result. Standard input stays out of the log. The local console pages through `GET /api/cli/logs` by call ID and character cursor and replays the stream in xterm. Keep active calls and the latest 24 finished calls, with up to 1,048,576 characters per call.
+Each CLI invocation has its own in-memory log in `code/providers/cli_logs.py`. Generation and catalog discovery decode UTF-8 incrementally, preserving carriage returns, backspaces and ANSI sequences. Login checks record the result. Standard input stays out of the log. The local console pages through `GET /api/cli/logs` by call ID and character cursor and replays the stream in xterm. Keep active calls and the latest 24 finished calls, with up to 1,048,576 characters per call.
 
 `_codex_reply` keeps `--ignore-user-config` and the existing Codex login. It passes `-c features.respect_system_proxy=true` to each generation process. The built-in Codex provider selects the endpoint for the active sign-in method and manages WebSocket connections and HTTP fallback. Log only the proxy policy and omit proxy addresses and credentials. Named models use `model_catalog_json` with the full bundled catalog read from the same executable during detection. Legacy default-model sessions keep CLI model selection.
 
@@ -25,14 +25,14 @@ Each CLI invocation has its own in-memory log in `code/cli_logs.py`. Generation 
    inventory for every bundled change, and verify the release environment.
    Keep frontend dependencies and fonts under `web/libs/` with their original licenses and
    notices. Load resources locally so the interface works offline without a CDN.
-2. **Separate training from local fine-tuning.** New training in `code/train.py` must initialize
-   `GPT2LMHeadModel` randomly from `GPT2Config(...)`. `code/training_data.py` counts characters on the
+2. **Separate training from local fine-tuning.** New training in `code/training/train.py` must initialize
+   `GPT2LMHeadModel` randomly from `GPT2Config(...)`. `code/training/training_data.py` counts characters on the
    training split only. Never use external weights, pretrained vocabularies, third-party tokenizers,
    external answer generation or corpus lookup here. Resume requires the current scratch run's complete
    checkpoint. Character chat and the bridge load only the project's own standard directories.
    `ollama_client.py` continues to forward inference requests only.
 
-   **Only the dedicated fine-tuning entry point** `code/finetune.py` may load user-selected local HF
+   **Only the dedicated fine-tuning entry point** `code/finetuning/finetune.py` may load user-selected local HF
    causal models (including character models) or single-file Ollama GGUF bases and their tokenizers.
    Keep offline loading, `local_files_only=True`, `trust_remote_code=False` and `weights_only=True`.
    Never pull or modify the base. Export a complete model or a LoRA adapter to a new
@@ -160,71 +160,87 @@ script/                 source build scripts
   mingw64/              MinGW-w64 used to build start.exe (build output)
 .release/               release output (bin / zip / exe / .iss_files, not in git)
 licenses/               bundled third-party license texts and licenses of non-distributed reference implementations
-code/                   all Python
-  config/version.json   project_name / version (read by the release script)
-  webui.py              local web service entry: sets module path and calls main
-  web/                  WebUI implementation modules
-    webui_main.py       port binding, HTTP service and shutdown cleanup
-    webui_server.py     HTTP Handler and all API/SSE routes
-    webui_state.py      shared paths, locks, runtime state, and SSE Hub
-    webui_training.py   training settings, corpus and checkpoint checks, process status
-    webui_finetune.py   fine-tuning checks, child process, status and logs
-    webui_sessions.py   sessions, workspaces, attachments, history, DSH media helpers
-    session_store.py    split sessions, commit recovery and legacy conversion
-    webui_cache.py      inventory, cleanup allowlist and retention policies
-    webui_mcp.py        MCP config, status, reconnect, and health monitoring
-    webui_permissions.py  Agent / QQ workspace permissions and built-in tool checks
-    webui_openai_tools.py Local search for large OpenAI tool catalogs
-    webui_agent.py      model settings, token estimates, usage, injection and steering
-    agent_service.py    Agent and QQ turn entry points
-    agent_history.py    model history, injection, steering and checkpoints
-    agent_model.py      model routing, settings and retry middleware for Chat, Agent and QQ
-    agent_catalog.py    tool discovery, permissions and execution
+code/                   Python backend source root
+  webui.py              Launcher entry point, loads web.webui_main
+  config/version.json   Project name and version
+  web/                  Local console
+    webui_main.py       Port binding, HTTP server, restart and shutdown
+    webui_server.py     HTTP handler and API/SSE routes
+    webui_state.py      Entry paths, shared locks, state and SSE hub
+    webui_runtime.py    Processes, logs, device and environment probes
+    webui_credits.py    Component licenses and copyright notices
+  core/                 Infrastructure
+    common.py           Project root, settings, paths, watchdog and hidden folders
+    cache_layout.py     Storage paths, layout upgrades and training fingerprints
+    device_utils.py     Device detection and selection across backends
+    env_install.py      Training dependencies and fine-tuning extensions for project Python
+  local_model/          Character model and signatures
+    model.py            GPT-2 wrapper
+    character_dialog.py Dialogue template, history trimming, sampling and decoding
+    model_signature.py  SHA-256 weight signatures and verification using the standard library
+  training/             Training from scratch
+    train.py            Settings validation, arguments and LangGraph training graph
+    training_records.py Text, Q&A and multi-turn parsing and grouping
+    training_data.py    Vocabulary, index cache, training windows and evaluation controls
+    training_checkpoint.py  Resume validation and checkpoint retention
+    training_engine.py  PyTorch updates, evaluation, checkpoints and previews
+    webui_training.py   Form, corpus and checkpoint preflight, process status
+  finetuning/           Local fine-tuning
+    finetune.py         Settings validation, arguments and LangGraph fine-tuning graph
+    finetune_sources.py Settings, dependencies, HF directories and Ollama manifests
+    finetune_data.py    Text windows, chat templates, answer masks and batch padding
+    finetune_engine.py  Base loading, full and LoRA fine-tuning, export
+    webui_finetune.py   Preflight, processes, status and logs
+  chat/                 Chat tab and local inference
+    chat.py             ChatSession loading, settings and streaming
+    chat_worker.py      Persistent character model with a JSON lines protocol
     chat_service.py     Chat turns, web tools and history prefix reuse
-    chat_context.py     Chat injection baseline and web tool discovery
-    context_workflow.py history pruning, incremental summaries and budget verification
-    webui_credits.py    licenses and notices by component
+    chat_context.py     Context baseline and web tool discovery
+  agent/                Agent turns and tool execution
+    agent_service.py    Shared Agent and QQ turn entry point
+    agent_history.py    History, injection, steering and checkpoints
+    agent_model.py      Model routing, parameters and retries for Chat, Agent and QQ
+    agent_catalog.py    Tool catalog, permissions and execution
+    webui_agent.py      Model settings, context accounting, usage, injection and steering
+  qq/                   QQ bot
+    qq_client.py        Official WebSocket gateway and REST client
+    qq_service.py       Settings, messages, commands, Agent calls and logs
+    qq_workspaces.py    Group and direct chat workspace and session registry
+  llm/                  Shared model interfaces and workflows
+    llm_models.py       LangChain API, CLI, Ollama and character models
+    llm_messages.py     Messages, tool argument validation and protocol conversion
+    llm_tools.py        Structured tools, MCP results and serial ToolNode
+    agent_workflow.py   Shared LangGraph turn graph and event stream
+    context_workflow.py Context pruning, segmented summaries and budget checks
+    turn_checkpoint.py  LangGraph checkpoints and subgraph isolation
+  providers/            Provider protocols and CLI
+    openai_client.py    OpenAI-compatible client
+    openai_models.py    Official model capabilities and endpoint selection
+    openai_responses.py Responses requests, tool continuation and streaming
+    ollama_client.py    Ollama capability detection, chat and embeddings
+    cli_client.py       CLI registration, model detection and calls
+    cli_logs.py         Per-invocation terminal logs and cursors
+  tools/                Tool access and permissions
+    agent_tools.py      Built-in image reading and RAGFlow tools
+    mcp_client.py       STDIO / Streamable HTTP, tool definitions and calls
+    webui_mcp.py        MCP settings, status, reconnects and health checks
+    webui_permissions.py  Workspace permission queries, changes and built-in tool checks
+    webui_openai_tools.py Local search over large catalogs for official OpenAI models
+  rag/                  Retrieval and reranking
+    ragflow_client.py   RAGFlow client and LangChain retriever
+    rag_workflow.py     Retrieval and reranking graph
+    rag_prompts.py      LangChain prompt chains and structured result validation
+  bridge/               OpenAI-compatible bridge
+    http_server.py      HTTP service and responses
+    bridge_chain.py     Transparent forwarding and embeddings adapter
+  storage/              Sessions, cache and migration
+    webui_sessions.py   Sessions, workspaces, attachments, history and DSH media
+    session_store.py    Split session files, transaction recovery and upgrades
+    dsh_session_import.py  DSH v4 history, model messages and media parsing
     webui_dsh.py        DSH v4 session ZIP import
-    qq_service.py       QQ service config, Agent calls and runtime logs
-    webui_migration.py  current and 0.1.0 inventory, preview, session and workspace mapping
-    migration_transfer.py file group staging, verification, rollback and cleanup
-    webui_runtime.py    child processes, training logs, environment probing
-  dsh_session_import.py DSH v4 ZIP parser: display history, folded surface model history, media map
-  env_install.py        install training dependencies or fine-tuning extensions
-  train.py              settings, CLI and LangGraph training graph
-  training_records.py   parse and group text, Q&A and multi-turn records
-  training_data.py      vocabulary, indexed cache, training windows and evaluation controls
-  training_checkpoint.py  scratch run identity, resume checks and retention
-  training_engine.py    PyTorch updates, evaluation, checkpoints and preview
-  character_dialog.py   shared roles, history and termination for training, preview, chat and bridge
-  finetune.py           CLI, validation and LangGraph fine-tuning graph
-  finetune_sources.py   settings, dependency checks, HF folders and Ollama manifests
-  finetune_data.py      text windows, chat templates, response masking and batch padding
-  finetune_engine.py    local model loading, full and LoRA fine-tuning, export
-  chat.py               chat core: ChatSession (load / reply_stream / set_params)
-  chat_worker.py        chat child: keeps ChatSession alive, JSON lines over stdin/stdout
-  http_server.py        OpenAI-compatible bridge and HTTP responses
-  bridge_chain.py       streaming proxy chain and Embeddings adapter
-  ollama_client.py      Ollama capabilities, chat and embeddings protocol
-  openai_client.py      OpenAI-compatible client (Base URL, Key, SSE, tools, embeddings)
-  openai_models.py      Official OpenAI model profiles and endpoint selection
-  openai_responses.py   Responses requests, tool continuations and streaming
-  mcp_client.py         MCP client (STDIO / Streamable HTTP, tool schemas, tools/call)
-  agent_tools.py        Agent built-in tools (local image reading, RAGFlow dataset list / search)
-  agent_workflow.py     shared LangGraph turn graph and event stream
-  llm_models.py         LangChain chat models for APIs, CLIs, Ollama and character models
-  llm_messages.py       messages, tool argument validation and wire conversion
-  llm_tools.py          structured tools, MCP results and serial ToolNode execution
-  turn_checkpoint.py    LangGraph checkpoints and subgraph isolation
-  rag_workflow.py       RAGFlow retrieval and reranking graph
-  rag_prompts.py        LangChain prompt chains and structured result validation
-  qq_client.py          official QQ bot WebSocket / REST client (websockets)
-  ragflow_client.py     RAGFlow client and LangChain document retriever
-  common.py             find_root / order-preserving properties I/O / paths / watchdog / hide dir
-  cache_layout.py       shared paths, layout upgrades and training fingerprints
-  device_utils.py       cross-backend device detection and selection (CUDA/ROCm, XPU, MPS, NPU, HPU, XLA, MTIA, CPU)
-  model.py              GPT-2 wrapper (transformers)
-  model_signature.py    weight SHA-256 signatures (compute / verify, stdlib only)
+    webui_cache.py      Cache scan, cleanup allowlist and retention
+    webui_migration.py  Current and 0.1.0 migration categories, preview and workspace/session mapping
+    migration_transfer.py  File group staging, verification, rollback and cleanup
 web/                    frontend, served by webui.py (no separate web server)
   index.html            fifteen tabs: train / chat / Agent / QQ / API / CLI / service / environment / config / cache management / data migration / signature / MCP / RAG / credits;
                         HTML structure only; styles and scripts are external files
@@ -262,8 +278,11 @@ THIRD-PARTY-NOTICES.txt  WebUI dependencies, design and protocol references, sep
 licenses/               WebUI license texts and source information
 ```
 
-- The project root is found by walking up to the directory containing `code\train.py`
-  (`common.find_root`), so moving scripts around does not break anything.
+- `core.common.find_root` locates the project root containing `code/webui.py`.
+  Worker paths are centralized in `code/web/webui_state.py`.
+- Entry points and offline checks add only `code/` to the module search path.
+  Use package imports such as `from core import common`. Keep each `__init__.py` lightweight
+  to avoid loading training dependencies or duplicating shared state in the console.
 - Model id = directory name (`model\chat_demo\` → `chat_demo`).
 - `model\<name>\checkpoint-<step>\` has the four model files plus `optimizer.pt`, `scheduler.pt`,
   `rng_state.pth` and `trainer_state.json`. Add a suffix on collision. The root holds the best model.
@@ -274,12 +293,12 @@ licenses/               WebUI license texts and source information
 script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   └─ .runtime\start.exe
        └─ .runtime\python\python.exe code\webui.py    ← foreground, torch loads in training or inference workers
-            ├─ child .runtime\python\python.exe code\train.py --config <cfg> --parent-pid <webui_pid>
-            ├─ child .runtime\python\python.exe code\finetune.py --config <cfg> --expected-config <digest> --parent-pid <webui_pid>
-            ├─ child .runtime\python\python.exe code\chat_worker.py --config <cfg> --parent-pid <webui_pid>
-            ├─ child .runtime\python\python.exe code\http_server.py --port <port> --events --parent-pid <webui_pid>
-            ├─ child .runtime\python\python.exe code\env_install.py ... (Environment-tab install)
-            └─ child .runtime\python\python.exe code\model_signature.py --mode compute|verify --parent-pid <webui_pid>
+            ├─ child .runtime\python\python.exe code\training\train.py --config <cfg> --parent-pid <webui_pid>
+            ├─ child .runtime\python\python.exe code\finetuning\finetune.py --config <cfg> --expected-config <digest> --parent-pid <webui_pid>
+            ├─ child .runtime\python\python.exe code\chat\chat_worker.py --config <cfg> --parent-pid <webui_pid>
+            ├─ child .runtime\python\python.exe code\bridge\http_server.py --port <port> --events --parent-pid <webui_pid>
+            ├─ child .runtime\python\python.exe code\core\env_install.py ... (Environment-tab install)
+            └─ child .runtime\python\python.exe code\local_model\model_signature.py --mode compute|verify --parent-pid <webui_pid>
 ```
 
 - **Launcher build**: `start.exe` is a C launcher that locates the project root, starts the bundled
@@ -304,7 +323,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   requirements and `-VerifyOnly` runs read-only checks. `-RefreshNotices` regenerates the WebUI Python
   inventory. The MCP server maintains its own notices. The WebUI displays the originals and the release
   script copies them verbatim and verifies the copies. Always pass `-NoPause` in automation.
-  The Environment tab runs `code\env_install.py` with the version constraints. Wheel compatibility
+  The Environment tab runs `code\core\env_install.py` with the version constraints. Wheel compatibility
   uses `packaging.tags`.
   The form has three rows: PyTorch / Numpy / transformers. The PyTorch chip-type dropdown lists the
   actually supported hardware backends (CPU / GPU NVIDIA / AMD / Apple / XPU); the CUDA-version
@@ -485,7 +504,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   by `kind` and rejects paths in filenames. Character chat and the bridge use Train configs only.
   Migrate legacy flat configs into train and preserve the subfolders of already grouped files.
 - **Train**. Keep `chat_demo`, `dlqq_exam`, `dlqq_llm` and `dlqq_poem` identical in key set,
-  order and sections. Derive form defaults from `CONFIG` in `code/train.py` and expose `out_path` as `model`. Preserve drafts across tab changes and status polls.
+  order and sections. Derive form defaults from `CONFIG` in `code/training/train.py` and expose `out_path` as `model`. Preserve drafts across tab changes and status polls.
   `webui_training.py` reuses `train.validate_settings` and `training_records.list_corpus_files` without reading corpus contents or weights.
   Preflight lists files, checks dependencies and validates checkpoint metadata with `training_checkpoint.check_resume_settings`. A missing checkpoint permits a fresh run. Actual resume still requires the full validation.
 - **Fine-tune**. Validate against `finetune_sources.Settings` and reject unknown fields.
@@ -764,7 +783,7 @@ Ollama bridge chains preserve external tool definitions and raw responses. The c
 own tools. `BridgeEmbeddings` handles vector requests.
 
 **QQ bot**. `qq_client.py` connects to the gateway via `websockets` with QQ-specific authentication,
-heartbeats and reconnects. `web/qq_service.py` manages `.cache/config/qq/bot.json` (credential
+heartbeats and reconnects. `code/qq/qq_service.py` manages `.cache/config/qq/bot.json` (credential
 environment variable names only), collects built-in and MCP tools, calls `AgentService` in process and
 forwards replies to QQ according to `/show`. The Config, Chat and Logs panes cover the **new-session default model and reasoning level**, root, reply and display settings, service controls and workspace sessions. The root defaults to `.runtime/qqbot`. Each target ID has a fixed direct child directory. Moving the root first asks whether to migrate files or not; when migrating, choose `overwrite` (old files win on same-name conflicts) or `skip` (keep target files), and `keep_source` chooses copy versus move: keep the old files by copying only, or delete the old root after a successful copy. `keep_failed` decides whether overwrite failures or skipped files stay in the old directory, defaulting to true. With `keep_source=false`, old files that are not kept are deleted best-effort and undeletable files are left in place. `force=true` accepts a destination that is not already a QQ root and writes `.dlqq-qqbot` there. The workspace tree and current sessions persist in `.cache/workspaces/qq.json`; history uses the existing Agent session store. The first session retains the legacy ID. The bot handles `/session` before model routing. The QQ tab shows chat and runtime logs.
 Logs stream over the `qq-log` SSE
@@ -1078,7 +1097,7 @@ the model being trained. Other models remain available.
 - Use type annotations for LangGraph state and context, LangChain models, tool arguments,
   dataclasses and Pydantic validation.
 - **Logging**. Use `print(..., flush=True)` or the WebUI log queue. Do not add a logging framework.
-- **Character model definition**. `code/model.py` wraps `transformers.GPT2LMHeadModel` for
+- **Character model definition**. `code/local_model/model.py` wraps `transformers.GPT2LMHeadModel` for
   `training_engine.py`, `chat.py` and `http_server.py`. Only the dedicated fine-tuning entry point
   may load local base models, subject to rule 2.
 

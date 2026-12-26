@@ -20,11 +20,10 @@ from urllib.parse import unquote
 from packaging.tags import sys_tags
 from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 
-import common
-import mcp_client
-
-from webui_state import (
-    CACHE_DIR, CHAT_LOG_DIR, ENV_LOG_DIR, LOG_DIR, LOG_SUBDIRS, ROOT,
+from core import common
+from tools import mcp_client
+from web.webui_state import (
+    CACHE_DIR, CHAT_LOG_DIR, CHAT_WORKER_SCRIPT, CODE_DIR, ENV_LOG_DIR, LOG_DIR, LOG_SUBDIRS, ROOT,
     SERVER_LOG_DIR, SIGN_LOG_DIR, TRAIN_LOG_DIR,
 )
 
@@ -448,7 +447,7 @@ def ensure_worker(key, py, config_name):
         except ValueError:
             pass
 
-    child = spawn([py, os.path.join(ROOT, "code", "chat_worker.py"),
+    child = spawn([py, CHAT_WORKER_SCRIPT,
                    "--config", config_name, "--parent-pid", str(os.getpid())],
                   f"chat/{config_name}.log", on_line=on_line, stdin_pipe=True)
     try:
@@ -923,12 +922,11 @@ def probe_python(py, use_cache=True):
     info["ok"] = True
     if info.get("torch"):
         try:
-            code_dir = os.path.join(ROOT, "code")
             probe_code = (
                 "import json,sys\n"
-                f"sys.path.insert(0, {code_dir!r})\n"
+                f"sys.path.insert(0, {CODE_DIR!r})\n"
                 "import torch\n"
-                "import device_utils\n"
+                "from core import device_utils\n"
                 "devices = device_utils.detect_devices()\n"
                 "first = next((d for d in devices if d['type'] != 'cpu'), "
                 "devices[-1])\n"

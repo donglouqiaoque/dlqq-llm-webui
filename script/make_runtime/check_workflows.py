@@ -23,47 +23,30 @@ def offline(event, args):
 
 
 ROOT = Path(sys.argv.pop(1)).resolve()
-sys.path[:0] = [str(ROOT / "code"), str(ROOT / "code/web")]
+sys.path.insert(0, str(ROOT / "code"))
 sys.addaudithook(offline)
 
 from packaging.tags import Tag
 from PIL import Image
 
-import agent_catalog as catalog
-import agent_history
-import agent_model
-import agent_service
-import agent_tools
-from agent_workflow import TurnMiddleware, character_stream, run_turn
-from llm_messages import ModelReply, TurnStopped, as_messages, wire_messages
-import llm_models
-from turn_checkpoint import TurnSaver
-import bridge_chain
-import chat_service
-import cli_client
-import context_workflow as compression
-import openai_responses
-import qq_client
-import qq_service as qq
-import ragflow_client
-import train
-import common
-import finetune
-import character_dialog as dialog
-import training_checkpoint as checkpoint
-import training_records as records
-import finetune_data as ft_data
-import finetune_engine as ft_engine
-import finetune_sources as ft_src
-import webui_finetune as ft_web
-import webui_training as training_web
-import webui_migration as migration
-import webui_agent as agent
-import webui_openai_tools as search
-import webui_permissions as permissions
-import webui_runtime
-import webui_server
-import webui_sessions as sessions
+from agent import agent_catalog as catalog, agent_history, agent_model, agent_service, webui_agent as agent
+from bridge import bridge_chain
+from chat import chat_service
+from core import common
+from finetuning import finetune, finetune_data as ft_data, finetune_engine as ft_engine
+from finetuning import finetune_sources as ft_src, webui_finetune as ft_web
+from llm import context_workflow as compression, llm_models
+from llm.agent_workflow import TurnMiddleware, character_stream, run_turn
+from llm.llm_messages import ModelReply, TurnStopped, as_messages, wire_messages
+from llm.turn_checkpoint import TurnSaver
+from local_model import character_dialog as dialog
+from providers import cli_client, openai_responses
+from qq import qq_client, qq_service as qq
+from rag import ragflow_client
+from storage import webui_migration as migration, webui_sessions as sessions
+from tools import agent_tools, webui_openai_tools as search, webui_permissions as permissions
+from training import train, training_checkpoint as checkpoint, training_records as records, webui_training as training_web
+from web import webui_runtime, webui_server, webui_state
 
 MODEL = "cli:codex/mock"
 INFO = {"model": "mock", "label": "test", "context": 128000, "output": 2048}
@@ -120,6 +103,30 @@ class WorkflowChecks(unittest.TestCase):
 
     def emit(self, name, payload):
         self.events.append((name, payload))
+
+    def test_project_entry_points_and_shared_state(self):
+        from web import webui_main
+
+        self.assertEqual(Path(common.find_root()), ROOT)
+        self.assertIs(webui_main.Handler, webui_server.Handler)
+        self.assertIs(webui_server.STATE, webui_state.STATE)
+        self.assertIs(training_web.STATE, ft_web.STATE)
+        self.assertIs(qq.AGENT_INBOX, sessions.AGENT_INBOX)
+        self.assertIs(qq.QQ_SPACES, sessions.QQ_SPACES)
+        self.assertIs(agent_service.SESSION_STORE, sessions.SESSION_STORE)
+        for module, script in (
+            ("webui", webui_main.WEBUI_SCRIPT),
+            ("training.train", webui_server.TRAIN_SCRIPT),
+            ("finetuning.finetune", ft_web.FINETUNE_SCRIPT),
+            ("chat.chat_worker", webui_server.CHAT_WORKER_SCRIPT),
+            ("chat.chat_worker", webui_runtime.CHAT_WORKER_SCRIPT),
+            ("bridge.http_server", webui_server.BRIDGE_SCRIPT),
+            ("core.env_install", webui_server.ENV_INSTALL_SCRIPT),
+            ("local_model.model_signature", webui_server.SIGN_SCRIPT),
+        ):
+            with self.subTest(module=module):
+                self.assertTrue(Path(script).is_relative_to(ROOT / "code"))
+                self.assertEqual(Path(script), Path(find_spec(module).origin))
 
     def test_credits_read_only_selected_component(self):
         handler = object.__new__(webui_server.Handler)
@@ -923,9 +930,9 @@ class ScratchChecks(unittest.TestCase):
         torch.tensor.side_effect = lambda ids, **kw: ids
         model.block_size = 128
         model.sample.side_effect = lambda *args: iter(tokens)
-        with patch.dict(sys.modules, {"model": Mock(), "torch": torch}):
-            import chat
-            import http_server
+        with patch.dict(sys.modules, {"local_model.model": Mock(), "torch": torch}):
+            from chat import chat
+            from bridge import http_server
             session = object.__new__(chat.ChatSession)
             session.model, session.chars, session.device, session.config_name = model, chars, "cpu", "fixture"
             session.stoi = {c: i for i, c in enumerate(chars)}
@@ -1003,6 +1010,7 @@ class ScratchChecks(unittest.TestCase):
             spawn.assert_not_called()
             handler._train_start(body)
             release.assert_called_once()
+            self.assertEqual(spawn.call_args.args[0][1], train.__file__)
             self.assertEqual(spawn.call_args.args[0][-1], "resume=false")
             self.assertEqual(handler._chat({"config": "alias", "text": "问题"}), 409)
             self.assertEqual(webui_server._title_via_local("alias", "问题"), "")
@@ -1146,7 +1154,7 @@ class ScratchDataChecks(unittest.TestCase):
     @staticmethod
     def fixture(reasoning=""):
         import numpy as np
-        import training_data as data
+        from training import training_data as data
         cfg = {**train.CONFIG, "batch_size": 3, "block_size": 32, "eval_iters": 4, "max_iters": 101}
         def stream(item, stats):
             for i in range(120):
@@ -1172,7 +1180,7 @@ class ScratchDataChecks(unittest.TestCase):
 
     def test_shift_masks_and_long_answer_coverage(self):
         import numpy as np
-        from training_data import IGNORE, WindowPool
+        from training.training_data import IGNORE, WindowPool
         for block in (16, 17, 32):
             for prompt in (8, block, block * 2):
                 for length in (2, block // 2, block, block * 3 + 1):
@@ -1193,7 +1201,7 @@ class ScratchDataChecks(unittest.TestCase):
 
     def test_length_bucketing_preserves_epoch_and_resume(self):
         import numpy as np
-        from training_data import WindowPool
+        from training.training_data import WindowPool
         rng = np.random.default_rng(6)
         batch, block = 8, 129
         spans = np.zeros((409, 3), dtype="<u8")
@@ -1221,7 +1229,7 @@ class ScratchDataChecks(unittest.TestCase):
 
     def test_cache_only_uses_training_chars_and_uint64_offsets(self):
         import numpy as np
-        import training_data as data
+        from training import training_data as data
         groups = [(("train", "qa"), [dialog.question("甲"), dialog.answer("答")]),
                   (("val", "qa"), [dialog.question("甲乙"), dialog.answer("答")])]
         def batches(spec, focus, cutoffs, stats):
@@ -1257,7 +1265,7 @@ class ScratchDataChecks(unittest.TestCase):
 
     def test_vocab_filter_preserves_only_complete_fields(self):
         import numpy as np
-        import training_data as data
+        from training import training_data as data
         chars = list("甲乙丙 \n") + list(dialog.SPECIAL.values())
         table = np.full(0x110000, -1, dtype=np.int32)
         table[list(map(ord, chars))] = np.arange(len(chars))
@@ -1293,7 +1301,7 @@ class ScratchDataChecks(unittest.TestCase):
 
     def test_template_aware_windows_and_loss(self):
         import numpy as np
-        import training_data as data
+        from training import training_data as data
         chars = list("甲乙丙丁戊己庚辛") + list(dialog.SPECIAL.values())
         vocab = {c: i for i, c in enumerate(chars)}
         for question in ("丁", "丁" * 24 + "戊"):
@@ -1313,7 +1321,7 @@ class ScratchDataChecks(unittest.TestCase):
 
     def test_curriculum_validation_probe_and_resume(self):
         import numpy as np
-        from training_data import qa_fraction
+        from training.training_data import qa_fraction
         source, _, _ = self.fixture()
         self.assertEqual([round(qa_fraction(source.config, i), 2) for i in (0, 60, 70, 80, 100)],
                          [.2, .2, .5, .8, .8])
@@ -1348,9 +1356,9 @@ class ScratchDataChecks(unittest.TestCase):
         fake, model = Mock(), Mock()
         fake.no_grad.return_value = lambda fn: fn
         model.GPT.return_value.to.return_value.parameters.return_value = []
-        with (patch.dict(sys.modules, {"torch": fake, "model": model}), patch("random.seed"),
+        with (patch.dict(sys.modules, {"torch": fake, "local_model.model": model}), patch("random.seed"),
               patch.object(Path, "mkdir"), patch("builtins.print") as log):
-            import training_engine as engine
+            import training.training_engine as engine
             job = engine.TrainingEngine({**train.CONFIG, "grad_accum": 2})
             job.data = Mock(chars=["甲", "乙", dialog.TURN_END])
             job.data.pools = {"train": {"text": object(), "focus": object()}}
@@ -1391,7 +1399,7 @@ class ScratchDataChecks(unittest.TestCase):
         transformers = Mock()
         with patch.dict(sys.modules, {"torch": torch, "torch.nn": nn, "torch.nn.functional": nn.functional,
                                       "transformers": transformers}):
-            import model
+            import local_model.model as model
             net = model.GPT(20, 32, 2, 2, 16, 0.1, end_token_id=19)
             transformers.GPT2LMHeadModel.assert_called_once_with(transformers.GPT2Config.return_value)
             transformers.GPT2LMHeadModel.from_pretrained.assert_not_called()
@@ -1410,8 +1418,8 @@ class ScratchDataChecks(unittest.TestCase):
     def test_evaluation_weights_answers_without_blending_text(self):
         fake = Mock()
         fake.no_grad.return_value = lambda fn: fn
-        with patch.dict(sys.modules, {"torch": fake, "model": Mock()}):
-            import training_engine as engine
+        with patch.dict(sys.modules, {"torch": fake, "local_model.model": Mock()}):
+            import training.training_engine as engine
             job = engine.TrainingEngine(train.CONFIG.copy())
             job.data, job.model, job.started = Mock(), Mock(), 0
             job.data.pools = {"val": {"text": object()}}
@@ -1435,8 +1443,8 @@ class ScratchDataChecks(unittest.TestCase):
         import numpy as np
         fake = Mock()
         fake.no_grad.return_value = lambda fn: fn
-        with (patch.dict(sys.modules, {"torch": fake, "model": Mock()}), patch("builtins.print")):
-            import training_engine as engine
+        with (patch.dict(sys.modules, {"torch": fake, "local_model.model": Mock()}), patch("builtins.print")):
+            import training.training_engine as engine
             job = engine.TrainingEngine(train.CONFIG.copy())
             with (patch.object(engine, "TrainingData", return_value=Mock()),
                   patch.object(checkpoint, "check_output"),
@@ -1724,6 +1732,7 @@ class FineTuneChecks(unittest.TestCase):
             spawn.assert_not_called()
             self.assertTrue(ft_web.start(body)["running"])
             args, kw = spawn.call_args
+            self.assertEqual(args[0][1], finetune.__file__)
             self.assertEqual(Path(args[0][3]), Path("properties/finetune/demo.properties"))
             self.assertTrue(args[1].startswith("finetune/"))
             kw["on_raw"]("step=1\r")

@@ -71,7 +71,7 @@ QQ Open Platform protocol reference (not distributed)
   dlqq-llm-webui talks to the QQ Open Platform official bot HTTP API
   (bots.qq.com / api.sgroup.qq.com) and its official WebSocket Gateway.
   It does NOT use the official Node.js SDK at runtime and does not distribute
-  the SDK or its dependencies. code/qq_client.py implements the QQ protocol
+  the SDK or its dependencies. code/qq/qq_client.py implements the QQ protocol
   using the Python websockets library and the SDK's public code as reference.
   License text below is reproduced from the SDK LICENSE file; a local copy
   is at licenses/QQBOT-NODEJS-MIT.txt.

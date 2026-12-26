@@ -8,21 +8,18 @@ r"""本地 WebUI 服务入口
     .runtime\python\python.exe code\webui.py --port 8080  # 指定端口
     .runtime\python\python.exe code\webui.py --no-browser # 不开浏览器
 
-具体实现已拆分到 web/ 子目录：
-    web/webui_state.py / webui_sessions.py / webui_mcp.py / webui_agent.py \
-    / webui_dsh.py / webui_runtime.py / webui_server.py / webui_main.py
+web/ 管理 HTTP 服务和共享状态，具体页面和工作流放在各自的业务包中。
 """
 import os
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-WEB_IMPL_DIR = os.path.join(HERE, "web")
-for _path in (HERE, WEB_IMPL_DIR):
-    if _path not in sys.path:
-        sys.path.insert(0, _path)
+# 启动器开启了安全路径模式。只加入源码根，避免同一模块以两种名字加载两份状态。
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
 
-import common                                                     # noqa: E402
-import webui_main                                                 # noqa: E402
+from core import common
+from web import webui_main
 
 common.setup_stdio()
 

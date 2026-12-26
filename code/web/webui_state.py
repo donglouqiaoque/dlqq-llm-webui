@@ -9,11 +9,20 @@ import queue
 import threading
 import time
 
-import common
-import cache_layout
-from session_store import SessionStore
+from core import cache_layout, common
+from storage.session_store import SessionStore
 
 ROOT = common.find_root()
+# 工作进程均以绝对脚本路径启动。不要依赖当前目录或用户的 PYTHONPATH。
+CODE_DIR = os.path.join(ROOT, "code")
+WEBUI_SCRIPT = os.path.join(ROOT, common.ROOT_MARKER)
+TRAIN_SCRIPT = os.path.join(CODE_DIR, "training", "train.py")
+FINETUNE_SCRIPT = os.path.join(CODE_DIR, "finetuning", "finetune.py")
+CHAT_WORKER_SCRIPT = os.path.join(CODE_DIR, "chat", "chat_worker.py")
+BRIDGE_SCRIPT = os.path.join(CODE_DIR, "bridge", "http_server.py")
+ENV_INSTALL_SCRIPT = os.path.join(CODE_DIR, "core", "env_install.py")
+SIGN_SCRIPT = os.path.join(CODE_DIR, "local_model", "model_signature.py")
+
 WEB_DIR = os.path.join(ROOT, "web")
 LOGO_PATH = os.path.join(ROOT, ".runtime", "logo.ico")
 LOGO_PNG_PATH = os.path.join(ROOT, ".runtime", "logo.png")

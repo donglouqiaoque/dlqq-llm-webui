@@ -17,15 +17,14 @@ import time
 import webbrowser
 from http.server import ThreadingHTTPServer
 
-import common
-import cache_layout
-from webui_state import LOG_DIR, ROOT, SESSION_STORE, STATE, ensure_cache_dir
-from webui_runtime import stop_all
-from webui_mcp import (load_ollama_url, mcp_monitor_start, mcp_start_all)
-from webui_server import Handler
-import qq_service
-import webui_runtime
-import webui_cache
+from core import cache_layout, common
+from qq import qq_service
+from storage import webui_cache
+from tools.webui_mcp import load_ollama_url, mcp_monitor_start, mcp_start_all
+from web import webui_runtime
+from web.webui_runtime import stop_all
+from web.webui_server import Handler
+from web.webui_state import LOG_DIR, ROOT, SESSION_STORE, STATE, WEBUI_SCRIPT, ensure_cache_dir
 
 RESTART_EXIT_CODE = 75
 _RESTART_STATE_FILE = cache_layout.path("runtime/restart-state.json")
@@ -162,7 +161,7 @@ def _spawn_direct_replacement():
     """直接运行或旧版托盘入口时，用脱离父进程的新进程接管。"""
     if os.environ.get("DLQQ_LAUNCHER_RESTART") == "1":
         return
-    args = [sys.executable, "-s", "-P", os.path.join(ROOT, "code", "webui.py")]
+    args = [sys.executable, "-s", "-P", WEBUI_SCRIPT]
     args.extend(sys.argv[1:])
     flags = 0
     flags |= getattr(subprocess, "DETACHED_PROCESS", 0)

@@ -52,7 +52,7 @@ def java(runtime, release):
             read(jre / "legal" / module / filename)
     read(jre / "legal/java.base/ADDITIONAL_LICENSE_INFO", "Classpath Exception")
     read(jre / "legal/java.base/LICENSE", "Version 2, June 1991")
-    from webui_credits import jar_manifest
+    from web.webui_credits import jar_manifest
     jar = runtime / "dlqq_mcp_server.jar"
     manifest = jar_manifest(jar)
     check(manifest["Implementation-Title"] == "dlqq-mcp-server", "Unexpected MCP server jar")
@@ -125,8 +125,8 @@ def web(root, notices, credits):
 
 
 def audit(root, release):
-    sys.path.insert(0, str(root / "code/web"))
-    from webui_credits import WEBUI_LICENSE_FILES, credits
+    sys.path.insert(0, str(root / "code"))
+    from web.webui_credits import WEBUI_LICENSE_FILES, credits
     runtime = root / ".runtime"
     required = {f"{file}.txt" for file in WEBUI_LICENSE_FILES}
     actual = {p.name for p in (root / "licenses").iterdir()}
