@@ -4,6 +4,7 @@ r"""给项目内置 Python 安装训练 / 对话依赖。
 由 WebUI「环境」页启动，解释器就是 .runtime\python\python.exe 本身。
 训练依赖解析时沿用随包版本约束，避免升级共享依赖破坏 WebUI。
 """
+import importlib.metadata
 import argparse
 import importlib.util
 import os
@@ -73,6 +74,8 @@ def main():
                     help="跳过已安装的 numpy")
     ap.add_argument("--skip-transformers", action="store_true",
                     help="跳过已安装的 transformers")
+    ap.add_argument("--finetune-only", action="store_true",
+                    help="仅安装 LoRA / GGUF 扩展，固定已安装的基础训练栈")
     ap.add_argument("--no-cache-dir", action="store_true",
                     help="不保留 pip 下载缓存")
     a = ap.parse_args()
@@ -102,6 +105,17 @@ def main():
         return 1
     pip.extend(["--constraint", str(constraints)])
     cache = ["--no-cache-dir"] if a.no_cache_dir else []
+
+    if a.finetune_only:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from finetune_sources import EXTENSIONS
+        try:
+            base = [f"{p}=={importlib.metadata.version(p)}" for p in ("torch", "numpy", "transformers")]
+        except importlib.metadata.PackageNotFoundError as exc:
+            print(f"[错误] 请先安装基础训练依赖：{exc}", flush=True)
+            return 1
+        extra = [f"{p}>={v}" for p, v in EXTENSIONS.items()]
+        return run(pip + cache + base + extra)
 
     index = (a.torch_index or "auto").strip()
     if index in TORCH_INDEX:

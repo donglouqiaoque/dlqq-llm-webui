@@ -64,16 +64,19 @@ def save_properties(path, updates):
             continue
         k, old = s.split("=", 1)
         k = k.strip()
-        if k in pending:
-            new = str(pending.pop(k))
+        if k in updates:
+            # 读取时同名键以后一个为准，保存时一并更新，避免旧值覆盖界面上刚保存的参数。
+            pending.pop(k, None)
+            new = str(updates[k])
             if new != old.strip():
                 lines[i] = f"{k}={new}"
-                changed.append(k)
+                if k not in changed:
+                    changed.append(k)
     for k, v in pending.items():
         lines.append(f"{k}={v}")
         added.append(k)
     tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+    with open(tmp, "w", encoding="utf-8", newline="\r\n") as f:
         f.write("\n".join(lines) + "\n")
     os.replace(tmp, path)
     return changed, added
@@ -142,6 +145,22 @@ def config_stem(name):
     return name
 
 
+def config_dir(root, kind="train"):
+    """训练和微调可以同名。调用者只能选类别，不能传目录。"""
+    if kind not in ("train", "finetune"):
+        raise ValueError("配置类型只允许 train 或 finetune")
+    return os.path.join(root, "properties", kind)
+
+
+def config_path(root, name, kind="train"):
+    stem = config_stem(name)
+    if (not stem or stem.startswith(".") or stem.endswith((".", " "))
+            or any(c in stem for c in '/\\:*?"<>|') or not stem.isprintable()
+            or getattr(os.path, "isreserved", lambda _: False)(stem)):
+        raise ValueError("配置名不合法")
+    return os.path.join(config_dir(root, kind), stem + ".properties")
+
+
 def config_model(root, name):
     """配置名 → (HF 模型目录绝对路径 | None, props)。
 
@@ -149,7 +168,7 @@ def config_model(root, name):
     （或 pytorch_model.bin）；旧版 .pt 文件不再视为可用权重。
     """
     name = config_stem(name)
-    props = load_properties(os.path.join(root, "properties", name + ".properties"))
+    props = load_properties(config_path(root, name))
     m = (props.get("model") or "").strip()
     if not m:
         return None, props
@@ -166,10 +185,11 @@ def config_model(root, name):
 def chat_configs(root):
     """所有能对应到现成权重的配置：[{name, model, path}]，按名字排序。"""
     out = []
-    d = os.path.join(root, "properties")
+    d = config_dir(root)
     try:
         names = sorted(f[:-len(".properties")] for f in os.listdir(d)
-                       if f.endswith(".properties"))
+                       if f.endswith(".properties") and not f.startswith(".")
+                       and os.path.isfile(os.path.join(d, f)) and not os.path.islink(os.path.join(d, f)))
     except OSError:
         return out
     for name in names:

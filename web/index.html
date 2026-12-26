@@ -47,6 +47,7 @@
 
 <nav>
   <button data-tab="train" class="on">训练</button>
+  <button data-tab="finetune">微调</button>
   <button data-tab="chat">对话</button>
   <button data-tab="agent">Agent</button>
   <button data-tab="qq">QQ</button>
@@ -65,15 +66,281 @@
 
 <main>
   <section id="train" class="on">
-    <div class="row oneline">
-      <label>配置</label>
-      <select id="trainCfg" style="min-width:240px"></select>
-      <button class="primary" id="btnTrainStart">开始训练</button>
-      <button id="btnTrainResume">继续训练</button>
-      <button class="danger" id="btnTrainStop" disabled>停止</button>
-      <span class="muted" id="trainState">未运行</span>
+    <div class="row ft-toolbar">
+      <label for="trainCfg">训练配置</label>
+      <select id="trainCfg" aria-describedby="trainDescription" disabled></select>
+      <button id="trainSave" disabled>保存配置</button>
+      <button id="trainSaveAs" disabled>另存为</button>
+      <button id="trainReload" hidden>重新载入</button>
+      <span class="ft-hint" id="trainDirty" role="status"></span>
+      <div class="ft-actions">
+        <button id="trainCheck" disabled>启动前检查</button>
+        <button class="primary" id="btnTrainStart" aria-describedby="trainHint" disabled>从零训练</button>
+        <button id="btnTrainResume" aria-describedby="trainHint" disabled>继续训练</button>
+        <button class="danger" id="btnTrainStop" disabled>停止</button>
+      </div>
     </div>
-    <div class="log xterm-log" id="trainLog"></div>
+    <div class="ft-layout" id="trainLayout">
+      <form id="trainForm" autocomplete="off" aria-label="训练参数">
+        <fieldset id="trainFields" disabled>
+          <div class="ft-group">
+            <div class="ft-head">
+              <strong>语料与输出</strong>
+              <span class="ft-hint">字符级 GPT-2</span>
+            </div>
+            <div class="ft-hint" id="trainDescription" hidden></div>
+            <div class="ft-inline">
+              <select id="trainCorpora" aria-label="工程语料目录"></select>
+              <button type="button" id="trainRefresh">刷新列表</button>
+            </div>
+            <label for="trainData">训练语料目录</label>
+            <div class="ft-inline">
+              <input type="text" name="data_path" id="trainData" required placeholder="res/chat_demo" spellcheck="false">
+              <button type="button" id="trainBrowse">浏览目录</button>
+            </div>
+            <p class="ft-hint">递归读取 TXT、JSONL、NDJSON 和 JSON 文件，跳过隐藏目录。</p>
+            <label for="trainModel">模型名称</label>
+            <input type="text" name="model" id="trainModel" required spellcheck="false" placeholder="例如 my_chat">
+            <p class="ft-hint" id="trainTarget"></p>
+          </div>
+          <div class="ft-group">
+            <div class="ft-head"><strong>训练参数</strong><span class="ft-hint" id="trainBatchHint"></span></div>
+            <div class="ft-grid">
+              <label>学习率<input type="number" name="lr" required min="0" step="any"></label>
+              <label>总更新步数<input type="number" name="max_iters" required min="1"></label>
+              <label>批量大小<input type="number" name="batch_size" required min="1"></label>
+              <label>梯度累积步数<input type="number" name="grad_accum" required min="1"></label>
+              <label>验证间隔（步）<input type="number" name="eval_interval" required min="1"></label>
+              <label>验证批数<input type="number" name="eval_iters" required min="1"></label>
+            </div>
+            <p class="ft-hint" id="trainPositions"></p>
+          </div>
+          <details class="ft-group" open>
+            <summary>模型结构</summary>
+            <div class="ft-grid">
+              <label>层数<input type="number" name="n_layer" required min="1"></label>
+              <label>注意力头数<input type="number" name="n_head" required min="1"></label>
+              <label>隐藏维度<input type="number" name="n_embd" required min="1"></label>
+              <label>上下文长度<input type="number" name="block_size" required min="16"></label>
+              <label>随机丢弃率<input type="number" name="dropout" required min="0" max="1" step="any"></label>
+              <label class="ft-check"><input type="checkbox" name="grad_checkpoint"> 梯度检查点</label>
+            </div>
+            <p class="ft-hint" id="trainShape"></p>
+          </details>
+          <details class="ft-group">
+            <summary>数据格式与词表</summary>
+            <div class="ft-grid">
+              <label>语料格式<select name="data_format">
+                <option value="auto">自动识别</option><option value="txt">纯文本</option><option value="jsonl">JSON 行</option>
+              </select></label>
+              <label>验证集比例<input type="number" name="val_frac" required min="0" max="1" step="any"></label>
+              <label>问题字段<input type="text" name="q_field" placeholder="自动识别" spellcheck="false"></label>
+              <label>回答字段<input type="text" name="a_field" placeholder="自动识别" spellcheck="false"></label>
+              <label>词表上限<input type="number" name="max_vocab" required min="0" max="65536"></label>
+              <label>随机种子<input type="number" name="seed" required min="0"></label>
+            </div>
+            <p class="ft-hint">推荐用 messages 记录对话，每条消息包含 role 和 content。也支持已有问答字段，手动指定时请成对填写。</p>
+            <p class="ft-hint">可在 assistant 消息或问答记录中用 reasoning_content 单独提供思考标注。留空时直接学习回答，无需手写标签。</p>
+            <p class="ft-hint">词表只统计训练集。含问答时为角色、思考、正文和结束符预留 6 个位置。上限填 0 时最多保留 65,536 项。</p>
+          </details>
+          <details class="ft-group">
+            <summary>问答采样</summary>
+            <div class="ft-grid">
+              <label>起始问答比例<input type="number" name="qa_ratio_start" required min="0" max="1" step="any"></label>
+              <label>末期问答比例<input type="number" name="qa_ratio_end" required min="0" max="1" step="any"></label>
+              <label>过渡起点<input type="number" name="qa_ramp_start" required min="0" max="1" step="any"></label>
+              <label>优先类型占比<input type="number" name="qa_focus_ratio" required min="0" max="1" step="any"></label>
+            </div>
+            <label for="trainKinds">优先问答类型（kind）</label>
+            <input type="text" name="qa_focus_kinds" id="trainKinds" placeholder="例如 BELLE,OpenQA" spellcheck="false">
+            <p class="ft-hint" id="trainMix"></p>
+          </details>
+          <details class="ft-group">
+            <summary>学习率与优化器</summary>
+            <div class="ft-grid">
+              <label>学习率衰减<select name="lr_decay">
+                <option value="cosine">余弦退火</option><option value="none">恒定</option>
+              </select></label>
+              <label>预热步数<input type="number" name="warmup_iters" required min="0"></label>
+              <label>最低学习率比例<input type="number" name="min_lr_frac" required min="0" max="1" step="any"></label>
+              <label>权重衰减<input type="number" name="weight_decay" required min="0" step="any"></label>
+              <label>梯度裁剪阈值<input type="number" name="grad_clip" required min="0" step="any"></label>
+            </div>
+          </details>
+          <details class="ft-group">
+            <summary>存档与缓存</summary>
+            <div class="ft-grid">
+              <label>导出精度<select name="save_dtype">
+                <option value="fp32">FP32</option><option value="fp16">FP16</option><option value="bf16">BF16</option>
+              </select></label>
+              <label>定时存档间隔（步）<input type="number" name="save_every" required min="0"></label>
+              <label>最佳断点保留数<input type="number" name="keep_best_checkpoints" required min="-1"></label>
+              <label>定时断点保留数<input type="number" name="keep_forced_checkpoints" required min="-1"></label>
+            </div>
+            <p class="ft-hint" id="trainRetention"></p>
+            <label for="trainCache">缓存根目录</label>
+            <input type="text" name="cache_dir" id="trainCache" required spellcheck="false">
+          </details>
+          <details class="ft-group">
+            <summary>对话与采样预览</summary>
+            <div class="ft-grid">
+              <label>生成模式<select name="chat_mode">
+                <option value="true">问答对话</option><option value="false">文本续写</option>
+              </select></label>
+              <label>生成上限（token）<input type="number" name="chat_max_new" required min="1"></label>
+              <label>温度<input type="number" name="chat_temperature" required min="0" step="any"></label>
+              <label>Top K<input type="number" name="chat_top_k" required min="0"></label>
+              <label>重复惩罚<input type="number" name="chat_repeat_penalty" required min="1" step="any"></label>
+            </div>
+            <p class="ft-hint">生成上限包含思考、回答和结构标记。纯文本续写直接使用输入文本。</p>
+            <label for="trainPrompt">训练结束时的采样提示</label>
+            <input type="text" name="prompt" id="trainPrompt" placeholder="留空自动选择">
+          </details>
+        </fieldset>
+      </form>
+      <div class="ft-monitor" id="trainMonitor">
+        <div class="ft-head">
+          <strong id="trainState" role="status">未运行</strong>
+          <button id="trainEnv">环境与依赖</button>
+        </div>
+        <div class="ft-stats">
+          <div>更新步数<strong id="trainStep">—</strong></div>
+          <div>训练损失<strong id="trainLoss">—</strong></div>
+          <div>验证损失<strong id="trainVal">—</strong></div>
+        </div>
+        <div id="trainProgressBox" hidden>
+          <progress id="trainProgress" value="0" max="1" aria-label="训练进度"></progress>
+          <span class="ft-hint" id="trainPercent"></span>
+        </div>
+        <div class="ft-hint" id="trainMetrics" hidden></div>
+        <details id="trainCurve" hidden open>
+          <summary>损失曲线<span class="train-series">训练</span><span class="train-series validation">验证</span></summary>
+          <div class="train-plot">
+            <div class="ft-hint"><span id="trainHigh"></span><span id="trainLow"></span></div>
+            <svg viewBox="0 0 600 96" preserveAspectRatio="none" role="img" aria-labelledby="trainPlotTitle">
+              <title id="trainPlotTitle">最近的训练损失与验证损失</title>
+              <path d="M0 0H600 M0 48H600 M0 96H600" stroke="var(--line)" stroke-dasharray="4 4"/>
+              <polyline id="trainLine" stroke="var(--accent)"/>
+              <polyline id="trainValLine" stroke="var(--ok)"/>
+            </svg>
+          </div>
+          <div class="ft-hint" id="trainRange"></div>
+        </details>
+        <p class="ft-hint" id="trainHint">从零训练使用随机权重和本次语料生成的词表，保存时会替换同名模型。继续训练仅恢复同一次训练的完整断点。</p>
+        <div id="trainNotice" role="status">启动前检查会核对语料目录、依赖、输出目录和续训条件，不加载权重。</div>
+        <div class="ft-head">
+          <strong>训练日志</strong>
+          <span id="trainLogName" class="ft-hint"></span>
+          <button id="trainToggleForm" aria-controls="trainForm" aria-expanded="true">收起参数</button>
+        </div>
+        <div class="log xterm-log" id="trainLog" aria-label="训练日志"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="finetune">
+    <div class="row ft-toolbar">
+      <label for="ftConfig">微调配置</label>
+      <select id="ftConfig" aria-label="微调配置"></select>
+      <button id="ftSave">保存配置</button>
+      <button id="ftSaveAs">另存为</button>
+      <span class="muted" id="ftDirty"></span>
+      <div class="ft-actions">
+        <button id="ftCheck">启动前检查</button>
+        <button class="primary" id="ftStart">开始微调</button>
+        <button class="danger" id="ftStop" disabled>停止</button>
+      </div>
+    </div>
+    <div class="ft-layout">
+      <form id="ftForm" autocomplete="off">
+        <fieldset id="ftFields">
+          <div class="ft-group">
+            <div class="ft-head">
+              <strong>本地底座</strong>
+              <select name="source" id="ftSource" aria-label="模型格式">
+                <option value="hf">Hugging Face（HF）</option>
+                <option value="ollama">Ollama / GGUF</option>
+              </select>
+            </div>
+            <div class="ft-inline">
+              <select id="ftModels" aria-label="已发现的本地模型"></select>
+              <button type="button" id="ftRefresh">刷新列表</button>
+            </div>
+            <label for="ftBase" id="ftBaseLabel">模型目录</label>
+            <div class="ft-inline">
+              <input type="text" name="base_model" id="ftBase" required spellcheck="false">
+              <button type="button" id="ftBrowseModel">浏览目录</button>
+            </div>
+            <p class="ft-hint" id="ftSourceHint"></p>
+            <label for="ftData">微调语料</label>
+            <div class="ft-inline">
+              <input type="text" name="data_path" id="ftData" required placeholder="res/chat_demo" spellcheck="false">
+              <button type="button" id="ftBrowseData">目录</button>
+              <button type="button" id="ftPickFile">文件</button>
+            </div>
+            <p class="ft-hint">支持 UTF-8 文本、JSONL 和 JSON。问答可用 messages 或 input / target。</p>
+          </div>
+          <div class="ft-group">
+            <div class="ft-head"><strong>微调方式与输出</strong></div>
+            <div class="ft-grid">
+              <label>训练方式<select name="method" id="ftMethod">
+                <option value="lora">LoRA 微调</option><option value="full">全量微调</option>
+              </select></label>
+              <label>保存内容<select name="export" id="ftExport">
+                <option value="merged">完整 HF 模型</option><option value="adapter">LoRA 适配器</option>
+              </select></label>
+            </div>
+            <label for="ftOutput">输出名称</label>
+            <input type="text" id="ftOutput" name="output_name" required maxlength="100" spellcheck="false">
+            <p class="ft-hint" id="ftTarget"></p>
+          </div>
+          <div class="ft-group">
+            <div class="ft-head"><strong>训练参数</strong><span class="ft-hint" id="ftBatchHint"></span></div>
+            <div class="ft-grid">
+              <label>学习率<input type="number" name="learning_rate" required min="0" max="1" step="any"></label>
+              <label>轮次<input type="number" name="epochs" required min="1" max="10000"></label>
+              <label>批量大小<input type="number" name="batch_size" required min="1" max="4096"></label>
+              <label>梯度累积步数<input type="number" name="grad_accum" required min="1" max="65536"></label>
+              <label>序列长度<input type="number" name="max_length" required min="2" max="1048576"></label>
+              <label>步数上限（0 不限）<input type="number" name="max_steps" required min="0"></label>
+              <label>设备<select name="device">
+                <option value="auto">自动选择</option><option value="cuda">CUDA / ROCm</option><option value="cpu">CPU</option>
+              </select></label>
+              <label>精度<select name="precision">
+                <option value="auto">自动选择</option><option value="fp32">FP32</option>
+                <option value="bf16">BF16</option><option value="fp16">FP16</option>
+              </select></label>
+              <label>随机种子<input type="number" name="seed" required min="0" max="4294967295"></label>
+              <label class="ft-check"><input type="checkbox" name="grad_checkpoint"> 梯度检查点</label>
+            </div>
+          </div>
+          <details class="ft-group" id="ftLora">
+            <summary>LoRA 参数</summary>
+            <div class="ft-grid">
+              <label>秩（Rank）<input type="number" name="lora_rank" required min="1" max="1024"></label>
+              <label>缩放系数（Alpha）<input type="number" name="lora_alpha" required min="1"></label>
+              <label>丢弃率<input type="number" name="lora_dropout" required min="0" max="0.999999" step="any"></label>
+              <label>目标层<input type="text" name="lora_targets" required placeholder="all-linear"></label>
+            </div>
+            <p class="ft-hint">all-linear 自动选择线性层，也可填写 q_proj,v_proj 等模块名。</p>
+          </details>
+        </fieldset>
+      </form>
+      <div class="ft-monitor">
+        <div class="ft-head">
+          <strong id="ftState" role="status">未运行</strong>
+          <button id="ftEnv">环境与依赖</button>
+        </div>
+        <div class="ft-stats">
+          <div>轮次<strong id="ftEpoch">—</strong></div>
+          <div>优化步数<strong id="ftStep">—</strong></div>
+          <div>损失值<strong id="ftLoss">—</strong></div>
+        </div>
+        <div id="ftNotice" role="status">选择底座和语料后，可以先检查文件与依赖。检查时不会加载模型。</div>
+        <div class="ft-head"><strong>微调日志</strong><span id="ftLogName" class="ft-hint"></span></div>
+        <div class="log xterm-log" id="ftLog" aria-label="微调日志"></div>
+      </div>
+    </div>
   </section>
 
   <section id="chat">
@@ -425,6 +692,11 @@
         <input type="text" id="envTransformersVersion" placeholder="例如 5.22.2；留空 = 最新版">
         <span class="installed pending" id="envTransformersInstalled">未检测</span>
       </div>
+      <div class="envfield">
+        <label class="k">微调扩展</label>
+        <button id="btnEnvFinetune" title="保留现有训练依赖，安装 PEFT、Accelerate、GGUF 和 SentencePiece">安装微调扩展</button>
+        <span id="envFinetuneInstalled" class="installed pending">未检测</span>
+      </div>
       <div class="envfield actions">
         <button class="primary" id="btnEnvInstall">安装 / 更新训练依赖</button>
         <button class="danger" id="btnEnvStop" disabled>停止安装</button>
@@ -437,6 +709,8 @@
 
   <section id="config">
     <div class="row">
+      <label for="cfgKind">配置类型</label>
+      <select id="cfgKind"><option value="train">训练</option><option value="finetune">微调</option></select>
       <label>配置文件</label>
       <select id="cfgSelect" style="min-width:240px"></select>
       <button class="primary" id="btnCfgSave">保存</button>
@@ -1329,6 +1603,8 @@ SOFTWARE.</pre>
 <script src="/assert/js/agent-timeline.js"></script>
 <script src="/assert/js/agent-chat.js"></script>
 <script src="/assert/js/settings.js"></script>
+<script src="/assert/js/training.js"></script>
+<script src="/assert/js/finetune.js"></script>
 <script src="/assert/js/migration.js"></script>
 <script src="/assert/js/cache.js"></script>
 <script src="/assert/js/rag.js"></script>

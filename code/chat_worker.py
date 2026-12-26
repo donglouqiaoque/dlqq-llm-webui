@@ -8,10 +8,11 @@ API、CLI 和 Ollama 对话交给 WebUI 的 ChatService。
     python code\chat_worker.py --config dlqq_llm --parent-pid 1234
 
 协议：
-    请求  {"id":1,"op":"chat","text":"你好"}
+    请求  {"id":1,"op":"chat","text":"你好","history":[]}
           {"op":"info"} / {"op":"quit"}
     事件  {"event":"ready","info":{...}}         启动完成
           {"id":1,"event":"meta","info":{...}}
+          {"id":1,"event":"reasoning","text":"…"}  仅模型输出该段时
           {"id":1,"event":"token","text":"你"}
           {"id":1,"event":"done","text":"你好呀"}
           {"id":1,"event":"error","error":"..."}
@@ -89,11 +90,15 @@ def main():
         try:
             send({"id": rid, "event": "meta", "info": sess.info()})
             pieces = []
-            for piece in sess.reply_stream(text):
+
+            def reasoning(delta):
+                send({"id": rid, "event": "reasoning", "text": delta})
+
+            for piece in sess.reply_stream(text, history=req.get("history"), on_reasoning=reasoning):
                 pieces.append(piece)
                 send({"id": rid, "event": "token", "text": piece})
             send({"id": rid, "event": "done",
-                  "text": chat._clean_final("".join(pieces))})
+                  "text": "".join(pieces).rstrip()})
         except Exception as e:
             send({"id": rid, "event": "error", "error": f"{type(e).__name__}: {e}"})
     return 0

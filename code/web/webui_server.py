@@ -53,14 +53,17 @@ from webui_agent import (
     parse_openai_model, public_openai_api, save_model_override, save_openai_apis, save_openai_status,
 )
 from webui_runtime import (
-    CHAT_LOCK, CHAT_TIMEOUT, PROBE_CACHE, VERIFIED, _stop_worker, detect_nvidia, detect_system_chip,
+    CHAT_LOCK, CHAT_TIMEOUT, CHAT_WORKER, PROBE_CACHE, VERIFIED, _stop_worker, detect_nvidia, detect_system_chip,
     ensure_worker, latest_versions, port_in_use, probe_python, recommend_torch, remember_verified,
-    spawn, tail_env_log_raw, tail_train_log, tail_train_raw, verified_info,
+    raw_publisher, spawn, tail_env_log_raw, train_log, verified_info,
 )
 from webui_dsh import import_dsh_session_archive
 from webui_credits import credits
 import webui_migration
 import webui_cache
+import webui_finetune
+import webui_training
+from finetune_sources import EXTENSIONS, missing_packages, parse_settings
 import webui_permissions as permissions
 from agent_service import AgentService
 from chat_service import ChatService
@@ -145,8 +148,38 @@ def _normalize_generated_title(raw, fallback=""):
     return text
 
 
+def _training_python():
+    """预检与启动共用启动时或「环境」页检测的结果，不在表单操作中重复探测设备。"""
+    py, reason = common.resolve_python(ROOT)
+    if not py:
+        raise ValueError(reason)
+    known = verified_info(py)
+    if not known:
+        raise ValueError("请先在「环境」页检测项目 Python")
+    info = known["info"]
+    missing = [n for n in ("torch", "numpy", "transformers") if not info.get(n)]
+    if missing:
+        raise ValueError(f"项目 Python 缺少 {' / '.join(missing)}，请先在「环境」页安装训练依赖")
+    try:
+        version = tuple(int(x) for x in info["version"].split(".")[:2])
+    except (KeyError, ValueError):
+        version = (0, 0)
+    if version < (3, 11):
+        raise ValueError("训练需要 Python 3.11 或更高版本，请在「环境」页核对")
+    return py
+
+
+def _training_output(path):
+    child = STATE.get("train")
+    return bool(child and child.alive()
+                and os.path.normcase(os.path.abspath(path)) == STATE.get("train_output"))
+
+
 def _title_via_local(config_name, prompt, timeout=90):
     """本地字符级模型：起一个一次性 worker，避免污染当前对话状态。"""
+    path, _ = common.config_model(ROOT, config_name)
+    if not path or _training_output(path):
+        return ""
     py, _source = common.resolve_python(ROOT)
     if not py:
         return ""
@@ -506,7 +539,16 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/configs":
-            self._json({"ok": True, "configs": list_configs()})
+            kind = (qs.get("kind") or ["train"])[0]
+            if kind not in ("train", "finetune"):
+                return self._err(400, "配置类型只允许 train 或 finetune")
+            self._json({"ok": True, "kind": kind, "configs": list_configs(kind),
+                        "defaults": webui_finetune.defaults() if kind == "finetune" else webui_training.defaults()})
+        elif path.startswith("/api/finetune/"):
+            try:
+                self._json({"ok": True, **webui_finetune.read(path.rsplit("/", 1)[1], qs)})
+            except (ValueError, OSError) as e:
+                self._err(400, str(e))
         elif path == "/api/cache":
             try:
                 self._json({"ok": True, **webui_cache.manage()})
@@ -582,19 +624,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/corpora":
             self._json({"ok": True, "corpora": list_corpora()})
         elif path == "/api/train/status":
-            c = STATE["train"]
-            self._json({"ok": True, "running": bool(c and c.alive()),
-                        "config": STATE.get("train_config")})
+            self._json({"ok": True, **webui_training.status()})
         elif path == "/api/train/log":
-            c = STATE["train"]
-            if c:                       # 顺手清空内存队列，避免长时间训练把内存吃满
-                while True:
-                    try:
-                        c.lines.get_nowait()
-                    except queue.Empty:
-                        break
-            self._json({"ok": True, "lines": tail_train_log(400),
-                        "raw": tail_train_raw()})
+            self._json({"ok": True, **train_log(STATE.get("train_log", ""))})
         elif path == "/api/server/status":
             c = STATE["server"]
             self._json({"ok": True, "running": bool(c and c.alive()),
@@ -633,6 +665,7 @@ class Handler(BaseHTTPRequestHandler):
                 "info": info,
                 "missing": missing,
                 "installing": installing,
+                "finetune_missing": missing_packages(EXTENSIONS),
                 "webui_python": sys.executable,
                 "system": {"gpu": gpu, "chip": chip,
                            "devices": (info or {}).get("devices") or [],
@@ -827,17 +860,49 @@ class Handler(BaseHTTPRequestHandler):
                 finally:
                     webui_migration.MIGRATION_LOCK.release()
                 self._json({"ok": True, **report})
-            elif path == "/api/config/save":
-                self._config_save(body)
-            elif path == "/api/env/install":
-                self._env_install(body)
-            elif path == "/api/env/stop":
-                self._env_stop()
-            elif path == "/api/train/start":
-                with webui_cache.LOCK:
-                    self._train_start(body)
-            elif path == "/api/train/stop":
-                self._stop("train")
+            elif path in ("/api/config/save", "/api/env/install", "/api/env/stop",
+                          "/api/train/start", "/api/train/stop",
+                          "/api/finetune/start", "/api/finetune/stop"):
+                try:
+                    with webui_cache.LOCK:
+                        if path == "/api/config/save":
+                            self._config_save(body)
+                        elif path == "/api/env/install":
+                            self._env_install(body)
+                        elif path == "/api/env/stop":
+                            self._env_stop()
+                        elif path == "/api/train/start":
+                            self._train_start(body)
+                        elif path == "/api/train/stop":
+                            self._json({"ok": True, **webui_training.stop()})
+                        elif path == "/api/finetune/start":
+                            self._json({"ok": True, **webui_finetune.start(body)})
+                        else:
+                            self._json({"ok": True, **webui_finetune.stop()})
+                except (ValueError, OSError) as e:
+                    self._err(400, str(e))
+                except RuntimeError as e:
+                    self._err(409, str(e))
+            elif path in ("/api/train/check", "/api/finetune/check"):
+                try:
+                    if path == "/api/train/check":
+                        plan = webui_training.check(body.get("updates"))
+                        try:
+                            _training_python()
+                        except ValueError as exc:
+                            plan["environment_error"] = str(exc)
+                    else:
+                        plan = webui_finetune.check(body)
+                    self._json({"ok": True, **plan})
+                except (ValueError, OSError) as e:
+                    self._err(400, str(e))
+            elif path in ("/api/train/pick", "/api/finetune/pick"):
+                try:
+                    purpose = "corpus" if path == "/api/train/pick" else str(body.get("purpose") or "")
+                    picked = pick_workspace_folder(purpose=purpose)
+                    self._json({"ok": True, "path": picked or ""})
+                except (ValueError, OSError, subprocess.TimeoutExpired) as e:
+                    self._err(400, str(e))
             elif path == "/api/chat":
                 self._chat(body)
             elif path == "/api/server/start":
@@ -1151,18 +1216,46 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "levels": permissions.LEVELS, **values})
 
     def _config_save(self, body):
-        name = body.get("name") or ""
-        updates = body.get("updates") or {}
-        if not name.endswith(".properties") or "/" in name or "\\" in name:
+        name = str(body.get("name") or "")
+        kind = body.get("kind", "train")
+        updates = body.get("updates")
+        if not isinstance(updates, dict) or not updates or any(
+                not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*", key)
+                or not isinstance(value, (str, float, int))
+                or any(ch in str(value) for ch in ("\r", "\n", "\0"))
+                for key, value in updates.items()):
+            return self._err(400, "配置键或参数值不合法，每个参数只能占一行")
+        p = common.config_path(ROOT, name, kind)
+        if name != os.path.basename(p) or os.path.islink(p):
             return self._err(400, "配置名不合法")
-        p = os.path.join(ROOT, "properties", name)
-        if not os.path.isfile(p):
+        create = body.get("create") is True
+        if not create and not os.path.isfile(p):
             return self._err(404, f"没有这个配置：{name}")
-        backup = cache_layout.path("config/backups")
+        values = {} if create else common.load_properties(p)
+        if "expected" in body and body["expected"] != values:
+            return self._err(409, "配置文件已更改，请重新载入或另存为新配置")
+        if kind == "finetune":
+            parse_settings({**values, **updates})
+        elif create:
+            webui_training.settings(updates, form=True)
+        elif "expected" in body:
+            # 原始配置页可能包含旧版遗留键，保留这些键，和训练入口一样忽略它们。
+            webui_training.settings({**values, **updates})
+        if create:
+            label = "本地微调" if kind == "finetune" else "从零训练"
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            try:
+                with open(p, "x", encoding="utf-8") as f:
+                    f.write(f"# {label}配置\n")
+                    for key, value in updates.items():
+                        f.write(f"{key}={value}\n")
+            except FileExistsError:
+                return self._err(409, f"{label}配置已存在，请换一个名称")
+            return self._json({"ok": True, "changed": [], "added": list(updates)})
+        backup = cache_layout.path("config/backups/" + kind)
         ensure_cache_dir()
         os.makedirs(backup, exist_ok=True)
-        import shutil
-        shutil.copy2(p, os.path.join(backup, f"{name}.{int(time.time())}.bak"))
+        shutil.copy2(p, os.path.join(backup, f"{name}.{time.time_ns()}.bak"))
         changed, added = common.save_properties(p, updates)
         self._json({"ok": True, "changed": changed, "added": added})
 
@@ -1182,14 +1275,18 @@ class Handler(BaseHTTPRequestHandler):
         c = STATE.get("env_install")
         if c and c.alive():
             return self._err(409, "环境依赖正在安装，请等待完成")
-        if (STATE.get("train") and STATE["train"].alive()) or (
-                STATE.get("server") and STATE["server"].alive()):
-            return self._err(409, "训练或桥接服务正在运行，请先停止再安装依赖")
+        if any(webui_finetune.running(key) for key in ("train", "finetune", "server")):
+            return self._err(409, "训练、微调或桥接服务正在运行，请先停止再安装依赖")
         with CHAT_LOCK:
             _stop_worker()                # 避免 pip 覆盖正在使用的 torch DLL
         py, source = common.resolve_python(ROOT)
         if not py:
             return self._err(400, source)
+        if body.get("finetune_only") is True:
+            if not missing_packages(EXTENSIONS):
+                return self._json({"ok": True, "skipped": True, "message": "微调扩展已安装"})
+            args = [py, os.path.join(ROOT, "code", "env_install.py"), "--finetune-only"]
+            return self._spawn_install(args, body)
         raw_index = body.get("torch_index")
         index = "auto" if raw_index is None else str(raw_index).strip()
         torch_type = (body.get("torch_type") or "").strip().lower()
@@ -1260,6 +1357,9 @@ class Handler(BaseHTTPRequestHandler):
             args += ["--numpy-version", numpy_version]
         if transformers_version and not skip_transformers:
             args += ["--transformers-version", transformers_version]
+        self._spawn_install(args, body)
+
+    def _spawn_install(self, args, body):
         if body.get("no_cache"):
             args.append("--no-cache-dir")
         name = f"env/install-{time.strftime('%Y%m%d-%H%M%S')}.log"
@@ -1271,42 +1371,42 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": True, "log": name})
 
     def _train_start(self, body):
-        cfg = body.get("config") or ""
+        cfg = str(body.get("config") or "")
         if not cfg.endswith(".properties"):
             return self._err(400, "请选择一个 .properties 配置")
-        p = os.path.join(ROOT, "properties", os.path.basename(cfg))
+        p = common.config_path(ROOT, cfg)
+        if cfg != os.path.basename(p) or os.path.islink(p):
+            return self._err(400, "配置名不合法")
+        if webui_finetune.running("finetune") or webui_finetune.running("env_install"):
+            return self._err(409, "微调或环境安装正在运行，请先停止")
         if not os.path.isfile(p):
             return self._err(404, f"没有这个配置：{cfg}")
         c = STATE["train"]
         if c and c.alive():
             return self._err(409, "已有训练在跑")
         name = os.path.splitext(os.path.basename(p))[0]
-        py, src = common.resolve_python(ROOT)
-        if not py:
-            return self._err(400, src)
-        known = verified_info(py)
-        if not known:
-            return self._err(400, "项目 Python 还没检测过；请先在「环境」页点“检测环境”")
-        info = known["info"]
-        miss = [n for n in ("torch", "numpy", "transformers") if not info.get(n)]
-        if miss:
-            return self._err(400, f"项目 Python 缺少 {' / '.join(miss)}；请先在「环境」页安装训练依赖")
-        try:
-            ver = tuple(int(x) for x in info["version"].split(".")[:2])
-        except (KeyError, ValueError):
-            ver = (0, 0)
-        if ver < (3, 11):
-            return self._err(400, f"Python 版本过低（需要 3.11+）：{info['version']}")
-        log_name = f"train/{name}-{time.strftime('%Y%m%d-%H%M%S')}.log"
+        py = _training_python()
+        log_name = f"train/{name}-{time.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1000000000:09d}.log"
         args = [py, os.path.join(ROOT, "code", "train.py"),
                 "--config", os.path.relpath(p, ROOT), "--parent-pid", str(os.getpid())]
-        # resume 由界面按钮决定：开始训练=从头，继续训练=接着存档（没有存档时训练脚本会自动从头）
+        if type(body.get("resume", False)) is not bool:
+            return self._err(400, "resume 只能为布尔值")
         args.append("resume=true" if body.get("resume") else "resume=false")
-        STATE["train"] = spawn(
-            args, log_name, raw=True,
-            on_raw=lambda data: HUB.push("train-raw", {"data": data}))
-        STATE["train_config"] = os.path.basename(p)
-        self._json({"ok": True, "log": log_name})
+        saved = webui_training.settings(common.load_properties(p))
+        if "updates" in body and webui_training.settings(body["updates"], form=True) != saved:
+            return self._err(409, "训练配置已更改，请重新载入并核对后再启动")
+        output = os.path.normcase(os.path.abspath(common.resolve_path(ROOT, saved["out_path"])))
+        with CHAT_LOCK:
+            # 另一个启动请求可能已在本次等待对话进程释放期间进入。
+            if STATE.get("train") and STATE["train"].alive():
+                return self._err(409, "已有训练在跑")
+            # 释放目标模型的常驻推理进程，避免占用显存或在重训后继续返回旧权重的结果。
+            if CHAT_WORKER["key"] and CHAT_WORKER["key"][0] == output:
+                _stop_worker()
+            child = spawn(args, log_name, raw=True, on_raw=raw_publisher(HUB.push, "train-raw", log_name))
+            STATE.update(train=child, train_config=cfg, train_output=output, train_stopped=False,
+                         train_log=log_name, train_max_iters=saved["max_iters"], train_resume=bool(body.get("resume")))
+        self._json({"ok": True, **webui_training.status()})
 
     def _stop(self, which):
         c = STATE.get(which)
@@ -1340,7 +1440,13 @@ class Handler(BaseHTTPRequestHandler):
                 self._sse("error", {"error": f"{type(exc).__name__}: {exc}"})
             return
 
-        # 字符级模型使用配置指定的独立推理进程，只接收本次文本。
+        # 本地进程只接收文本，历史由本次请求提供，不在子进程里跨会话缓存。
+        history = body.get("history", [])
+        if not isinstance(history, list):
+            return self._err(400, "history 必须为消息列表")
+        history = [{"role": item["role"], "content": item["content"]} for item in history[-16:]
+                   if isinstance(item, dict) and item.get("role") in ("user", "assistant")
+                   and isinstance(item.get("content"), str) and not item.get("failed")]
         text = str(body.get("text") or "").strip()
         if not text:
             return self._err(400, "消息为空")
@@ -1349,14 +1455,7 @@ class Handler(BaseHTTPRequestHandler):
         path, _props = common.config_model(ROOT, cfg)
         if not path:
             return self._err(404, f"配置 {cfg} 对应的权重不存在（检查 model=）")
-        running = STATE.get("train") and STATE["train"].alive()
-        training_model = ""
-        if running and STATE.get("train_config"):
-            props = common.load_properties(os.path.join(ROOT, "properties", STATE["train_config"]))
-            training_model = (props.get("model") or "").strip()
-        mid = os.path.basename(os.path.normpath(path))
-        if running and training_model and mid == training_model:
-            return self._err(409, f"{mid} 正在训练，换一个模型对话")
+        output = os.path.normcase(os.path.abspath(path))
 
         py, src = common.resolve_python(ROOT)
         if not py:
@@ -1367,12 +1466,14 @@ class Handler(BaseHTTPRequestHandler):
         if not known["info"].get("torch") or not known["info"].get("transformers"):
             return self._err(400, "项目 Python 缺少 torch / transformers；请先在「环境」页安装训练依赖")
         with CHAT_LOCK:
+            if _training_output(output):
+                return self._err(409, f"{os.path.basename(path)} 正在训练，换一个模型对话")
             try:
-                w = ensure_worker(cfg, py, cfg)
+                w = ensure_worker((output, cfg, tuple(sorted(_props.items()))), py, cfg)
             except RuntimeError as e:
                 return self._err(502, str(e))
             rid = f"{int(time.time() * 1000)}-{threading.get_ident()}"
-            if not w["child"].send({"id": rid, "op": "chat", "text": text}):
+            if not w["child"].send({"id": rid, "op": "chat", "text": text, "history": history}):
                 _stop_worker()
                 return self._err(502, "对话进程已退出，请重试")
             self._sse_start()
@@ -1394,10 +1495,10 @@ class Handler(BaseHTTPRequestHandler):
                         continue
                     ev = msg.get("event")
                     if ev == "meta":
-                        self._sse("meta", {"model": mid, "config": cfg,
+                        self._sse("meta", {"model": os.path.basename(path), "config": cfg,
                                            "info": msg.get("info") or {}})
-                    elif ev == "token":
-                        self._sse("token", {"text": msg.get("text") or ""})
+                    elif ev in ("token", "reasoning"):
+                        self._sse(ev, {"text": msg.get("text") or ""})
                     elif ev == "done":
                         self._sse("done", {"text": msg.get("text") or ""})
                         break

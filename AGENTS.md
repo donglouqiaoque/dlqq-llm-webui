@@ -23,19 +23,15 @@ CLI 子进程通过 `code/cli_logs.py` 建立独立的内存日志。生成和�
 1. **依赖与分发**。允许根据功能需要选择可再分发的开源库。
    新增随包依赖须同步更新 `script/make_runtime/` 的依赖、版本约束、许可和版权清单，并验证发行环境。
    前端依赖及字体放在 `web/libs/`，保留上游许可证和版权说明。资源必须支持离线加载，不依赖 CDN。
-2. **只使用算法和框架，禁止任何已有模型权重**。字符级词表由 `code/training_data.py` 根据本次训练语料统计。
-   网络使用 `transformers.GPT2LMHeadModel`，但必须从 `GPT2Config(...)` 随机初始化开始训练。
-   **禁止**：
-   - 用 `from_pretrained("gpt2")` / `AutoModel...from_pretrained(第三方)` 加载外部预训练权重；
-   - 加载任何他人预训练的 `.bin` / `.safetensors` / `.pt` 权重；
-   - 使用 HuggingFace tokenizer、预训练词表或现成模型的 embedding；
-   - 把任何已有模型的权重当作初始化、微调起点或“底座”。
+2. **从零训练与本地微调分开**。`code/train.py` 的新训练必须由 `GPT2Config(...)` 随机初始化
+   `GPT2LMHeadModel`，`code/training_data.py` 只按训练侧统计字符表。此入口禁止外部权重、
+   第三方分词器、预训练词表、代答服务和检索语料作答。续训只能恢复该目录当前从零训练的完整断点。
+   字符模型对话和桥接服务只加载项目自己的标准目录。`ollama_client.py` 仍只承担推理转发。
 
-   **允许**用 `from_pretrained(model\<名字>\)` 读取**本项目自己刚训练出的标准 HF 目录**；
-   它只是加载自己的训练结果，不能作为预训练起点，也不能加载 `model\` 之外的模型。
-
-   **例外（仅推理代理）**：`ollama_client.py` 可以把 HTTP 请求转发给用户自己启动的 Ollama，
-   不读取、不保存、不训练任何第三方权重；它只作为可选外部推理后端，不参与本项目训练链路。
+   **仅微调入口** `code/finetune.py` 可以读取用户指定的本地 HF 因果语言模型（含字符模型）
+   或 Ollama 仓库中的单文件 GGUF 底座及配套分词器。保持离线、`local_files_only=True`、
+   `trust_remote_code=False` 和 `weights_only=True`。不拉取、不修改底座。完整模型或 LoRA 适配器
+   写入全新的 `model/finetune/<output_name>/`。AI 仍不得启动训练、微调或安装依赖。
 3. **git 权限分三层，禁止放宽**：写操作（`commit` / `push` / `add` / `reset` / `checkout` 等）
    **无论用户是否授权都绝对禁止**；`.git` 目录**无论用户是否授权都绝对禁止读写**，无论是标准
    编辑工具（读/写/编辑）还是执行脚本或命令，一律禁止读写 `.git` 目录下的任何文件（读也不行，
@@ -136,6 +132,8 @@ code/                   所有 Python
     webui_main.py       端口绑定、HTTP 服务和退出清理
     webui_server.py     HTTP Handler 与全部 API/SSE 路由
     webui_state.py      共享路径、锁、运行时状态和 SSE Hub
+    webui_training.py   训练参数、语料与断点预检、进程状态
+    webui_finetune.py   微调预检、进程、状态与日志
     webui_sessions.py   会话、工作区、附件、历史与 DSH 媒体辅助
     session_store.py    分文件会话、事务恢复与旧版升级
     webui_cache.py      扫描、清理白名单与保留策略
@@ -157,10 +155,17 @@ code/                   所有 Python
     migration_transfer.py 文件组暂存、校验、回滚和清理
     webui_runtime.py    子进程、训练日志和环境探测
   dsh_session_import.py DSH v4 会话 ZIP 解析（展示历史 / surface 模型历史 / 媒体映射）
-  env_install.py        用项目 Python 安装训练 / 对话依赖
+  env_install.py        用项目 Python 安装训练依赖或微调扩展
   train.py              训练参数、命令行和 LangGraph 训练图
-  training_data.py      语料、字符表、切词缓存和批次
-  training_engine.py    PyTorch 计算、评估、Trainer 存档和采样
+  training_records.py   正文、问答和多轮样本的解析与分组
+  training_data.py      字符表、索引缓存、训练窗口和评估对照
+  training_checkpoint.py  从零训练来源、续训校验和存档保留
+  training_engine.py    PyTorch 更新、评估、存档和预览
+  character_dialog.py   训练、预览、本地对话和桥接共用的角色、历史与结束符
+  finetune.py           微调命令行、参数校验和 LangGraph 微调图
+  finetune_sources.py   配置、依赖检查、HF 目录和 Ollama 清单解析
+  finetune_data.py      文本切片、对话模板、回答掩码和批次填充
+  finetune_engine.py    本地模型加载、全量和 LoRA 微调、结果导出
   chat.py               对话核心：ChatSession（load / reply_stream / set_params）
   chat_worker.py        对话子进程：常驻 ChatSession，stdin/stdout 走 JSON 行
   http_server.py        OpenAI 兼容桥接服务和 HTTP 响应
@@ -195,23 +200,26 @@ web/                    前端（被 webui.py 托管，不需要单独服务器�
       theme.css         浅色主题覆盖样式（自有）
     js/
       markdown.js       Markdown/LaTeX 渲染封装（自有，依赖 libs 中的库）
-      core.js           基础工具、全局状态、标签页和训练终端
+      core.js           基础工具、标签页、训练终端及共用日志回填
+      training.js       训练表单、预检、启停、进度和损失曲线
+      finetune.js       微调配置、本地模型选择及实时指标
       credits.js        分组件展示许可证、依赖和版权声明
       sessions.js       会话/工作区打开、保存、删除、移动和附件
       composer.js       输入区控件、浮层、MCP 面板和配置表单
       models.js         模型能力配置、上下文标签和工具渲染辅助
       agent-timeline.js Agent 时间线、工具卡片、注入/插话和步骤恢复
       agent-chat.js     Agent 新建、压缩、发送、思考与 usage 状态
-      settings.js       对话后端、环境/配置/签名页和训练启动绑定
+      settings.js       对话后端、环境、配置、签名和 SSE 事件绑定
       cache.js          缓存管理页
       rag.js            RAGFlow 配置、工作流、知识库/检索测试和流程日志
       migration.js      跨工程迁移、预览和危险操作确认
       qq.js             QQ 机器人配置、启停、会话和运行日志
       permissions.js    Agent / QQ 共用的工作区权限按钮和弹窗
       theme.js          主题切换、系统主题监听和终端配色
-      main.js           Chat 界面、训练控制、启动初始化和 SSE 同步
+      main.js           Chat 界面、启动初始化和运行状态同步
   libs/                 本地第三方前端库：xterm.js / marked / DOMPurify / KaTeX
-properties/             四个训练配置（要开源，注释写给外人看）
+properties/train/       四个训练配置（要开源，注释写给外人看）
+properties/finetune/    微调配置，含 local_lora.properties
 model/                  本地权重（model\<名字>\ 标准 HF 目录 + checkpoint-<step>\）
 res/                    语料目录（不进版本库）
 .cache/                 训练缓存/日志/配置备份/MCP 与 API 配置、检测结果、工作区注册表、会话、输入区附件、DSH 导入媒体、Agent 运行时 checkpoint（内容忽略；Windows 下自动隐藏）
@@ -221,8 +229,8 @@ licenses/               WebUI 依赖的许可证和源码说明
 
 - 工程根目录靠「向上找到含 `code\train.py` 的那一级」定位（`common.find_root`），脚本搬家不失效。
 - 模型 id = 目录名（`model\chat_demo\` → `chat_demo`）。
-- 续训目录 `model\<名字>\checkpoint-<step>\`：`optimizer.pt` / `scheduler.pt` /
-  `trainer_state.json` / `rng_state.pth`，root 只放最佳模型。
+- 续训目录 `model\<名字>\checkpoint-<step>\` 含标准模型四个文件和 `optimizer.pt`、`scheduler.pt`、
+  `rng_state.pth`、`trainer_state.json`。同名冲突时加后缀。根目录保留最佳模型。
 
 ## 三、启动链路与进程模型
 
@@ -231,6 +239,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
   └─ .runtime\start.exe
        └─ .runtime\python\python.exe code\webui.py    ← 前台运行，加载随包依赖，torch 留给训练和推理子进程
             ├─ 子进程 .runtime\python\python.exe code\train.py --config <cfg> --parent-pid <webui_pid>
+            ├─ 子进程 .runtime\python\python.exe code\finetune.py --config <cfg> --expected-config <摘要> --parent-pid <webui_pid>
             ├─ 子进程 .runtime\python\python.exe code\chat_worker.py --config <cfg> --parent-pid <webui_pid>
             ├─ 子进程 .runtime\python\python.exe code\http_server.py --port <port> --events --parent-pid <webui_pid>
             ├─ 子进程 .runtime\python\python.exe code\env_install.py ...（环境页安装依赖）
@@ -265,7 +274,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
   “未安装-未找到可用的PyTorch版本”并禁止安装；高于 13.4 时按最高支持的 `cu134`
   填入；12.6～13.4 之间按实际版本填入。安装时跳过已安装且版本相同的库。版本输入框留空即安装最新版。
   训练 / 对话 / 桥接服务统一通过 `device_utils.select_device()` 选择设备：CUDA/ROCm → XPU
-  → MPS → NPU → HPU → XLA → MTIA → CPU；CUDA/XPU 使用 bf16 autocast，其它后端走 fp32。
+  → MPS → NPU → HPU → XLA → MTIA → CPU。CUDA/XPU 仅在支持时启用 bf16 自动混合精度，其他情况使用 fp32。
   `make_release_env.ps1 -AuditOnly` 只核对依赖、许可和离线工作流。打包按包元数据与 RECORD 复制
   完整的随包依赖，再以精简后的 Python 复检，不带本地训练包。清单只列 WebUI 用到的包。
   `bin\` 放 WebUI 的 `LICENSE`、`THIRD-PARTY-NOTICES.txt` 和 `licenses\`。MCP 的三项从
@@ -276,7 +285,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
   `GET /api/env/log` 回填；环境页实时用 xterm 原样渲染 pip 的 `\r` / ANSI 原生进度条，
   历史日志回填时会去掉进度条刷新的中间帧和 ANSI，只保留最终可读内容，避免窄窗口重放出现残影。
   不额外生成进度条或心跳日志。日志目录按页面隔离：
-  `logs\train\` / `env\` / `server\` / `chat\` / `sign\`。
+  `logs\train\` / `finetune\` / `env\` / `server\` / `chat\` / `sign\`。
   WebUI 启动时显示逐项检测进度（Python、RAGFlow、MCP、API 模型、CLI 环境和模型），最后恢复上次打开的页签并等待 Chat/Agent/QQ 页面历史加载完成；RAGFlow 未配置 API Key 时
   只显示未配置，不发网络请求，检测成功后把知识库名称写入环境页并同步 RAG 页知识库列表；
   之后训练、对话、服务启动前不重复自动检测，只有手动【检测模型】、环境页【检测环境】或 RAG 页
@@ -315,7 +324,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | GET | `/api/env/log` | 返回 `logs\env\` 中最近一份安装日志的**可读历史尾部**（实时进度帧和 ANSI 已清理）和 `running`，用于浏览器刷新后回填环境安装日志 |
 | GET | `/api/env/latest` | 查询 PyPI / PyTorch 源的最新 torch、numpy、transformers 版本，并返回实际可用的 PyTorch 构建列表；网络失败时回退到已安装/推荐版本 |
 | GET | `/api/licenses?component=webui` 或 `component=mcp` | 按固定组件读取声明、许可文件、Python 包清单和缺失项，默认 WebUI |
-| GET | `/api/configs` | 配置列表 + 解析后的键值 |
+| GET | `/api/configs?kind=train` 或 `kind=finetune` | 按类别返回配置和表单默认值，默认训练。训练用 `model` 表示模型名，排除 `resume` |
 | GET | `/api/models` | `model\` 下的标准模型目录清单（含是否已签名） |
 | GET | `/api/version` | 当前 `project_name` / `version` / `formal` / `channel`；版本后缀含 alpha/beta/rc/preview/dev 时标为预览版 |
 | POST | `/api/cli/model` | 按完整 `model` 标识保存 `override`，空对象恢复检测值 |
@@ -388,14 +397,19 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | GET | `/api/qq/logs` | 返回 QQ 会话/运行日志（`since` 可选），供 QQ 页刷新回填 |
 | POST | `/api/qq/logs/clear` | 清空 QQ 页日志 |
 | GET | `/api/corpora` | `res\` 下的语料目录（文件数、体积） |
-| GET | `/api/train/status` `train/log` | 训练状态与增量日志 |
+| GET | `/api/train/status`、`/api/train/log` | 进程状态、退出码、配置、输出位置与总步数。日志快照返回 `log`、`raw` 和 `offset` |
+| POST | `/api/train/pick`、`/api/train/check` | 只选择语料目录。按 `updates` 预检表单，返回文件数、总大小、输出目录、`resume_step`、`resume_error` 和可选的 `environment_error` |
+| GET | `/api/finetune/models?source=hf` 或 `source=ollama` | 枚举项目模型目录或本机 Ollama 清单 |
+| GET | `/api/finetune/status`、`/api/finetune/log` | 当前任务、退出码、输出位置、独立日志尾部 |
+| POST | `/api/finetune/pick`、`/api/finetune/check` | 本地选择框（`purpose=hf/gguf/corpus/data`），按 `updates` 预检文件和依赖 |
+| POST | `/api/finetune/start`、`/api/finetune/stop` | 核对已保存的 `config` 并启停独立进程，训练、微调和安装互斥 |
 | GET | `/api/server/status` | 桥接服务状态与端口 |
-| GET | `/api/events` | SSE 包括 `train-raw`、`server-log`、`server-chat`、`server-embedding`、`env-raw`、`mcp-status`、`mcp-permissions`、`qq-log`、`session-title`。xterm 渲染保留 `\r` 的训练和环境输出。MCP 状态事件通知断连、重连或目录变化，权限事件通知对应工作区刷新。标题生成完成后推送会话元数据 |
-| POST | `/api/config/save` | 逐行改 value 保存（保注释与键顺序），先备份 |
-| POST | `/api/env/install` | 用项目 Python 安装 torch / numpy / transformers；`torch_type=cpu|gpu|xpu|auto`，`torch_version` / `numpy_version` / `transformers_version` 可留空；`torch_index` 支持 `auto` / `cpu` / `xpu` / 任意 `cuNNN` / `rocmX.Y` / wheel 索引 URL；Apple MPS 用空 index 走默认 PyPI；原始输出走 `env-raw` |
+| GET | `/api/events` | SSE 包括 `train-raw`、`finetune-raw`、`server-log`、`server-chat`、`server-embedding`、`env-raw`、`mcp-status`、`mcp-permissions`、`qq-log`、`session-title`。xterm 渲染保留 `\r` 的训练、微调和环境输出。MCP 状态事件通知断连、重连或目录变化，权限事件通知对应工作区刷新。标题生成完成后推送会话元数据 |
+| POST | `/api/config/save` | `kind` 默认 train，按 `name` 保存 `updates`。传入 `expected` 时先比较原始键值，变化时返回 409。两类配置均支持 `create=true` 排他另存 |
+| POST | `/api/env/install` | `finetune_only=true` 只安装微调扩展。常规请求用项目 Python 安装 torch / numpy / transformers；`torch_type=cpu|gpu|xpu|auto`，`torch_version` / `numpy_version` / `transformers_version` 可留空；`torch_index` 支持 `auto` / `cpu` / `xpu` / 任意 `cuNNN` / `rocmX.Y` / wheel 索引 URL；Apple MPS 用空 index 走默认 PyPI；原始输出走 `env-raw` |
 | POST | `/api/env/stop` | 停止正在运行的依赖安装，连同 pip 子进程树一起强制结束；返回 `stopped` |
-| POST | `/api/train/start` `train/stop` | 启动 / 停止训练子进程 |
-| POST | `/api/chat` | 本地字符模型传 `config + text`，API、CLI、Ollama 传 `config + messages`。支持联网的模型每轮最多执行一批联网工具。返回 SSE：`context` / `compaction` / `inject` / `meta` / `reasoning` / `token` / `tool` / `tool_result` / `done` / `error`；`web_search=true` 时向支持工具的 API / Ollama 模型提供 `dlqq-mcp` 的 `dlqq_deepseek_web_search` 和 `dlqq_deepseek_web_fetch` 工具定义，由模型发起工具调用，结果以 tool 消息返回后继续回答；固定以 `.runtime\default_workspace` 作为 MCP 工作区；系统提示词/时间只在首次或变化时注入，工具定义/变更只在开关或 schema 变化时注入；工具失败只返回失败结果并继续回答 |
+| POST | `/api/train/start`、`/api/train/stop` | 按 `config` 和布尔值 `resume` 启停训练。启动时传入的 `updates` 经转换后必须与磁盘配置一致 |
+| POST | `/api/chat` | 本地字符模型传 `config + text + history`（可选最近 8 轮完整文本问答），API、CLI、Ollama 传 `config + messages`。支持联网的模型每轮最多执行一批联网工具。返回 SSE：`context` / `compaction` / `inject` / `meta` / `reasoning` / `token` / `tool` / `tool_result` / `done` / `error`；`web_search=true` 时向支持工具的 API / Ollama 模型提供 `dlqq-mcp` 的 `dlqq_deepseek_web_search` 和 `dlqq_deepseek_web_fetch` 工具定义，由模型发起工具调用，结果以 tool 消息返回后继续回答；固定以 `.runtime\default_workspace` 作为 MCP 工作区；系统提示词/时间只在首次或变化时注入，工具定义/变更只在开关或 schema 变化时注入；工具失败只返回失败结果并继续回答 |
 | POST | `/api/server/start` `server/stop` | 启停桥接服务 |
 | POST | `/api/sign` | `mode=compute|verify`，跑签名工具 |
 
@@ -408,33 +422,46 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 
 - **语法**：一行一个 `key=value`，`#` 开头是整行注释。
 - **禁止行尾注释**：解析器按 `split("=", 1)` 取值，行尾注释会被当成值。
-- **四个配置保持同构**：`chat_demo` / `dlqq_exam` / `dlqq_llm` / `dlqq_poem` 键集合、顺序、分节一致。
-- **只能写 `CONFIG` 里已有的键**：`code/train.py` 的 `CONFIG` 是唯一来源。
-- **保存规则**：一律走 `common.save_properties`（只改 value，保留注释/空行/顺序），
-  保存前按文首说明的临时目录约定备份。
+- **配置隔离**。`common.config_path` 按 `kind` 选择 `properties/train/` 或 `properties/finetune/`，
+  文件名不能带路径。对话和桥接服务的字符模型只读取训练配置。旧版平铺配置迁入 train，已有分类按原位置迁移。
+- **训练配置**。`chat_demo` / `dlqq_exam` / `dlqq_llm` / `dlqq_poem` 的键、顺序和分节一致，
+  表单从 `code/train.py` 的 `CONFIG` 读取默认值，将 `out_path` 转成 `model`。切换页签与状态轮询不能覆盖草稿。
+  `webui_training.py` 复用 `train.validate_settings` 和 `training_records.list_corpus_files`，不读取语料正文或权重。
+  预检先列文件并核对依赖，按 `training_checkpoint.check_resume_settings` 检查断点元数据。无可用断点不影响从零训练，实际恢复时仍须通过完整校验。
+- **微调配置**。按 `finetune_sources.Settings` 校验，拒绝未知参数。`--check-config` 只校验参数和建图。
+  预检只查本地清单、模型文件、语料路径和依赖，`finetune_engine.py` 才会加载权重。
+  GGUF 必须解量化。LoRA 和全量模式共用微调图，问答只训练回答。微调扩展由用户在环境页按需安装，
+  不随包分发，不改已安装的 torch、numpy、transformers 版本。外部底座优先使用原生聊天模板。
+  项目字符底座的问答必须复用 `dlqq-chat-v1`。缺少专用 ID 时仅支持纯文本微调，禁止扩词表或回退到中文前缀训练。
+- **保存规则**。更新用 `common.save_properties` 保留注释、空行和顺序，备份到 `.cache/config/backups/<kind>/`。
+  训练和微调的另存操作都只新建配置，禁止覆盖同名文件。另存训练配置不改变模型名称。
 - **不再有 `python=` 键**：解释器固定为 `.runtime\python\python.exe`，旧配置里遗留的
   `python=` 只会被忽略，不参与任何解析。
-- **续训由界面决定**：训练页【继续训练】按钮会传 `resume=true`，配置里不再有 `resume` 键。
+- **续训由界面决定**。【从零训练】不读已有参数。【继续训练】传 `resume=true`，训练配置文件里的 `resume` 无效。
 
 | 键 | 含义 |
 |---|---|
 | `data_path` | 语料**目录**（相对工程根） |
+| `data_format` / `q_field` / `a_field` | 数据格式及成对指定的问题和回答字段 |
+| `prompt` | 训练结束时的采样提示 |
 | `model` | 模型名，自动落到 `model\<名字>\` 标准 HF 目录 |
 | `cache_dir` | 切词缓存根目录（默认 `.cache`），每组写入 `training/<指纹>/` |
-| `chat_mode` / `chat_temperature` / `chat_top_k` / `chat_max_new` | 对话参数，加载时读取 |
-| `n_layer` / `n_head` / `n_embd` / `block_size` / `batch_size` | 结构与每步 token 数 |
+| `chat_mode` / `chat_temperature` / `chat_top_k` / `chat_repeat_penalty` / `chat_max_new` | 对话参数，加载时读取 |
+| `n_layer` / `n_head` / `n_embd` / `block_size` / `batch_size` | 结构、窗口和每个微批的样本数 |
 | `max_iters` / `eval_interval` / `eval_iters` | 步数与评估节奏 |
 | `lr` / `warmup_iters` / `lr_decay` / `min_lr_frac` / `weight_decay` / `grad_clip` / `dropout` / `seed` | 优化 |
 | `grad_accum` / `grad_checkpoint` | 等效 batch / 省显存 |
 | `save_every` / `keep_best_checkpoints` / `keep_forced_checkpoints` / `save_dtype` | 定时存档 / 最优存档上限 / 强制存档上限 / 存档精度 |
-| `max_vocab` / `val_frac` | 词表上限 / 尾部验证集比例 |
+| `max_vocab` / `val_frac` | 字符表容量和按问题或正文分组留出的比例 |
+| `qa_ratio_start` / `qa_ratio_end` / `qa_ramp_start` | 混合语料抽问答批次的起止概率与过渡起点 |
+| `qa_focus_kinds` / `qa_focus_ratio` | 优先问答类型和它在问答采样、评估中的权重 |
 
 ## 六、运行时行为（改代码前先理解）
 
 **本地存储（v0.1.1-alpha.1）**。WebUI 启动时先升级 `.cache`，`version.json` 记录布局版本 2。
 配置在 `config/{api,mcp,qq,rag}/`，配置备份在 `config/backups/`，检测结果在 `detection/`，
-工作区注册表在 `workspaces/{agent,qq}.json`。训练沿用原指纹，按组移动 `data.bin` 和 `meta.json`。
-复用前核对指纹参数和 uint16 文件长度。单文件原子写入使用 `cache_layout.atomic_json`，临时文件放在同卷的 `temp/`。
+工作区注册表在 `workspaces/{agent,qq}.json`。迁移时按原指纹成组移动 `data.bin` 和 `meta.json`。
+训练复用前核对布局、指纹参数、分组偏移和文件总长度。单文件原子写入使用 `cache_layout.atomic_json`，临时文件放在同卷的 `temp/`。
 分类日志在 `logs/`。CLI 和 QQ 实时日志仍在内存中。跨工程迁移支持 schema 2 和 0.1.0 平铺布局。
 旧版按应用版本或无版本备份的缓存特征识别。允许从目标 `.ai_res/temp/` 下的独立备份迁入。
 转换旧会话复用 `session_store.split_parts`，清理来源前检查全部目标分片。只在目标转换，禁止扫描时原地升级。
@@ -460,33 +487,44 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 每类日志保留 20 份，临时文件保留 7 天。检测结果仅手动清理。WebUI 训练期间禁清训练缓存。
 配置、工作区、会话、附件、媒体、备份和恢复数据禁止纳入清理白名单。
 
-**训练日志回填**：`/api/train/log` 只读取 `logs\train\` 下的训练日志；
+**训练日志与进度**。`/api/train/log` 只读 `logs\train\`，`/api/finetune/log` 只读 `logs\finetune\`。增量分别由 `train-raw` 和 `finetune-raw` 推送。
+`core.js` 的 `createRunLog` 按日志名区分任务。快照的 `offset` 与增量的 `start`、`offset` 均为 UTF-8 字节位置。回填期间暂存增量，去重后衔接，发现缺口重新读取。
+`training_engine.py` 用回车帧报告已完成的更新步数，不额外执行评估。`training.js` 处理分块和回车，只用最近最多 100 个真实评估点画曲线。定时存档不计为新评估。
 环境、服务、对话、签名日志分别在 `logs\env\` / `server\` / `chat\` / `sign\`，
 各页面只读自己的目录，不再从同一个平铺目录按文件名猜。
 
-**数据管线**：分块读（4M 字）→ `np.bincount` 统计 → 取前 `max_vocab` → `searchsorted` 编码 uint16
-写缓存 → 训练用 `np.memmap` 随机读，内存与语料大小无关。
-缓存指纹 = 源绝对路径 + 每个文件的（相对路径、大小、mtime、格式、问答字段）+ `max_vocab` + `val_frac`；
-**改这些会让缓存失效**（15 GB 语料约 5 分钟重切）。
+**语料与缓存**。`training_records.py` 逐条解析正文、问答和多轮 `messages`。按规范化问题、整段对话的首问、
+正文记录或文本分段确定留出集。系统提示、思考和不同回答不改变同一问题的分组。`training_data.py` 只从训练侧统计正文字符。
+训练缓存 `layout=3` 的指纹包括 `dialog_format`、文件相对路径、大小、修改时间、格式、编码、问答字段、`max_vocab`、`val_frac` 和优先类型。
+`data.bin` 先存 uint16 字符编号，再按组存 uint64 的位置、提示长度和目标长度。训练用 `np.memmap` 只读映射。
+语料分批处理，索引和洗牌数组随窗口数增长。不得把旧布局视为有效样本。
 
-**验证集**从语料**尾部**切；按类别排序的语料要先打乱。
+**对话模板**。训练、预览、对话、桥接和项目字符微调共用 `character_dialog.py` 的 `dlqq-chat-v1`。
+问答使用 `messages` 的 `role/content` 或成对字段。开头可有一条 `system`。正文清除内部控制字符，保留可见示例。
+问答词表预留 6 个单字符 ID，`system`、`user`、`assistant`、`reasoning`、`final` 和 `end`。纯文本不预留。
+仅接受助手或问答行的显式 `reasoning_content` 文本，也识别 `reasoning`、`thinking`、`think`。缺省直接学习 `final`。
+每轮目标为可选的思考标记和标注、最终回答标记和正文、一个结束符。历史只保留问题和最终回答。按训练和验证分组记录有效思考标注数。
 
-**训练图**。`train.py` 的 `CONFIG` 是参数来源。导入模块和 `--check-config` 都不能加载语料或触发训练。
-`training_data.py` 按训练集和验证集长度的较小值减 2 计算安全窗口，必要时下调 `block_size`，下限为 8。
-`training_engine.py` 持有模型、优化器、调度器与内存映射。图状态只保存步号和指标。
-先恢复进度，再按区间计算到下次评估、定时存档或最后一步。步号包含 `max_iters`。
-在该步参数更新前评估并保存最佳模型，定时存档在正数步更新后保存下一步的步号。训练续跑以 Trainer 存档为准。
+**损失与采样**。正文连续预测。问答按样本切窗，长回答保留前文，每个目标只计分一次。`WindowPool.padded`
+只将目标左移一位，提示（包括助手角色）和右侧填充用 `-100` 排除。只投影有效位置，按有效目标数加权，日志按进程统计有效目标和含结构标记的回答目标。
+各组每轮洗牌不放回，问答在随机抽出的 8 批内按长度组批，再打乱批次顺序。`dlqq_llm` 前 60% 步数按
+20% 概率抽问答，随后 20% 线性过渡，末 20% 保持 80%。问答优先抽 `BELLE` 和 `OpenQA`，独立语料只用可用组。
 
-**保存策略**：验证损失变好时更新 `model\<名字>\` 最佳模型，并写一个
-`checkpoint-<step>\`；`save_every > 0` 时额外写 checkpoint。
-checkpoint 始终保留 `optimizer.pt` / `scheduler.pt` / `rng_state.pth`，可续训；
-`keep_best_checkpoints` / `keep_forced_checkpoints` 分别限制最近 N 个最优/强制
-checkpoint（0 = 不保留，-1 = 不限制）。
-root 目录始终只有 `config.json` / `model.safetensors` / `chars.json` / `meta.json`，
-不含优化器，可直接发布。
+**评估**。固定窗口，评估不推进训练游标。优先按问答组权重汇总回答损失选最佳，正文单列，纯正文按正文损失选。
+错配对照只交换当前问题，给定 `final` 比较同一位置的最终回答前缀，排除历史和思考。用错配减原题损失，仅作诊断。禁止以训练题、训练预览或错配差宣称泛化能力。
 
-**对话参数优先级**：`显式参数` > `properties\<配置名>.properties` > `模型文件里存的` > `默认值`
-（网页对话与桥接服务都按这个顺序取，`chat.py` 与 `http_server.py` 各实现一份，改一处要同步另一处）。
+**训练图**。配置来源为 `train.py` 的 `CONFIG`。导入和 `--check-config` 都不能加载语料、权重或启动训练。
+`training_engine.py` 持有模型、优化器、调度器和映射。图状态只存步号和指标。步号为已完成的优化器更新数。
+到达评估、定时存档或最后一步时处理相应事件。首次事件和最后一步均在更新后验证。短样本不改变 `block_size`。
+
+**存档与续训**。输出须在 `model/<名字>/`，排除 `finetune` 和链接。最佳模型只导出推理文件，`save_dtype` 不改变训练参数。
+续训断点保留训练精度，最后写 `trainer_state.json`。同一步最佳和定时存档共用一份，保留规则取并集，仅清理同一轮的断点。
+根目录和断点的 `meta.json` 保存 `chat_template` 格式及标记到 ID 的映射。`training_checkpoint.py` 核对 `dlqq-scratch-v3`、运行标识、输出目录、语料指纹、字符表、训练设置和权重摘要。各组游标总数必须与已完成步数、批量和累积次数一致。
+恢复模型、优化器、调度器、随机状态与各组游标，拒绝旧格式、不匹配和仅有推理权重的目录。可调大 `max_iters`。
+
+**对话参数**。显式参数优先，其次是 `properties/train/<配置名>.properties`、`meta.json` 和默认值。
+网页、命令行和桥接服务共用 `character_dialog.py`。网页和命令行最多提供最近 8 轮完整文本记录。
+窗口优先容纳当前问题、能放下的完整系统提示及最近整轮，超长问题保留首尾。加载时核对模板与字符表，纯文本导出固定为续写。常驻进程不能跨请求私存历史。
 
 **API（OpenAI 兼容，含 Ollama）**。`openai_client.py` 只用标准库实现 Responses、Chat Completions、models 和
 embeddings 请求。配置保存在 `.cache/config/api/providers.json`，只保存 `name` / `base_url` / `api_key_env`；
@@ -820,10 +858,10 @@ base64 字符数计费。聊天消息里的图片和输入框待发送图片预�
 输入区主按钮同一位置两态：空闲显示 `↑` 发送，生成中显示 `■` 停止；
 图片/文件读取中或提交中禁用。
 
-**生成停止**：提示词用 `用户：` / `助手：`；生成到下一个 `用户：` 直接截断；词表缺这两个标记时
-自动切「续写模式」。
+**生成停止**。新模板按专用 `TURN_END` 或下一角色 ID 停止，换行和正文里的称呼不终止回答。旧中文前缀仅在既有权重推理时使用。
+思考与正文经 LangChain 分开传递，网页分别消费 `reasoning` 和 `token` 事件，桥接对应 `reasoning_content` 和 `content`。截断的思考不能并入正文。桥接按实际生成 ID 数计量，耗尽预算时返回 `length`。
 
-**训练中对话**：只允许换**不同**的模型；与训练配置同名的模型会被拒绝（拖慢且可能读到半成品）。
+**训练中对话**。按实际输出路径释放对应常驻进程并拒绝访问训练中的模型，仍可选其他模型。
 
 ## 七、代码风格
 
@@ -838,14 +876,14 @@ base64 字符数计费。聊天消息里的图片和输入框待发送图片预�
 - **命名**：函数/变量 `snake_case`，常量 `UPPER_SNAKE_CASE`，类 `CamelCase`；配置键与 `CONFIG` 一致。
 - LangGraph 状态和运行上下文、LangChain 模型、工具参数、数据类和 Pydantic 校验使用类型注解。
 - **不引入日志框架**。使用 `print(..., flush=True)` 或 WebUI 日志队列。
-- **模型唯一定义**。`code/model.py` 封装 `transformers.GPT2LMHeadModel`。`training_engine.py`、`chat.py`
-  和 `http_server.py` 共用该定义。训练必须随机初始化，禁止加载任何第三方预训练权重。
+- **字符模型唯一定义**。`code/model.py` 封装 `transformers.GPT2LMHeadModel`。`training_engine.py`、
+  `chat.py` 和 `http_server.py` 共用该定义。本地底座加载仅用于独立微调入口，遵守第 2 条。
 
 ## 八、已知限制
 
 - **旧权重不兼容**：换成 GPT-2 后，旧版手写 GPT 的 `.pt` 参数名不同，不能直接加载；
   需要用本项目语料重新训练。
-- **字符级 + 短上下文**：`block_size` 256 时一条长消息只能看到最后一段。
+- **字符窗口有限**。过长问题会舍弃中段，较早历史可能放不下。单轮训练样本无法保证多轮指代能力。
 - **小模型会背语料**：同题复现能力强，换问法就露馅；不要拿训练题报分数。
 - **桥接服务不是 agent**：不调用工具、不规划，只适合验证链路。
 - **Agent 工具过多**：一次勾选 100+ 个 MCP 工具会占用大量上下文，并增加模型编造工具名或

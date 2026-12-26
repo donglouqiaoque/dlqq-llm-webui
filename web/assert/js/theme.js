@@ -52,6 +52,7 @@
     const terms = [];
     try {
       if (typeof TRAIN_TERM !== 'undefined' && TRAIN_TERM) terms.push(TRAIN_TERM);
+      if (typeof FineTune !== 'undefined' && FineTune.terminal) terms.push(FineTune.terminal);
     } catch (e) {}
     try {
       if (typeof ENV_TERM !== 'undefined' && ENV_TERM) terms.push(ENV_TERM);

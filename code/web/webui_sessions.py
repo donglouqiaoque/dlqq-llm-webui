@@ -227,18 +227,24 @@ def add_workspace(path, title=""):
     return w
 
 
-def pick_workspace_folder(initial_path=""):
-    """在 WebUI 所在桌面弹出原生目录选择框，返回绝对路径。"""
+def pick_workspace_folder(initial_path="", *, purpose="workspace"):
+    """复用本机置顶选择框。微调可以选择模型目录、GGUF 文件或语料。"""
     if os.name != "nt":
-        raise ValueError("当前系统不支持原生目录选择")
-    # 用一个 TopMost 的隐藏 owner 承载 FolderBrowserDialog：
+        raise ValueError("当前系统不支持原生路径选择")
+    titles = {"workspace": "浏览工作区目录", "hf": "选择 HF 底座目录",
+              "corpus": "选择语料目录", "gguf": "选择 GGUF 模型", "data": "选择语料文件"}
+    filters = {"gguf": "GGUF 模型|*.gguf|全部文件|*.*",
+               "data": "微调语料|*.txt;*.jsonl;*.ndjson;*.json"}
+    if purpose not in titles:
+        raise ValueError("未知的路径选择类型")
+    # 用一个 TopMost 的隐藏 owner 承载原生对话框：
     # 浏览器窗口在后台时，普通对话框可能被压到浏览器下面；owner 置顶后
     # 系统会把模态对话框保持在最前，避免用户必须最小化浏览器。
     script = (
         "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
         "Add-Type -AssemblyName System.Windows.Forms;"
         "$owner=New-Object System.Windows.Forms.Form;"
-        "$owner.Text='浏览工作区目录';"
+        "$owner.Text=$env:DLQQ_PICK_TITLE;"
         "$owner.TopMost=$true;"
         "$owner.ShowInTaskbar=$false;"
         "$owner.FormBorderStyle=[System.Windows.Forms.FormBorderStyle]::None;"
@@ -248,25 +254,35 @@ def pick_workspace_folder(initial_path=""):
         "$owner.Opacity=0;"
         "$owner.Show();"
         "$owner.Activate();"
+        "if($env:DLQQ_PICK_FILTER){"
+        "$d=New-Object System.Windows.Forms.OpenFileDialog;"
+        "$d.Title=$env:DLQQ_PICK_TITLE;$d.Filter=$env:DLQQ_PICK_FILTER"
+        "}else{"
         "$d=New-Object System.Windows.Forms.FolderBrowserDialog;"
-        "$d.Description='浏览工作区目录';"
+        "$d.Description=$env:DLQQ_PICK_TITLE;"
         "if($env:DLQQ_PICK_INITIAL){$d.SelectedPath=$env:DLQQ_PICK_INITIAL};"
-        "$d.ShowNewFolderButton=$true;"
-        "if($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK)"
-        "{[Console]::Out.Write($d.SelectedPath)};"
+        "$d.ShowNewFolderButton=$true};"
+        "if($d.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK){"
+        "if($env:DLQQ_PICK_FILTER){[Console]::Out.Write($d.FileName)}"
+        "else{[Console]::Out.Write($d.SelectedPath)}};"
         "$owner.Dispose()"
     )
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.run(
         ["powershell.exe", "-NoProfile", "-STA", "-Command", script],
         capture_output=True, timeout=300, creationflags=flags,
-        env=dict(os.environ, DLQQ_PICK_INITIAL=initial_path))
+        env=dict(os.environ, DLQQ_PICK_INITIAL=initial_path,
+                 DLQQ_PICK_TITLE=titles[purpose], DLQQ_PICK_FILTER=filters.get(purpose, "")))
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
         raise ValueError(err or "目录选择窗口打开失败")
     path = proc.stdout.decode("utf-8", errors="replace").strip()
     if not path:
         return None
+    if purpose in filters:
+        if not os.path.isfile(path):
+            raise ValueError("选择的文件不存在")
+        return os.path.abspath(path)
     if not os.path.isdir(path):
         raise ValueError("选择的目录不存在")
     return _canonical_path(path)

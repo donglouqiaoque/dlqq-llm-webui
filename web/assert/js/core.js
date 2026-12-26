@@ -216,7 +216,8 @@ function updateTrainProgress() {
 function fitTrainTerm() {
   if (!TRAIN_TERM) return;
   const el = $('#trainLog');
-  const cols = Math.max(40, Math.floor((el.clientWidth - 16) / 7.2));
+  if (!el.clientWidth || !el.clientHeight) return;
+  const cols = Math.max(20, Math.floor((el.clientWidth - 25) / 7.3));
   // 固定视口高度，交给 xterm 自己的 viewport 滚动；不再让终端高度
   // 跟内容无限增长，避免外层和 xterm 两套滚动条抢事件。
   const rows = Math.max(8, Math.floor((el.clientHeight - 16) / 16));
@@ -230,7 +231,7 @@ function initTrainTerm() {
   }
   try {
     TRAIN_TERM = new Terminal({
-      convertEol: false,
+      convertEol: true,
       cursorBlink: false,
       disableStdin: true,
       scrollback: 100000,
@@ -245,7 +246,7 @@ function initTrainTerm() {
     TRAIN_PROGRESS.className = 'xterm-progress';
     el.appendChild(TRAIN_PROGRESS);
     fitTrainTerm();
-    window.addEventListener('resize', fitTrainTerm);
+    new ResizeObserver(fitTrainTerm).observe(el);
     requestAnimationFrame(() => {
       fitTrainTerm();
       setTimeout(fitTrainTerm, 120);
@@ -261,13 +262,15 @@ function trainWrite(data) {
     $('#trainLog').textContent += data;
     return;
   }
-  TRAIN_PENDING += data;
-  let pos;
-  while ((pos = TRAIN_PENDING.indexOf('\n')) >= 0) {
-    const line = TRAIN_PENDING.slice(0, pos + 1);
-    TRAIN_PENDING = TRAIN_PENDING.slice(pos + 1);
+  // 连续回车刷新只保留当前帧，不能让整个训练区间的进度堆积在内存中。
+  const records = (TRAIN_PENDING + data).split('\n');
+  TRAIN_PENDING = records.pop();
+  const cut = TRAIN_PENDING.lastIndexOf('\r', TRAIN_PENDING.length - 2);
+  if (cut >= 0 && cut < TRAIN_PENDING.length - 1) TRAIN_PENDING = TRAIN_PENDING.slice(cut + 1);
+  if (records.length) {
     const atBottom = termAtBottom(TRAIN_TERM);
-    TRAIN_TERM.write(line, () => {
+    const lines = records.map(line => line.replace(/\r$/, '').split('\r').pop());
+    TRAIN_TERM.write(lines.join('\n') + '\n', () => {
       if (atBottom) TRAIN_TERM.scrollToBottom();
     });
   }
@@ -288,7 +291,59 @@ function trainReset() {
   }
 }
 
-const TAB_IDS = new Set(['train', 'chat', 'agent', 'qq', 'api', 'cli', 'server', 'env',
+// 训练和微调的磁盘快照、SSE 都使用同一份日志的 UTF-8 字节位置，刷新时保留已显示的滚动位置。
+function createRunLog(kind, active, reset, write, fail) {
+  let name = '', offset = 0, pending = null;
+  const encoder = new TextEncoder(), decoder = new TextDecoder();
+
+  function append(data, end) {
+    if (end <= offset) return;
+    const bytes = encoder.encode(data);
+    if (end - offset < bytes.length) data = decoder.decode(bytes.subarray(bytes.length - (end - offset)));
+    offset = end;
+    write(data);
+  }
+  async function replay(events = [], recoverGap = true) {
+    if (!active()) return;
+    const buffer = pending = pending ? pending.concat(events) : events;
+    try {
+      const r = await api(kind + '/log');
+      if (pending !== buffer || !active()) return;
+      if (!r.ok) throw new Error(r.error || '无法读取日志');
+      const raw = r.raw || '', end = r.offset || 0;
+      if (name !== r.log || end < offset || end - offset > encoder.encode(raw).length) {
+        name = r.log || '';
+        offset = 0;
+        reset(name);
+      }
+      append(raw, end);
+    } catch (e) { if (pending === buffer) fail(e); }
+    finally {
+      if (pending === buffer) {
+        pending = null;
+        // 回填时的在途事件可能来自刚结束的旧任务，不能让它们清空新任务的指标。
+        if (active()) for (const event of buffer) {
+          if (event.log !== name) continue;
+          if (event.start > offset) {
+            // 快照响应在路上时也可能漏掉事件。至多补读一次，不能跨过缺口推进游标。
+            if (recoverGap) await replay(buffer, false);
+            break;
+          }
+          append(event.data, event.offset);
+        }
+      }
+    }
+  }
+  function onRaw(event) {
+    if (!active()) return;
+    if (pending) pending.push(event);
+    else if (event.log !== name || event.start > offset) replay([event]);
+    else append(event.data, event.offset);
+  }
+  return {replay, onRaw, get name() { return name; }};
+}
+
+const TAB_IDS = new Set(['train', 'finetune', 'chat', 'agent', 'qq', 'api', 'cli', 'server', 'env',
                          'config', 'cache', 'migration', 'tool', 'mcp', 'rag', 'credits']);
 
 function persistActiveTab(tab) {
@@ -311,9 +366,8 @@ function activateTab(tab, options) {
   document.querySelectorAll('nav button').forEach(x => x.classList.remove('on'));
   document.querySelectorAll('section').forEach(x => x.classList.remove('on'));
   b.classList.add('on'); $('#' + b.dataset.tab).classList.add('on');
-  if (b.dataset.tab === 'train') {
-    requestAnimationFrame(fitTrainTerm);
-  }
+  if (tab === 'train') pending = Training.activate();
+  if (tab === 'finetune') pending = FineTune.activate();
   if (b.dataset.tab === 'env') {
     requestAnimationFrame(fitEnvTerm);
   }
@@ -373,7 +427,8 @@ window.addEventListener('hashchange', () => {
   if (TAB_IDS.has(tab)) activateTab(tab, { skipPersist: true });
 });
 
-let CONFIGS = [];
+let CONFIGS = [], TRAIN_DEFAULTS = {};
+let FT_CONFIGS = [], FT_DEFAULTS = {};
 let CHAT_CONFIGS = [];               // 本地 + 仅对话 Ollama 模型
 let SERVICE_CONFIGS = [];            // 本地 + API + CLI + 全部 Ollama 模型（含 embedding）
 let MCP_SERVERS = [];                // MCP 服务器配置
@@ -450,22 +505,26 @@ function appendMessageImages(node, images) {
   node.appendChild(box);
   return box;
 }
-// 把下拉切到某个配置（配置决定模型、语料与采样参数，不需要别的下拉）
-function applyConfigSelection(name) {
-  const c = CONFIGS.find(x => x.name === name);
-  if (!c) return;
-  $('#trainCfg').value = c.name;
-  $('#cfgSelect').value = c.name;
-  renderCfgForm();
-  loadPy('train', c.name);
+function setConfigOptions(select, configs, preferred = select.value) {
+  select.replaceChildren(...configs.map(c => new Option(c.name, c.name)));
+  if (configs.some(c => c.name === preferred)) select.value = preferred;
+}
+async function loadFineTuneConfigs() {
+  const r = await api('configs?kind=finetune');
+  if (!r.ok) throw new Error(r.error || '无法读取微调配置');
+  FT_CONFIGS = r.configs || [];
+  FT_DEFAULTS = r.defaults || {};
+}
+async function loadTrainConfigs() {
+  const r = await api('configs?kind=train');
+  if (!r.ok) throw new Error(r.error || '无法读取训练配置');
+  CONFIGS = r.configs || [];
+  TRAIN_DEFAULTS = r.defaults || {};
 }
 async function loadConfigs() {
-  const r = await api('configs');
-  CONFIGS = r.configs || [];
-  $('#trainCfg').innerHTML = CONFIGS.map(c =>
-    `<option value="${c.name}">${c.name}</option>`).join('');
-  $('#cfgSelect').innerHTML = CONFIGS.map(c => `<option value="${c.name}">${c.name}</option>`).join('');
-  renderCfgForm();
+  await Promise.all([loadTrainConfigs(), loadFineTuneConfigs()]);
+  Training.configUpdated();
+  refreshCfgPicker();
   await loadAllPy();
   await loadChatConfigs();
 }

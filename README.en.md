@@ -17,7 +17,7 @@ signature verification and release packaging.
 
 Core capabilities:
 
-- **Local models**: character-level vocabulary, GPT-2 training from scratch, chat and sampling; **no third-party pretrained weights** and no HuggingFace tokenizer.
+- **Local models** include GPT-2 training from scratch with a character vocabulary, chat and sampling. Fine-tune supports full and LoRA updates on local HF and Ollama / GGUF text models.
 - **Agent / QQ**: the Agent supports built-in tools, MCP tools and RAGFlow retrieval; the official QQ bot supports groups, private chats, images, quotes, reply policies and command keyboards.
 - **External models**: OpenAI-compatible APIs, Ollama and Codex CLI; an OpenAI-compatible bridge serves DSH and other clients.
 - **Engineering**: a 15-tab WebUI, bundled project Python, environment detection/installation, MCP/RAG configuration, SHA-256 model signing and release packaging.
@@ -25,14 +25,10 @@ Core capabilities:
 **Project history**: This project was migrated here from the `dlqq-llm` repository and was then named **`dlqq-llm-train`**. The old repository was deleted and rebuilt; this is a new repository with a fresh commit history; the open-source license was changed from Apache 2.0 to MIT. It has since grown into a comprehensive local AI project and is now further renamed **`dlqq-llm-webui`**.
 
 ```
-corpus  →  character-level vocab  →  GPT-2 (from scratch)  →  AdamW training  →  sampling
+Corpus → grouped holdout → training vocabulary → random GPT-2 → AdamW updates → evaluation and sampling
 ```
 
-The local model network is `GPT2LMHeadModel` from transformers; training starts from random
-initialisation via `GPT2Config(...)` and uses only this project's corpus. Inference only calls
-`from_pretrained` on a standard directory this project saved itself — **no third-party
-pretrained weights**.
-The default tier has ~0.8 M parameters; an 8 GB laptop GPU trains it in minutes.
+Train builds a character vocabulary from the training split and initializes `GPT2LMHeadModel(GPT2Config(...))` with random weights. Use `chat_demo` to test the workflow. The `dlqq_llm` preset learns both text and dialogue with a single model.
 
 > The old hand-written GPT `.pt` files use different parameter names and **cannot be loaded
 > directly**; retrain after switching.
@@ -74,15 +70,16 @@ The WebUI has fifteen tabs.
 
 | Tab | What it does |
 |---|---|
-| Train | pick a config and corpus, press Start; logs stream live and land in `.cache\logs\train\`. The Train page restores training logs only; environment install logs stay on the Environment page |
+| Train | Edit a character GPT configuration, check the corpus and checkpoints, start from scratch or resume, and follow progress, training and validation loss, and logs |
+| Fine-tune | Choose a local HF or Ollama / GGUF model and corpus, check the inputs, monitor loss and export a new result |
 | Chat | pick a config and type; the reply streams character by character, and reasoning uses the same collapsible timeline as Agent and is saved with the session; stop at any time |
 | Agent | pick a tool-capable API model; run with MCP tools and built-in RAGFlow retrieval tools, or chat without tools |
 | QQ | start the official QQ bot service; QQ messages are handled by the local Agent with built-in and MCP tools, and the page shows chat and runtime logs |
 | API | connect any OpenAI-compatible service; only the API Key environment variable name is stored |
 | CLI | inspect Codex login status, the installed catalog and call logs. Click a model to edit settings |
 | Server | run a local OpenAI-compatible bridge; every request shows up on the page in real time |
-| Environment | inspect the project Python and accelerators, install / update torch / numpy / transformers; show the last RAGFlow status from startup or the RAG tab |
-| Config | edit `properties\*.properties` in a form; comments and key order are preserved |
+| Environment | Check Python and accelerators, install training dependencies and optional fine-tuning extensions, and review the last RAGFlow check |
+| Config | Edit the separate Train and Fine-tune settings in `properties/train/` and `properties/finetune/`. Saves preserve comments and key order |
 | Cache management | see disk usage, preview cleanup, and manage training data, logs, temporary files and detection results |
 | Data migration | copy or move selected categories from a current or 0.1.0 project. Preview conflicts and source cleanup before running |
 | Signature | compute or verify SHA-256 for the standard weight file in every `model\<name>\` |
@@ -197,8 +194,9 @@ script\make_release\make_release_env.ps1
 Use `-AuditOnly` to check the runtime, license files and offline workflows before compiling or
 packaging. Both this mode and `-VerifyOnly` run `script/make_runtime/check_workflows.py` with
 simulated responses and in-memory training steps. Tests cover streaming, tool order, steering,
-cancellation and recovery, compaction, retrieval, the bridge and training schedules. They run
-without starting services, contacting providers, reading a corpus or training a model. Packaging
+cancellation and recovery, compaction, retrieval, local character dialogue, the bridge and training schedules.
+With NumPy installed, they also check answer masking, long answers, sampling and resume order on in-memory fixtures.
+They never start services, contact providers, read real corpora or train a model. Packaging
 copies only files recorded for reviewed distributions and rechecks the environment, workflows and notices.
 
 The script reads `project_name` / `version` from `code\config\version.json`, builds
@@ -243,7 +241,7 @@ There is exactly one source:
 <project root>\.runtime\python\python.exe
 ```
 
-- `python=` in `properties\*.properties` is no longer read;
+- Train and Fine-tune use the project Python and ignore any legacy `python=` override.
 - PATH is no longer searched for `python` / `python3` / `py`;
 - if the project runtime is missing, the WebUI tells the user to run
   `script\make_runtime\make_runtime_env.ps1`;
@@ -267,35 +265,32 @@ CPU is selected automatically when CUDA is unavailable, at the cost of speed.
 
 ## Training a model
 
-### Train from the Train tab (the only entry point)
+### Train from scratch or resume training
 
-1. Double-click `.runtime\start.exe`; the page opens on the **Train** tab;
-2. pick a `properties\*.properties` in **Config** (the dropdown shows each file's header comment);
-3. **Corpus** lists every directory under `res\` with file count and size — informational only,
-   the directory actually used is `data_path` in the config;
-4. press **Start**. The log streams live and is also written to
-   `.cache\logs\train\<config>-<timestamp>.log`;
-5. press **Stop** to stop. To continue from the last checkpoint, press **Resume training**
-   (requires `checkpoint-<step>/optimizer.pt`).
+1. Open **Train** and select a file from `properties\train\`. The first descriptive comment appears above the corpus selector. Choose a corpus from `res\`, browse for a folder or type its path. Relative paths start at the project root.
+2. Enter a model name and check the output path below it. Set the learning rate, total updates, batch size and model shape. The effective batch size is the batch size times the number of gradient accumulation steps. Expand the other groups to tune vocabulary, Q&A sampling, the optimizer, checkpoints, caching and the dialogue preview. Hover over a field for its configuration key and help.
+3. **Preflight** checks even an unsaved draft. It reports the corpus file count and size, training dependencies, output directory and the step available for resuming or the reason it cannot resume. It checks file listings and checkpoint metadata without loading weights, reading corpus contents or testing GPU memory.
+4. **Train from scratch** initializes random parameters and asks for confirmation before replacing existing inference files. **Resume training** requires a complete checkpoint from the same run. Both buttons indicate when they will save edits first. Training, fine-tuning and dependency installation are mutually exclusive.
+5. The monitor shows completed updates and the latest training and validation losses. After two evaluations, the chart shows up to 100 recent evaluations. During long intervals, the trainer reports progress about every five seconds after completing an update. Loss, throughput and learning rate refresh on evaluation. Collapse the form to widen the log. On refresh or reconnect, the page restores the recent log tail from `.cache\logs\train\`.
+6. **Stop** interrupts the process. Only progress saved in a complete checkpoint can be recovered. To resume, select the same configuration and model name with a total update count above the checkpoint step.
 
 ### Where the configs are and how to edit them
 
-All under **`properties\`**, one `key=value` per line, `#` starts a comment:
+All under **`properties\train\`**, one `key=value` per line, `#` starts a comment:
 
 | File | Corpus | Tier | Notes |
 |---|---|---|---|
-| `chat_demo.properties` | `res\chat_demo\` | small (~0.9 M params) | 30 hand-written Q&A pairs, seconds |
-| `dlqq_exam.properties` | `res\dlqq_exam\` | medium (12.55 M params) | 4,562 exam questions, a few minutes |
-| `dlqq_llm.properties` | `res\dlqq_llm\` | large (31.44 M params) | GB-scale corpus |
-| `dlqq_poem.properties` | `res\dlqq_poem\` | small (13.40 M params) | poetry (classical + Song ci + modern) |
+| `chat_demo.properties` | `res\chat_demo\` | 4 layers, width 128 | 30 hand-written questions for testing the workflow |
+| `dlqq_exam.properties` | `res\dlqq_exam\` | 6 layers, width 384 | 4,562 exam questions |
+| `dlqq_llm.properties` | `res\dlqq_llm\` | 8 layers, width 512 | Chinese text and dialogue |
+| `dlqq_poem.properties` | `res\dlqq_poem\` | 6 layers, width 384 | Classical and modern poetry |
 
-**Every parameter lives in the file.** You can edit it on the **Config** tab: saving only rewrites
-the values, keeping comments, blank lines and key order, and backs the old file up under
-`.cache\config\backups\`. Changes apply to the next training run.
+Both **Train** and **Config** let you edit parameters. Saving preserves comments, blank lines and key order and backs up the previous file under `.cache\config\backups\train\`.
+Switching tabs keeps your training draft. Reloading or changing configurations asks before discarding edits. If the same file changes elsewhere, compare your changes before reloading or saving under a different name.
 
 | Key | Meaning |
 |---|---|
-| `data_path` | Corpus **directory** (relative to the repo root; any number of `txt` / `jsonl` files) |
+| `data_path` | Corpus **directory** relative to the project root or an absolute folder path |
 | `model` | Model name (no suffix; saved as the HF directory `model\<name>\`) |
 | `cache_dir` | Root for `training/<fingerprint>/` (`.cache` by default) |
 | `n_layer` / `n_head` / `n_embd` | Model shape |
@@ -304,22 +299,64 @@ the values, keeping comments, blank lines and key order, and backs the old file 
 | `lr` / `dropout` / `weight_decay` / `grad_clip` / `seed` | Optimisation |
 | `max_vocab` / `val_frac` | Vocabulary cap / validation split |
 
-Copy an existing file to add a config — the dropdown is scanned from `properties\` on each request,
-so the new file shows up immediately.
+To add a configuration, select a similar one, change the parameters and use **Save as**. The file name must be new. **Save as only changes the configuration name.** Change `model` as well to keep the existing model.
 
 ### What happens without a config
 
 If `data_path` is empty, training stops with a clear error asking for a corpus directory;
 it never downloads data.
 
-LangGraph prepares data, initializes the model, restores progress, schedules training and evaluation,
-then generates a sample. PyTorch updates the weights in blocks between evaluation and save points.
-An improvement in validation loss updates the best model. `save_every` can add periodic checkpoints.
-Training resumes with the step number, optimizer, scheduler and random state from a Trainer checkpoint.
-`--check-config` checks the configuration and builds the graph without loading a corpus, weights or
-training libraries.
+LangGraph prepares data, builds a randomly initialized model, optionally restores a checkpoint and schedules PyTorch updates and evaluations. `max_iters` counts actual optimizer updates. Evaluation runs after updates, including at the first evaluation or save point and the final step. The final preview uses the last step. The root directory holds the best validation model.
+
+Train never imports an external model, tokenizer or vocabulary. It uses no external inference or answer retrieval. Only Fine-tune can start from a specified base model.
+Resume checks the run identifier, corpus fingerprint, vocabulary, output directory, training settings, weight digest and sampler progress before restoring weights, optimizer, scheduler, sampling positions and random state. Inference files alone and older checkpoints cannot be used to resume.
+`--check-config` validates settings and builds the graph without loading a corpus, model or training libraries.
 
 ---
+
+## Fine-tuning local language models
+
+The Train tab initializes a character-level GPT from scratch. Fine-tune runs supervised training on an existing local causal language model in a separate process. Each tab has its own settings, logs and output locations. Fine-tuning loads local files only. It does not download weights, call an Ollama server or enable model-provided Python code.
+
+1. Use Environment to check and install the training dependencies. For LoRA, GGUF or SentencePiece, select **Install fine-tuning extensions**. This installs PEFT, Accelerate, GGUF and SentencePiece while retaining the installed PyTorch, NumPy and Transformers versions. These optional dependencies are installed locally and excluded from the release.
+2. Open Fine-tune and select `properties/finetune/local_lora.properties`. The example expects a previously trained `model/chat_demo` and `res/chat_demo`. If those weights are unavailable, choose your own local base, corpus and output name.
+3. Select a model format and pick a discovered model or enter a path. Relative paths start at the project root.
+4. Start with a small batch and `max_steps=1` to check memory use. Choose a fresh output name for a longer run. **Preflight** checks files, dependencies and the destination without loading weights. Architecture support and available memory can only be confirmed during loading.
+5. **Save** updates a config. **Save as** creates another one. **Save and start** persists edits before running. Training, fine-tuning and dependency installation are mutually exclusive. The latest log under `.cache/logs/finetune/` is restored on refresh. Stopping the process ends the run. Partial runs cannot be resumed.
+
+| Source | Local files and limitations |
+|---|---|
+| HF | A folder with `config.json`, tokenizer and `model.safetensors` or `pytorch_model.bin`. Standard sharded indexes and the project's `chars.json` are supported. Choose a non-quantized causal model supported by the installed Transformers version. |
+| Ollama / GGUF | Use a downloaded `model:tag` (default tag `latest`) or a standalone GGUF path. The registry is read from `OLLAMA_MODELS` or `.ollama/models` in the user's home. Use a complete text model and tokenizer that Transformers can load. Cloud models, shards, extra adapters and vision projectors are excluded. |
+
+[Transformers GGUF loading](https://huggingface.co/docs/transformers/gguf) covers dequantization. Expanding quantized weights for fine-tuning can require several times the file size in memory. LoRA also needs space for this expanded base.
+
+### Data and settings
+
+Choose a UTF-8 file or directory. TXT is trained as contiguous text. JSON accepts a single object or array. JSONL and NDJSON use one object per line. These are example JSONL records.
+
+```jsonl
+{"text":"Plain text for continued training."}
+{"input":"How many days are in a week?","target":"Seven."}
+{"messages":[{"role":"user","content":"How do I greet someone?"},{"role":"assistant","content":"Hello!"}]}
+```
+
+Other pairs include `instruction/input/output`, `question/answer` and `prompt/response`. External models use their own chat template when available and readable English role markers otherwise. Prompts and padding are masked. Long answers keep preceding context across windows. Each target token contributes to the loss once.
+
+Project character models reuse their fixed vocabulary and skip unknown characters. Conversation fine-tuning shares `dlqq-chat-v1` with training from scratch. Character bases without these markers still support plain-text fine-tuning. For structured Q&A, start with a model trained from scratch on Q&A using the new format.
+
+| Settings | Meaning |
+|---|---|
+| `source`, `base_model`, `data_path`, `output_name` | `hf` or `ollama`, local base, corpus path and output folder name |
+| `method`, `export` | `lora` or `full`. Use `merged` for a complete model or `adapter` for a LoRA adapter |
+| `lora_rank`, `lora_alpha`, `lora_dropout`, `lora_targets` | Rank, scale, dropout and target layers. Use `all-linear` or comma-separated module names |
+| `epochs`, `max_steps`, `learning_rate`, `seed` | Passes, total optimizer step cap (0 uses epochs only), AdamW learning rate and seed |
+| `batch_size`, `grad_accum`, `max_length` | Microbatch, accumulation and sequence limit. Effective batch size is the product of the first two. Partial batches are normalized by actual supervised token count |
+| `device`, `precision`, `grad_checkpoint` | `auto/cpu/cuda`, `auto/fp32/fp16/bf16` and gradient checkpointing. CPU uses FP32. Mixed precision requires compatible CUDA or ROCm hardware. FP16 gradient overflow reduces the loss scale. Skipped updates do not count toward the step cap |
+
+Each run needs a new `model/finetune/<output_name>/` directory. A complete HF export includes the model, tokenizer and `finetune.json`. Models with a standard tokenizer also receive a `Modelfile`. For supported architectures run `ollama create my-tuned -f Modelfile` in the output folder, following the [Ollama import guide](https://docs.ollama.com/import). Character models keep `chars.json`. A LoRA adapter requires the original base. GGUF adapters require a dequantized base from the same file. Local character-model lists in Chat and the bridge continue to use Train configs. Generic HF exports are not automatically added.
+
+To check only settings and the workflow, run `.runtime\python\python.exe code\finetune.py --config properties\finetune\local_lora.properties --check-config` from the project root.
 
 ## Chatting with a model
 
@@ -348,15 +385,16 @@ Open **CLI → 日志 (Logs)** to inspect startup checks, manual checks and indi
 
 Use the **Chat** tab:
 
-1. **Model** lists every standard model directory under `model\` with size, mtime and signature status;
-2. adjust temperature / top_k / length (defaults come from `properties\<model>.properties`);
+1. Select a local training configuration with available weights. The app matches names in `properties/train/` to `model/<name>/`.
+2. Adjust `chat_temperature`, `chat_top_k`, `chat_repeat_penalty` and `chat_max_new` for that configuration under Config.
 3. type and press Enter — the reply streams character by character; the bottom-right button is a
    single send/stop control (↑ when idle, ■ while generating) that stops the current session.
 
 - Switching models does not need a page reload: the old model is released first (VRAM included);
-- while training is running you may only pick a **different** model; the model named by the running
-  config is rejected, so training is not slowed down and you never read a half-written file;
-- the conversation is truncated to the model's `block_size`;
+- Starting training releases the resident character model at the same output path. Other models remain available.
+- Web chat and the command line supply up to eight recent complete text exchanges. Both paths and the bridge use the training template and fit whole pairs within `block_size`, newest first. Long questions keep both ends and role markers. History includes questions and final answers only. Each request supplies its own history.
+- Chat shows a separate reasoning card when the model produces that segment. The bridge accepts an initial `system` message. Both streaming and non-streaming responses use `reasoning_content` for reasoning and `content` for the final answer. Hitting the generation limit during a reasoning segment keeps it separate.
+- Unknown characters are skipped. A prompt with no recognized characters produces an error. In the new template, a dedicated end or role ID stops generation. Line breaks and literal role names in ordinary text are preserved. Continuation uses only the current input.
 - assistant replies are rendered as Markdown, including `$...$` and `$$...$$` math via local KaTeX;
   user messages and steering messages are also rendered as Markdown, including code blocks,
   tables, lists and safe links;
@@ -386,11 +424,8 @@ Use the **Chat** tab:
 
 ### Two modes
 
-- **Dialogue mode**: your text becomes `用户：xxx` + `助手：`, and the model continues as the assistant;
-- **Continuation mode**: your text is treated as ordinary prose and the model writes on.
-
-If the model's vocabulary has no `用户：` / `助手：` characters it was not trained on dialogue data,
-and the session **switches to continuation mode automatically**.
+- **Dialogue mode** uses the model's dialogue template and predicts the assistant response.
+- **Continuation mode** writes on from the current text. New models trained solely on plain text use this mode automatically.
 
 ---
 
@@ -404,7 +439,7 @@ Create a folder under `res\`, e.g. `res\my_corpus\`, and drop files in:
 res\
   my_corpus\
     part1.jsonl
-    part2.jsonl        ← any number of files; merged in filename order
+    part2.jsonl        ← multiple files, with text and questions identified per record
     notes.txt
 ```
 
@@ -412,33 +447,40 @@ Supported files:
 
 | File | Handling |
 |---|---|
-| `.jsonl` with Q&A fields (`input`/`target`, …) | Joined as `用户：… / 助手：…` |
-| `.jsonl` plain text (`{"text": "..."}`) | Fed as plain text |
-| `.txt` | Fed as plain text (UTF-8 / GBK / BIG5 auto-detected) |
+| `.jsonl` with Q&A fields such as `input` and `target` | Converted to structured exchanges. Optional `system` and `reasoning_content` fields go on the same record |
+| `.jsonl` with `messages` | Optional initial `system` message followed by alternating `user` and `assistant` messages. Score each answer separately and split by first question |
+| `.jsonl` with `text` or a `.txt` file | Predict the next character of plain text |
 
-For a chat model, write the jsonl like this:
+Existing question and answer fields still work. For new JSONL data, use one object per line with a `messages` list. Each message carries `role` and `content`. Separate records do not share history. Put follow-up questions in the same record.
 
-```json
-{"input": "什么是过拟合", "target": "模型把训练数据背下来了，换一批新数据就不行了。"}
-{"input": "那怎么缓解", "target": "加数据、加正则、减小模型容量，三条路一起走。"}
+```jsonl
+{"input":"什么是过拟合","target":"模型在训练集上表现很好，换成新样本时表现变差。"}
+{"messages":[{"role":"user","content":"我想种薄荷。"},{"role":"assistant","content":"先选一个排水好的花盆。"},{"role":"user","content":"它需要光照吗？"},{"role":"assistant","content":"需要，可以把花盆放在有阳光的窗边。"}]}
+{"messages":[{"role":"system","content":"用中文回答。"},{"role":"user","content":"三盒笔，每盒两支，共几支？"},{"role":"assistant","reasoning_content":"3 × 2 = 6","content":"一共六支。"}]}
 ```
 
-Then train:
+Put the final answer in `assistant.content`. Only explicit text annotations in `reasoning_content` or its aliases `reasoning`, `thinking` and `think` train a reasoning segment. Ordinary examples train direct answers. The trainer neither generates annotations nor treats XML examples in the body as control tokens.
 
-```bat
-# create a new file under properties\ with these three lines:
-#   data_path=res/my_corpus
-#   model=mymodel
-#   max_iters=5000
+**Leave control markers out of your dataset.** These two readable `dlqq-chat-v1` sequences omit the optional system message.
+
+```text
+<|user|>你好<|end|><|assistant|><|final|>你好！<|end|>
+<|user|>三盒笔，每盒两支，共几支？<|end|><|assistant|><|reasoning|>3 × 2 = 6<|final|>一共六支。<|end|>
 ```
 
-Rough expectations:
+With Q&A data, the vocabulary reserves one ID each for `system`, `user`, `assistant`, `reasoning`, `final` and `end`. Each marker above occupies a single token. The prompt ends with `<|assistant|>`. Prediction starts at the next marker. Ordinary text still uses character encoding. Text-only training reserves no dialogue IDs.
 
-| Corpus size | What you get |
-|---|---|
-| < 100 KB | Mostly **memorised**; exact questions work, rephrasings break |
-| ~1 MB | Sentence patterns start to generalise |
-| 10 MB+ | Short sentences are fluent, long ones drift |
+**Use a new model name and train from scratch to adopt the template.** Existing character weights still support inference in their original format. The new vocabulary and sample indices prevent resuming old checkpoints. The first run builds a new cache automatically. Keep the old cache and existing Q&A files as they are.
+
+On **Train**, select the corpus folder, choose a new model name, set the total updates and use **Save as**. This example trains for 5,000 updates.
+
+```properties
+data_path=res/my_corpus
+model=mymodel
+max_iters=5000
+```
+
+A small sample can verify the workflow. Size alone cannot predict dialogue quality. Test relevance, paraphrases of new questions, follow-ups that depend on history and natural stopping.
 
 Encodings are detected per file (UTF-8 / utf-8-sig / gb18030 / big5), so Notepad's GBK
 files work as-is.
@@ -458,14 +500,14 @@ paragraphs) or `.jsonl` the trainer can read.
 
 ## Tiers and parameters
 
-| Tier | n_layer | n_head | n_embd | block | batch | Params | VRAM | Notes |
-|---|---|---|---|---|---|---|---|---|
-| `tiny` | 2 | 2 | 64 | 64 | 16 | ~0.2 M | < 0.5 G | Seconds per run; sanity check |
-| `small` (default) | 4 | 4 | 128 | 128 | 32 | ~0.8 M | < 1 G | Visible results |
-| `medium` | 6 | 6 | 384 | 256 | 32 | ~10 M | ~2–3 G | Clearly better with enough data |
-| `large` | 8 | 8 | 512 | 256 | 32 | ~25 M | ~6–7 G | At the edge of 8 GB; do not go bigger |
+| Preset | Layers | Heads | Width | Context | Batch | Use |
+|---|---|---|---|---|---|---|
+| `chat_demo` | 4 | 4 | 128 | 256 | 8 | Workflow check, prone to memorization |
+| `dlqq_exam` | 6 | 6 | 384 | 512 | 16 | Exam questions, options and explanations |
+| `dlqq_llm` | 8 | 8 | 512 | 512 | 16 | General Chinese text and answers |
+| `dlqq_poem` | 6 | 6 | 384 | 256 | 32 | Continuation |
 
-Every config key can be edited on the Config tab, or directly in the properties file:
+Edit the settings on **Train**, on **Config** or in the properties file.
 
 ```properties
 n_layer=6
@@ -479,21 +521,25 @@ Common keys:
 | Key | Default | Meaning |
 |---|---|---|
 | `data_path` | none | Corpus directory; training errors out when it is empty |
-| `out_path` | `model/mymodel` | Model output directory (HF standard directory) |
+| `model` | `mymodel` | Output under `model/<name>/`. The training config maps `model` to the script's `out_path` |
 | `max_iters` | 2000 | Training steps — the simplest "how long" knob |
 | `batch_size` | 32 | Samples per step; lower it when VRAM is tight |
-| `block_size` | 128 | Context length; shrinks automatically on tiny corpora |
+| `block_size` | 128 | Model context, at least 16. Right padding keeps the model shape fixed |
 | `lr` | 3e-4 | Learning rate |
 | `dropout` | 0.1 | Raise it for small corpora |
 | `eval_interval` | 200 | Evaluate (and maybe save) every N steps |
-| `max_vocab` | 8000 | Vocabulary cap: keep the N most frequent characters |
-| `val_frac` | 0.05 | Tail fraction used for validation |
+| `max_vocab` | 8000 | Training characters including reserved dialogue characters. Zero allows up to 65,536 |
+| `val_frac` | 0.05 | Target holdout fraction by question or text group. Actual counts vary |
+| `qa_ratio_start` / `qa_ratio_end` | 0.20 / 0.80 | Initial and final probabilities of a Q&A batch in a mixed corpus |
+| `qa_ramp_start` | 0.60 | Start of the transition. Ramp linearly for half the remaining steps, then hold |
+| `qa_focus_kinds` | empty | Comma-separated, case-insensitive `kind` values to prioritize |
+| `qa_focus_ratio` | 0.80 | Sampling probability and validation weight of the focus group when both groups are present. Strictly between 0 and 1 |
 | `cache_dir` | `.cache` | Root for tokenised pairs in `training/<fingerprint>/` |
 | `prompt` | empty | Sampling prompt after training; auto-picked when empty |
 | `data_format` | `auto` | `auto` / `txt` / `jsonl`; auto sniffs extension and header |
 | `q_field` | empty | jsonl question field; inferred when empty |
 | `a_field` | empty | jsonl answer field; inferred when empty |
-| `eval_iters` | 50 | Batches per evaluation; 20 saves time on long runs |
+| `eval_iters` | 50 | Budget for fixed evaluation batches. Small sets are sampled without repetition |
 | `grad_accum` | 1 | Gradient accumulation to fake a larger batch |
 | `warmup_iters` | 0 | LR warmup steps; 1000–2000 for long runs |
 | `lr_decay` | `cosine` | `cosine` decay / `none` constant |
@@ -502,28 +548,30 @@ Common keys:
 | `save_every` | 0 | Extra forced save every N steps (0 = only keep the best model) |
 | `keep_best_checkpoints` | 1 | Keep the latest N validation-best checkpoints; 0 = keep none, -1 = unlimited |
 | `keep_forced_checkpoints` | 1 | Keep the latest N forced checkpoints; 0 = keep none, -1 = unlimited |
-| `chat_mode` | `True` | `False` = pure continuation model (poetry), no `用户：/助手：` |
+| `save_dtype` | `fp32` | Export precision for best weights. Options include `fp16` and `bf16`. Resume checkpoints retain training precision |
+| `chat_mode` | `True` | `False` enables continuation without dialogue markers |
 | `chat_temperature` | 0.8 | Sampling temperature; higher is wilder |
 | `chat_top_k` | 40 | Sample from the top K; 0 = no truncation |
-| `chat_max_new` | 180 | Max characters generated per turn |
+| `chat_repeat_penalty` | 1.0 | Penalize repeats among the last 64 generated characters. Set to 1 to disable. Prompt characters are excluded |
+| `chat_max_new` | 180 | Maximum new tokens per turn, including optional reasoning, answer and control tokens |
 
 `chat_*` keys are **dialogue parameters** stored in the checkpoint. Both the web chat and the
 bridge resolve them by this priority (editing properties takes effect without retraining):
 
 ```
-explicit parameter  >  properties\<config>.properties  >  value in the checkpoint  >  default
+explicit parameter  >  properties\train\<config>.properties  >  value in the checkpoint  >  default
 ```
 
 ---
 
 ## Training `dlqq_llm` longer (optional)
 
-`dlqq_llm` trains directly from `properties\dlqq_llm.properties`; to train longer, edit
+`dlqq_llm` trains directly from `properties\train\dlqq_llm.properties`; to train longer, edit
 that file — no extra config needed:
 
 | Parameter | Effect |
 |---|---|
-| `max_iters` | Steps; multiply by `batch_size × block_size` to estimate tokens seen |
+| `max_iters` | Total optimizer updates. `batch_size × block_size × grad_accum` is an upper bound on positions per update. The log reports scored targets |
 | `grad_accum` | Accumulate gradients to fake a bigger batch |
 | `warmup_iters` / `lr_decay` / `min_lr_frac` | Warmup + cosine decay; a must for long runs |
 | `grad_checkpoint` | Checkpointing: less VRAM, 20–30% slower |
@@ -531,8 +579,7 @@ that file — no extra config needed:
 | `keep_best_checkpoints` | Keep the latest N best checkpoints; 0 = none, -1 = unlimited |
 | `keep_forced_checkpoints` | Keep the latest N forced checkpoints; 0 = none, -1 = unlimited |
 
-Example: set `max_iters=60000`, run `.runtime\start.exe`, pick `dlqq_llm` on the Train tab and press
-**Resume training** (the checkpoint must contain optimizer state).
+For example, raise `max_iters` from 150000 to 180000 and select **Resume training**. Learning rate and sampling schedules use the new total. After changing data, vocabulary, window, batch size or sampling settings, choose a new model name and train from scratch.
 
 ---
 
@@ -553,7 +600,7 @@ REM    Double-click .runtime\start.exe, pick dlqq_exam on the Train tab.
 REM    Then pick dlqq_exam on the Chat tab to chat.
 ```
 
-Staying under 50 MB comes down to these lines in `properties\dlqq_exam.properties`:
+Staying under 50 MB comes down to these lines in `properties\train\dlqq_exam.properties`:
 
 ```properties
 # half-precision weights, half the size
@@ -566,12 +613,10 @@ keep_forced_checkpoints=1
 `model\dlqq_exam\` only holds the best weights and never contains an optimizer; checkpoints are for
 resuming training.
 
-Measured: 4,562 records tokenise to ~2.7 M tokens; 12.55 M parameters at fp16 give a release weight
-of about **27 MB**. `chat_demo` is smaller still: 0.9 M parameters ≈ **1.9 MB**.
+With the current corpus and settings, 4,478 of 4,562 questions go to training and 84 to validation. Check the logs for counts on your data.
 
-> **⚠ Attribute the source**: `dlqq_exam` trains on the questions themselves, so the model
-> **memorises them**. Credit the datasets (ModelScope: C-Eval / gaokao-benchmark / …) and
-> **do not** report benchmark scores on the same questions — that is self-grading, not ability.
+> **Attribute the sources**, including C-Eval and gaokao-benchmark where applicable.
+> Duplicate questions stay together, but near duplicates may remain. Do not claim independent benchmark results on this material.
 > C-Eval is licensed CC BY-NC-SA 4.0 (non-commercial); do not redistribute this corpus.
 
 ### Where corpora come from (ModelScope only, direct in mainland China)
@@ -615,12 +660,7 @@ fineweb  AI-ModelScope/chinese-fineweb-edu
 | `mix` (train.txt) | **12.72 GB** ≈ 4.5 B tokens | web + news + wiki + encyclopedia, one doc per line |
 | `fineweb` | **311 GB** (302 parquet shards) | Education-oriented web text, shard by shard |
 
-2 GB is chosen from the model size:
-
-- `dlqq_llm` is 31.44 M parameters; at "20 tokens per parameter" it needs ≈ **630 M tokens**;
-- 2 GB of Chinese text ≈ 700 M tokens, plus the existing `firefly-train-1.1M.jsonl`
-  (1.1 GB ≈ 400 M tokens) gives ~1.1 B tokens — already more than enough;
-- Downloading all 12.7 GB buys a 29.4 M model nothing but 1–2 hours and 13 GB of disk.
+The 2 GB limit sets a download budget. `dlqq_llm` processes at most 8,192 positions per update or about 1.23 billion over 150,000 steps. Prompts, padding and unsampled text do not contribute targets. Check answer quality, scored character counts and held-out performance before downloading more.
 
 For the full set pass `--max-mb 0` (download until done), or `--max-mb 8000`.
 
@@ -628,77 +668,21 @@ For the full set pass `--max-mb 0` (download until done), or `--max-mb 8000`.
 
 ## Training on GB-scale corpora
 
-1 GB of Chinese is roughly 350 M characters. Reading a whole file into memory and
-encoding it into a Python list would take tens of GB — so the pipeline is **streaming**:
+### Training on both text and answers
 
-```
-read in chunks → numpy counts characters → keep top max_vocab → encode to uint16 → write a cache file
-training uses np.memmap and reads a few KB at random
-```
+1. Stream the files in batches. A stable hash assigns questions or text groups to training and validation. Identical questions with different answers stay together, as do all answers in a multi-turn record. Only the training split supplies vocabulary counts.
+2. In `.cache/training/<fingerprint>/`, `data.bin` contains 16-bit character IDs and 64-bit sample indices. `meta.json` records groups, counts and vocabulary. The first run builds the new layout. Later runs reuse matching caches through read-only memory maps.
+3. Plain text uses next-character prediction. For dialogue, only the current assistant's optional reasoning, final answer and corresponding markers contribute to loss. Mask the system message, history, question, assistant role and padding. Independent exchanges stay separate. Longer answers use overlapping context and score each target once.
+4. Each group is shuffled without replacement per pass. Nearby batches group answers of similar lengths to reduce padding. Gradient accumulation and loss aggregation use the number of scored targets.
 
-**Memory use is independent of corpus size**; only `block_size` / `batch_size` matter.
+For `dlqq_llm` the Q&A batch probability starts at 20% for the first 60% of updates, increases linearly to 80% over the next 20% and stays there for the last 20%. Within Q&A, 80% of batches prioritize `BELLE` and `OpenQA`. Actual character shares vary by length. Single-source datasets use the available group throughout.
 
-### Feed JSONL directly, no conversion to txt
+### Checking whether answers improve
 
-Point `data_path` at a directory containing `.jsonl` and the script finds the Q&A fields
-and joins them into `用户：… / 助手：…` (**feeding raw jsonl teaches the model braces and
-quotes, so this step matters**).
-
-Field pairs tried in order:
-
-```
-input/target · q/a · question/answer · src/tgt · instruction/output
-prompt/response · query/response · ask/answer · title/content
-```
-
-If none match, specify them: `q_field=... a_field=...`.
-
-### Measured (1.12 GB in `res\dlqq_llm\`, 1,649,399 Q&A records)
-
-| Metric | Value |
-|---|---|
-| Tokenisation time | **30 s** (including startup; reused afterwards) |
-| Tokens produced | 425,220,455 |
-| Vocabulary | 8000 (capped); only 210 k characters (0.05%) dropped |
-| `data.bin` | 850 MB |
-| Peak memory | ~1.5 GB (independent of corpus size) |
-| Second run | 4.9 s (cache reused) |
-
-Key settings to put into `properties\dlqq_llm.properties`:
-
-```properties
-data_path=res/dlqq_llm
-model=dlqq_llm
-max_vocab=8000
-n_layer=8
-n_head=8
-n_embd=512
-block_size=256
-batch_size=32
-max_iters=60000
-lr=0.0003
-eval_interval=2000
-```
-
-Measured speed on this corpus (29.4 M parameters, fits in 8 GB):
-
-| Tier | Config | Speed | 60,000 steps |
-|---|---|---|---|
-| small | 4 layers / 128 dim / block 128 / batch 32 | 143 steps/s | ~7 min |
-| large | 8 layers / 512 dim / block 256 / batch 32 | ~5 steps/s | ~3.3 h |
-
-> The small tier (0.8 M parameters) badly underfits 1 GB — **use large for GB-scale data**.
-> In the smoke test, large pushed validation loss from 9.06 to 5.72 within 30 steps,
-> so the data path is sound.
-
-Two caveats:
-
-- The corpus and its `max_vocab`, `val_frac`, format and field settings determine the training
-  fingerprint. Caches for different settings can coexist. To tokenise again, remove the matching
-  fingerprint in Cache management.
-- The validation split is taken from the **tail** of the corpus. If the data is ordered by
-  category (news first, dialogue later), shuffle the lines first — otherwise validation
-  loss will not reflect real quality.
+- The data log shows how many training and validation examples carry reasoning annotations. It reports the number and percentage of answer targets, including optional reasoning, final answers and their markers. Counters restart on resume.
+- Evaluation uses fixed held-out windows. With Q&A data, `val` combines answer losses using their group weights and selects the best model. Text loss is separate. Text-only models use text loss.
+- The question mismatch gap compares final answer prefixes after swapping the current questions in a held-out subset. It excludes history, reasoning and control markers from scoring. Positive values suggest the original questions help the model predict the answers. Near zero, a falling loss may only reflect common phrasing.
+- Try unseen questions, paraphrases and follow-ups that refer back to the conversation in Chat. Check relevance and natural stopping. The training preview and validation loss cannot establish conversation quality on their own.
 
 ### Adding data: drop files into the directory
 
@@ -708,14 +692,13 @@ Two caveats:
 data_path=res/dlqq_llm
 ```
 
-The directory can hold any number of files; they are read in filename order and
-concatenated into one stream:
+Files are read in filename order. Each record is classified separately.
 
 | What you put in | Handling |
 |---|---|
-| `*.jsonl` with Q&A fields | Joined as `用户：… / 助手：…` |
-| `*.jsonl` with only `{"text": "..."}` | Fed as plain text (pretraining data looks like this) |
-| `*.txt` | Fed as plain text |
+| `*.jsonl` with Q&A fields or `messages` | Index independent exchanges or multi-turn records |
+| `*.jsonl` with `text` | Group by text record |
+| `*.txt` | Learn continuation from chunks of text |
 | Subdirectories | Scanned too (hidden ones skipped) |
 
 Adding, removing or editing files changes the cache fingerprint, so **the next run
@@ -734,9 +717,7 @@ pick `dlqq_llm` on the Train tab.
 
 ## Training a poetry model (`dlqq_poem`)
 
-A small model dedicated to classical Chinese poetry: 6 layers × 384 dim (13.40 M parameters),
-trained on **Tang/Song/Yuan/Ming/Qing poems + Song ci + modern poetry**; about 30 minutes on
-8 GB VRAM.
+`dlqq_poem` uses a six-layer character model with width 384. The corpus includes classical Chinese poems, Song ci and modern poetry.
 
 The corpus holds **poem text only — no `诗：` / `词：` labels**, so the model writes poems
 instead of repeating labels.
@@ -766,19 +747,18 @@ punctuation.
 REM Double-click .runtime\start.exe, then pick dlqq_poem on the Train tab.
 ```
 
-`properties\dlqq_poem.properties` is tuned to the actual corpus:
+`properties\train\dlqq_poem.properties` is tuned to the actual corpus:
 
 | Item | Value | Rationale |
 |---|---|---|
-| Shape | 6 layers, 384 dim (13.40 M) | ~40 M characters / 13.4 M params ≈ 2.9 tokens per parameter |
-| `block_size` | 256 | Modern poems average 210 chars, 90% under 136 — 256 fits a whole poem |
-| `batch_size` | 32 | 32 × 256 = 8,192 tokens/step (same steps as 64×128, double the context) |
-| `max_iters` | 15000 | ≈ 123 M tokens ≈ 3.1 passes over the 39.2 M-token corpus |
-| `max_vocab` | 7000 | Covers >99.9% of characters |
-| `chat_mode` | `false` | Tells `chat.py` this is a continuation model — no `用户：/助手：` |
+| Shape | 6 layers, width 384 | Character model |
+| `block_size` | 256 | Maximum continuation window |
+| `batch_size` | 32 | Up to 8,192 positions per step |
+| `max_iters` | 15000 | About 123 million positions |
+| `max_vocab` | 7000 | Counted on the training split |
+| `chat_mode` | `false` | Continue without adding role markers |
 
-Measured ~70 k tokens/s, **about 29 minutes** end to end; only the best validation checkpoint
-is saved (fp16).
+The root holds the best validation model in fp16. A periodic checkpoint is saved every 2,000 updates.
 
 ### 3. Let it write
 
@@ -798,19 +778,19 @@ REM Double-click .runtime\start.exe, then pick dlqq_poem on the Chat tab.
 - A line of poetry → it continues;
 - A modern-poetry sentence → it continues in that style.
 
-Because `chat_mode=false` is stored in the checkpoint, `chat.py` uses continuation mode
-and never prepends `用户：/助手：`.
+`chat.py` reads `chat_mode=false` from the model configuration and continues directly from the input text.
 
-Sampling parameters also live in `properties\dlqq_poem.properties` and take effect
+Sampling parameters also live in `properties\train\dlqq_poem.properties` and take effect
 **without retraining**:
 
 ```properties
 chat_mode=false
-# 0.8 makes a small model loop ("他的女人，他的女人")
+# Allow more variation in continuation
 chat_temperature=1.0
 # 0 = sample from the full vocabulary
 chat_top_k=0
-chat_max_new=200
+chat_repeat_penalty=1.0
+chat_max_new=160
 ```
 
 The Chat and Server tabs both read these; to change them temporarily, edit the same keys in the
@@ -820,13 +800,7 @@ properties file and restart that tab/service.
 
 ## Runtime modes and VRAM
 
-The training log and the **Environment** tab report the runtime environment:
-
-```
-[模式] GPU —— 混合精度 bf16（推荐：显存占用更低、张量核更快）
-[设备] NVIDIA GeForce RTX 4060 Laptop GPU | sm_89
-[显存] 总 8.0 GB，已用 1.1 GB（可用 6.9 GB）
-```
+The training log reports the device and selected precision. The Environment tab lists detected accelerators.
 
 The device is selected by `code\device_utils.py` in this order:
 
@@ -841,16 +815,9 @@ cuda (NVIDIA CUDA or AMD ROCm)
   → cpu
 ```
 
-CUDA and XPU use bf16 autocast; MPS, NPU, HPU, XLA and MTIA currently run in fp32 to avoid
-backend-specific autocast differences. Without an accelerator, training falls back to CPU.
+CUDA and XPU use mixed precision if the backend supports bf16. Other devices use fp32. Training falls back to CPU when there is no supported accelerator.
 
-| Mode | Trigger | Notes |
-|---|---|---|
-| **GPU · bf16 mixed precision** | CUDA or XPU device | Forward/backward in bf16; less VRAM, faster tensor cores |
-| **GPU · fp32** | MPS / NPU / HPU / XLA / MTIA, or AMP off | Runs in fp32; performance varies by backend |
-| **CPU · fp32** | No usable accelerator | Also reports **RAM** usage; bf16 on CPU is slower, so it is off |
-
-When VRAM is short: lower `batch_size` → lower `block_size` → drop to a smaller tier.
+If VRAM is tight, halve `batch_size` and double `grad_accum`. For `dlqq_llm`, try 8 and 2 to preserve a 512-character context and 16 samples per update. You can also enable `grad_checkpoint` to save memory. Start from scratch after changing batch size or architecture.
 
 ---
 
@@ -905,6 +872,8 @@ unconverted legacy sessions. **Keep the `.cache` directory intact.**
 | Keep failed or skipped files | Default for moves. Files that did not transfer stay at the source |
 | Delete failed or skipped files | Available only for moves. Typing “删除” explicitly authorises removal even after a copy failure or skipped conflict. The only copy may be lost. Locked or changed files are retained and reported |
 
+Migration places legacy flat `properties/` files under `properties/train/`. Files already in Train and Fine-tune retain their subdirectories and may share a filename. Recheck external model and data paths on the destination machine.
+
 Models, corpora, properties, chat, Agent, QQ, caches and settings are independently selectable.
 Sessions carry history, context, queue, attachments, media and recovery files. Non-default Agent
 workspaces transfer registration and sessions only, keeping the original path and name. The default
@@ -946,6 +915,8 @@ code\                   all Python
   web\                  WebUI implementation modules
     webui_main.py       port binding, HTTP service and shutdown cleanup
     webui_server.py     HTTP Handler and all API/SSE routes
+    webui_training.py   training settings, corpus and checkpoint checks, process status
+    webui_finetune.py   fine-tuning checks, child process, status and logs
     webui_state.py      shared paths, locks, runtime state, and SSE Hub
     webui_sessions.py   sessions, workspaces, attachments, history, DSH media helpers
     webui_migration.py  scan, preview, workspace mapping and migration
@@ -970,8 +941,15 @@ code\                   all Python
   dsh_session_import.py DSH v4 ZIP parser: display history, folded surface model history, media map
   env_install.py        install training / chat deps into the project Python
   train.py              settings, CLI and LangGraph training graph
-  training_data.py      corpus, character vocabulary, token cache and batches
-  training_engine.py    PyTorch computation, evaluation, Trainer checkpoints and sampling
+  training_records.py   parse and group text, Q&A and multi-turn records
+  training_data.py      vocabulary, indexed cache, training windows and evaluation controls
+  training_checkpoint.py  scratch run identity, resume checks and retention
+  training_engine.py    PyTorch updates, evaluation, checkpoints and preview
+  character_dialog.py   shared roles, history and termination for training, preview, chat and bridge
+  finetune.py           CLI, validation and LangGraph fine-tuning graph
+  finetune_sources.py   settings, dependency checks, HF folders and Ollama manifests
+  finetune_data.py      text windows, chat templates, response masking and batch padding
+  finetune_engine.py    local model loading, full and LoRA fine-tuning, export
   chat.py               chat core: ChatSession (load / streaming reply / set params)
   chat_worker.py        chat child: keeps ChatSession alive, JSON lines over stdin/stdout
   http_server.py        OpenAI-compatible bridge and HTTP responses
@@ -1005,26 +983,30 @@ web\                    frontend served by webui.py
       theme.css         light-theme overrides (ours)
     js\
       markdown.js       Markdown/LaTeX renderer wrapper (ours; uses libraries under libs)
-      core.js           base utilities, global state, tabs, and training terminal
+      core.js           base utilities, tabs, training terminal and shared log replay
+      training.js       training form, preflight, controls, progress and loss curves
+      finetune.js       fine-tuning configs, local models and live metrics
       credits.js        WebUI and MCP license tabs and document viewer
       sessions.js       session/workspace open, save, delete, move, attachments
       composer.js       composer controls, popovers, MCP panel, and config forms
       models.js         model capability config, context labels, tool render helpers
       agent-timeline.js Agent timeline, tool cards, injections/steering, turn restore
       agent-chat.js     Agent new chat, compaction, send, thinking, and usage state
-      settings.js       chat backend, environment/config/signature pages, training binding
+      settings.js       chat backend, environment, configuration, signatures and SSE handlers
       cache.js          cache management page
       migration.js      data migration and preview
       rag.js            RAGFlow config, workflow, retrieval tests and flow logs
       qq.js             QQ bot config, start/stop, chat and runtime logs
       permissions.js    Shared Agent / QQ workspace permission controls
       theme.js          theme switching, system-theme listener and terminal colors
-      main.js           chat UI, training controls, startup initialization, SSE sync
+      main.js           chat UI, startup initialization and task status synchronization
   libs\                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
-properties\             four training configs
+properties\train\       four training configs
+properties\finetune\    fine-tuning presets including local_lora.properties
 res\                    corpora (not in git)
 model\                  training output (model\<name>\ standard HF directory + checkpoint-<step>\ + .sha256)
-                        config.json / model.safetensors / chars.json / meta.json
+                        character models contain config.json / model.safetensors / chars.json / meta.json
+  finetune\             complete models or LoRA adapters exported separately
 .cache\                 training cache/logs/config backups/MCP and API configs/workspace registry/sessions/composer attachments/DSH import media/Agent runtime checkpoints (directory tracked, contents ignored)
 .ai_res\                AI scratch area (not in git, never used for training)
 THIRD-PARTY-NOTICES.txt  WebUI notices, design and protocol references, separate MCP license information
@@ -1033,8 +1015,8 @@ licenses\               WebUI dependency licenses and source information
 
 - The project root is found by walking up to the directory containing `code\train.py`.
 - Model id = directory name: `model\chat_demo\` → `chat_demo`.
-- Resume directory: `model\<name>\checkpoint-<step>\` contains `config.json` / `model.safetensors` /
-  `optimizer.pt` / `scheduler.pt` / `trainer_state.json` / `rng_state.pth`.
+- The resume directory `model\<name>\checkpoint-<step>\` contains `config.json`, `model.safetensors`, `chars.json`,
+  `meta.json`, `optimizer.pt`, `scheduler.pt`, `rng_state.pth` and `trainer_state.json`. Name collisions add a suffix.
 
 ## FAQ
 
@@ -1067,41 +1049,32 @@ work. Two options:
 
 **Q: Will retraining with a different corpus collide with the model name?**
 
-No. If the name exists you are asked whether to overwrite; answer `n` and pick another name.
+Yes. Saving a new best model replaces inference files under that name. Choose a new `model` name before training to keep the existing results.
 
 **Q: I want to train but not with `chat_demo`.**
 
-Create a corpus folder under `res\`, then copy a config and change two lines (the new
-config is listed automatically):
+Create a corpus folder under `res\`. In **Train**, choose the folder, change the model name and use **Save as**. The new configuration will contain entries like these.
 
-```
-# properties\my_corpus.properties
-data_path=res\my_corpus      ← a directory holding jsonl / txt
+```properties
+# properties\train\my_corpus.properties
+data_path=res/my_corpus
 model=mymodel
-...（copy the rest of chat_demo.properties; adjust n_layer / max_iters as needed）
 ```
 
-**`data_path` accepts directories only**; `txt` and `jsonl` are both supported and the
-format is inferred from extension and header. For jsonl the Q&A fields are auto-detected
-(single-field `{"text": ...}` is treated as plain text).
+**`data_path` accepts directories only**. Training scans recursively for `.txt`, `.jsonl`, `.ndjson` and `.json`. Automatic mode infers the format from the extension and header and detects Q&A fields. It treats single-field records such as `{"text": ...}` as plain text.
 
-**Q: I want to change one parameter without editing the config.**
+**Q. How can I change one parameter and keep the original configuration?**
 
-Call the training script directly; command-line values override the config:
-
-```bat
-# change in the config: data_path=res/chat_demo, model=chat_demo, max_iters=500
-```
+In **Train**, update `model` and the parameter you want to change, then use **Save as**. This keeps the original configuration and its model.
 
 **Q: The model still parrots after a long training run.**
 
-The corpus is too small. A character-level model under 100 KB is mostly reciting;
-aim for 1 MB+ to see generalisation.
+Check for Q&A windows and answer targets in the log. If `train` keeps falling while `val` rises, test new questions with the best validation model to check for overfitting.
+If the mismatch gap stays near zero, look for misaligned pairs and repeated answers. For loops during sampling, try a small increase in `chat_repeat_penalty`.
 
 **Q: Can I train on CPU?**
 
-Yes, but it is slow, and bf16 is disabled on CPU (it is slower there). Start with the
-`tiny` tier to validate the pipeline.
+Yes. CPU runs use fp32 and can be slow. Start with `chat_demo` to check the workflow.
 
 **Q: How do I know a weight file was not altered or corrupted?**
 
@@ -1126,7 +1099,7 @@ The service is OpenAI-compatible: `/v1/models`, `/v1/chat/completions` (with `st
 `stream=true`; API models proxy the upstream SSE and embeddings. The service page distinguishes
 chat / embedding from API / CLI detection results, and embedding requests write the **Vectors** log with
 model, count, dimensions, latency and the complete first vector in a collapsible detail; full
-high-dimensional vectors are not placed in chat bubbles. Models come from the `properties\`
+high-dimensional vectors are not placed in chat bubbles. Models come from the `properties\train\`
 configs whose `model=` points at an existing standard model directory (no more directory
 scanning), and chat parameters are read from the same config. Models load only on first use.
 Detected Codex CLI models also appear on the Service tab; the bridge adds
@@ -1501,9 +1474,7 @@ refreshing/reopening the browser restores the latest non-empty Agent conversatio
 starting a new empty chat. Refreshing or closing the
 browser does not stop a running Agent turn: the backend keeps executing and persists the result, so
 reopening the page shows it. Only the Stop button explicitly cancels a running turn.
-Embedding models and local character-level models are not listed in Agent; local character-level
-models do not support the thinking level. The bridge continues to forward client-provided `tools`
-to the model as before; it does not execute MCP tools inside the bridge.
+Embedding and local character models do not appear in Agent. Character models can produce a separate reasoning segment learned from annotations. They have no reasoning level control. The bridge retains its existing handling of client-provided `tools` and does not execute MCP tools itself.
 
 For large files, select only the relevant file tools (for example `dlqq_create_file` /
 `dlqq_append_file` / `dlqq_overwrite_file`) and do not ask the model to emit the whole file in one

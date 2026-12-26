@@ -18,15 +18,15 @@ r"""模型定义（transformers 版）
               optimizer.pt / scheduler.pt / trainer_state.json / rng_state.pth
       旧版自定义 .pt 不能直接加载，需要重新训练。
 
-接口保持和旧版一致：
-    GPT(vocab, block_size, n_layer, n_head, n_embd, dropout, grad_checkpoint=False)
-    forward(idx)             -> logits
-    forward(idx, targets)    -> (logits, loss)
+接口：
+    GPT(vocab, block_size, n_layer, n_head, n_embd, dropout, ...)
+    forward(idx)             -> 全部位置的 logits
+    forward(idx, targets)    -> 有监督位置的 (logits, loss)
     sample(idx, n, ...)      -> 逐 token 产出 id（流式）
-    generate(idx, n, ...)    -> 完整序列（内部用 HF generate）
 """
-import os
+import copy
 import json
+import os
 
 import torch
 import torch.nn as nn
@@ -64,7 +64,7 @@ class GPT(nn.Module):
     """对 GPT2LMHeadModel 的薄封装：保持旧版调用接口，内部全部交给 transformers。"""
 
     def __init__(self, vocab, block_size, n_layer, n_head, n_embd, dropout,
-                 grad_checkpoint=False):
+                 grad_checkpoint=False, end_token_id=None):
         super().__init__()
         self.block_size = block_size
         self.grad_checkpoint = grad_checkpoint
@@ -81,13 +81,13 @@ class GPT(nn.Module):
             embd_pdrop=dropout,
             attn_pdrop=dropout,
             tie_word_embeddings=True,
-            bos_token_id=0,
-            eos_token_id=0,
-            pad_token_id=0,
+            # id 0 是高频正文字符，不能兼任起止标志或填充标志。
+            bos_token_id=None,
+            eos_token_id=end_token_id,
+            pad_token_id=None,
+            use_cache=False,
         )
         self.net = GPT2LMHeadModel(cfg)
-        # 梯度检查点和 KV cache 不能同时开；训练时关掉 cache
-        self.net.config.use_cache = not grad_checkpoint
         if grad_checkpoint:
             self.net.gradient_checkpointing_enable()
 
@@ -96,65 +96,61 @@ class GPT(nn.Module):
         """加载本项目自己训练出的 HF 标准目录（不是第三方预训练权重）。"""
         obj = cls.__new__(cls)
         nn.Module.__init__(obj)
-        obj.net = GPT2LMHeadModel.from_pretrained(load_dir)
+        obj.net = GPT2LMHeadModel.from_pretrained(
+            load_dir, local_files_only=True, trust_remote_code=False, weights_only=True)
         obj.block_size = int(obj.net.config.n_positions)
         obj.grad_checkpoint = False
-        obj.net.config.use_cache = True
         return obj
 
-    def save_pretrained(self, save_dir):
-        """按 HuggingFace 标准目录保存 config.json + model.safetensors。"""
-        os.makedirs(save_dir, exist_ok=True)
-        try:
-            self.net.save_pretrained(save_dir, safe_serialization=True)
-        except (ImportError, RuntimeError):
-            # 没有 safetensors 时退回 pytorch_model.bin，目录格式仍然标准
-            self.net.save_pretrained(save_dir, safe_serialization=False)
+    def save_pretrained(self, save_dir, dtype=None):
+        """只有推理副本可降精度，保留共享词嵌入，不转换正在训练的参数。"""
+        net = self.net
+        if dtype is not None and dtype != next(net.parameters()).dtype:
+            # 用参数映射保留输入/输出的权重共享，避免在显存里再复制整份网络。
+            params = {id(p): nn.Parameter(p.detach().to(device="cpu", dtype=dtype), requires_grad=False)
+                      for p in net.parameters()}
+            net = copy.deepcopy(net, params)
+        net.save_pretrained(save_dir, safe_serialization=True)
 
     def load_weights(self, load_dir):
-        """把标准目录里的权重加载到当前模型（保留当前设备）。"""
-        other = GPT2LMHeadModel.from_pretrained(load_dir)
-        self.net.load_state_dict(other.state_dict())
-        return self
+        """仅用于已核对训练身份和语料的完整 checkpoint。严格加载到当前结构。"""
+        from safetensors.torch import load_model
+        load_model(self.net, os.path.join(load_dir, "model.safetensors"), strict=True)
+
+    def _hidden(self, idx):
+        # 全部有效位置都在右填充之前，因果注意力看不到右侧填充。旧目录可能将 0 设为 pad。
+        mask = torch.ones_like(idx) if self.net.config.pad_token_id is not None else None
+        return self.net.transformer(input_ids=idx, attention_mask=mask,
+                                    use_cache=False, return_dict=True).last_hidden_state
 
     def forward(self, idx, targets=None):
-        # 训练数据的 targets 已经是「下一个字符」（train.py 的 y），
-        # 不能再交给 HF 的 labels 做一次 shift，否则会错位一位。
-        # attention_mask 全 1：字符级输入没有 padding，显式传可以避免 HF 的警告。
-        attention_mask = torch.ones_like(idx)
-        out = self.net(input_ids=idx, attention_mask=attention_mask)
+        hidden = self._hidden(idx)
         if targets is None:
-            return out.logits
-        loss = F.cross_entropy(out.logits.view(-1, out.logits.size(-1)),
-                               targets.reshape(-1))
-        return out.logits, loss
+            return self.net.lm_head(hidden)
+        # y 已经左移一位。提示和右侧填充不计损失，也不为它们分配整张词表的 logits。
+        valid = targets.ne(-100)
+        logits = self.net.lm_head(hidden[valid])
+        return logits, F.cross_entropy(logits, targets[valid])
 
     @torch.no_grad()
-    def sample(self, idx, n, temperature=1.0, top_k=None):
-        """逐 token 产出 id；对话和 HTTP 服务用它做流式输出。"""
+    def sample(self, idx, n, temperature=1.0, top_k=None, repeat_penalty=1.0):
+        """按滑动窗口逐字采样。只惩罚本次生成的重复字符，不惩罚问题中的字。"""
+        start = idx.size(1)
         for _ in range(n):
-            cond = idx[:, -self.block_size:]
-            logits = self.net(input_ids=cond,
-                              attention_mask=torch.ones_like(cond)).logits[:, -1, :]
-            logits = logits / max(float(temperature), 1e-6)
-            if top_k:
-                v, _ = torch.topk(logits, min(int(top_k), logits.size(-1)))
-                logits[logits < v[:, [-1]]] = -float("inf")
-            probs = F.softmax(logits, dim=-1)
-            nxt = torch.multinomial(probs, 1)
+            hidden = self._hidden(idx[:, -self.block_size:])
+            logits = self.net.lm_head(hidden[:, -1, :]).float()
+            if repeat_penalty > 1 and idx.size(1) > start:
+                recent = idx[:, max(start, idx.size(1) - 64):]
+                scores = logits.gather(1, recent)
+                scores = torch.where(scores < 0, scores * repeat_penalty, scores / repeat_penalty)
+                logits.scatter_(1, recent, scores)
+            if temperature <= 0:
+                nxt = logits.argmax(dim=-1, keepdim=True)
+            else:
+                logits = logits / float(temperature)
+                if top_k and top_k > 0:
+                    v, _ = torch.topk(logits, min(int(top_k), logits.size(-1)))
+                    logits[logits < v[:, [-1]]] = -float("inf")
+                nxt = torch.multinomial(F.softmax(logits, dim=-1), 1)
             idx = torch.cat([idx, nxt], dim=1)
             yield int(nxt.item())
-
-    @torch.no_grad()
-    def generate(self, idx, max_new_tokens, temperature=1.0, top_k=None):
-        """整段生成。
-
-        不能直接用 HF 的 generate：GPT-2 的位置表只有 block_size 长，
-        先给长 prompt、再生成超过 block_size 个 token 会越界。
-        这里复用 sample 的逐步截断逻辑，保证上下文永远不超过 block_size。
-        """
-        out = idx
-        for tid in self.sample(idx, max_new_tokens, temperature, top_k):
-            nxt = torch.tensor([[tid]], dtype=out.dtype, device=out.device)
-            out = torch.cat([out, nxt], dim=1)
-        return out

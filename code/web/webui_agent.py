@@ -53,22 +53,26 @@ def agent_models():
                                     {"supported": None, "values": None,
                                      "default": "off", "mode": "unknown"}})
     return out + [m for m in cli_client.models() if m.get("tool_use") != "none"]
-def list_configs():
+
+
+def list_configs(kind="train"):
     out = []
-    d = os.path.join(ROOT, "properties")
+    d = common.config_dir(ROOT, kind)
     if not os.path.isdir(d):
         return out
     for name in sorted(os.listdir(d)):
         if not name.endswith(".properties"):
             continue
         p = os.path.join(d, name)
+        if name.startswith(".") or not os.path.isfile(p) or os.path.islink(p):
+            continue
         props = common.load_properties(p)
         desc = ""
         try:
             with open(p, encoding="utf-8") as f:
                 for line in f:
                     s = line.strip()
-                    if s.startswith("#") and len(s) > 2:
+                    if s.startswith("#") and s.lstrip("# =-"):
                         desc = s.lstrip("# ").strip()
                         break
         except OSError:

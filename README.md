@@ -14,7 +14,7 @@
 
 核心能力：
 
-- **本地模型**：字符级词表、GPT-2 从零训练、对话和采样；**不加载第三方预训练权重**，也不使用 HuggingFace tokenizer。
+- **本地模型**支持字符级 GPT-2 从零训练、对话与采样。独立的「微调」页可对本机 HF 与 Ollama / GGUF 文本底座执行全量或 LoRA 微调。
 - **Agent / QQ**：Agent 支持内置工具、MCP 工具和 RAGFlow 知识库检索；QQ 官方机器人支持群聊/私聊、图片、引用、回复策略和指令键盘。
 - **外部模型**：接入 OpenAI 兼容 API、Ollama 和 Codex CLI；提供 OpenAI 兼容桥接服务，可接 DSH 等客户端。
 - **工程能力**：WebUI 十五个标签页、项目内置 Python、环境检测与安装、MCP/RAG 配置、权重 SHA-256 签名和发行包构建。
@@ -22,13 +22,11 @@
 **项目沿革**：本项目由 `dlqq-llm` 仓库迁移至此，随后更名为 **`dlqq-llm-train`**；旧仓库已删除并重建，当前仓库为新仓库，提交历史从零开始；开源许可证由 Apache 2.0 调整为 MIT。项目现已扩展为综合性本地 AI 工程，并进一步更名为 **`dlqq-llm-webui`**。
 
 ```
-语料 txt  →  字符级词表  →  GPT-2（从零训练）  →  AdamW 训练  →  采样生成
+语料目录 → 按样本留出验证集 → 从训练集建字符表 → 随机初始化 GPT-2 → AdamW 更新 → 验证与生成
 ```
 
-本地模型网络结构使用 transformers 提供的 `GPT2LMHeadModel`，训练时从 `GPT2Config(...)`
-随机初始化开始，只用本项目语料训练；加载推理时只 `from_pretrained` 本项目自己保存的标准目录，
-**不加载任何第三方预训练权重**。
-默认档位约 80 万参数，8 GB 显存的笔记本显卡几分钟就能跑出结果。
+「训练」页只用本次训练集统计的字符表和随机初始化的 `GPT2LMHeadModel(GPT2Config(...))`。
+`chat_demo` 用于检查训练、保存和生成流程。`dlqq_llm` 用同一个模型学习正文和回答。
 
 > 旧版手写 GPT 的 `.pt` 与 GPT-2 参数名不同，**不能直接加载**；切换后需要重新训练。
 
@@ -67,15 +65,16 @@
 
 | 标签 | 用途 |
 |---|---|
-| 训练 | 选配置和语料，点【开始训练】；日志实时滚动，同时落盘到 `.cache\logs\train\`。训练页只回填训练日志，环境安装日志只在「环境」页显示 |
+| 训练 | 编辑和另存训练配置，预检语料与断点，从零训练或续训字符级 GPT，查看进度、损失曲线和日志 |
+| 微调 | 选择本地 HF 或 Ollama / GGUF 底座和语料，预检、微调并保存独立结果，查看损失和日志 |
 | 对话 | 选配置，直接打字；回复逐字出现，思考显示为与 Agent 相同的可折叠时间线并随会话保存，可随时【停止】 |
 | Agent | 选择支持工具调用的 API 模型；可带 MCP 工具和内置 RAGFlow 知识库检索工具，也可不选工具直接对话 |
 | QQ | 启动 QQ 官方机器人服务；QQ 消息交给本机 Agent 处理，可调用本机内置工具和 MCP 工具，页面实时显示对话与运行日志 |
 | API | 接入任意 OpenAI 兼容服务，只保存 API Key 的环境变量名 |
 | CLI | 查看 Codex 登录状态、模型目录和调用日志，点击模型行编辑设置 |
 | 服务 | 起一个 OpenAI 兼容的本地桥接服务，页面上能实时看到每次问答 |
-| 环境 | 检测项目 Python 和加速器，安装 / 更新 torch / numpy / transformers；显示最近一次启动或 RAG 页检测的 RAGFlow 状态 |
-| 配置 | 在表单里改 `properties\*.properties`，保存时保留注释与键顺序 |
+| 环境 | 检测项目 Python 和加速器，安装训练依赖与可选微调扩展，查看最近一次 RAGFlow 检测状态 |
+| 配置 | 按「训练」和「微调」分别编辑 `properties/train/` 与 `properties/finetune/` 中的配置，保留注释与键顺序 |
 | 缓存管理 | 按类别查看空间占用，预览清理范围，管理训练缓存、日志、临时文件和检测结果 |
 | 数据迁移 | 从当前布局或 0.1.0 系列工程复制或移动数据，分项选择覆盖、跳过及源文件保留规则，执行前预览 |
 | 签名 | 给 `model\<名字>\` 下的标准权重文件计算或校验 SHA-256 |
@@ -162,7 +161,8 @@ script\make_release\make_release_env.ps1
 
 加 `-AuditOnly` 可在编译和打包前只读检查当前环境、许可文件和离线工作流。
 它与 `-VerifyOnly` 都会运行 `script/make_runtime/check_workflows.py`。测试用模拟响应和内存中的训练步骤验证编排，
-覆盖流式事件、工具次序、插话、停止恢复、上下文压缩、检索、桥接和续训调度。测试不会启动服务、访问供应商、读取语料或训练模型。
+覆盖流式事件、工具次序、插话、停止恢复、上下文压缩、检索、桥接、字符对话和续训调度。
+已安装 NumPy 时还会检查内存中的问答掩码、长回答切分、分组采样与断点一致性。测试不会启动服务、访问供应商、读取真实语料或训练模型。
 打包时仅复制依赖清单中各包登记的文件，在精简环境中再校验依赖、运行工作流测试和检查版权材料。
 
 脚本读取 `code\config\version.json` 的 `project_name` / `version`，先编译 `.runtime\start.exe`，
@@ -196,7 +196,7 @@ WebUI 的 Python 清单位于 `.runtime\python\licenses\packages.json`，只列 
 <工程根>\.runtime\python\python.exe
 ```
 
-- 不再读取 `properties\*.properties` 的 `python=`；
+- 训练与微调配置不再读取 `python=`，统一使用项目 Python。
 - 不再查找 PATH 上的 `python` / `python3` / `py`；
 - 找不到项目运行时，WebUI 直接提示运行 `script\make_runtime\make_runtime_env.ps1`，不会自动换解释器；
 - 训练 / 对话 / 服务 / 签名全部使用同一个项目 Python；
@@ -217,32 +217,75 @@ WebUI 的 Python 清单位于 `.runtime\python\licenses\packages.json`，只列 
 ---
 
 ## 训练模型
-### 在「训练」页训练（唯一入口）
+### 在「训练」页从零训练或续训
 
-1. 双击 `.runtime\start.exe`，页面默认就在「训练」标签；
-2. **配置**下拉里选一个 `properties\*.properties`（下拉项后面会显示该文件头部的说明）；
-3. **语料**下拉显示 `res\` 下每个语料目录的文件数与体积，仅供核对——实际读哪个目录由配置里的
-   `data_path` 决定；
-4. 点【开始训练】。日志会实时滚动，同时写入 `.cache\logs\train\<配置名>-<时间>.log`；
-5. 想停就点【停止】；想接着上次的存档训，点【继续训练】（需要 `checkpoint-<step>/optimizer.pt`）。
+1. 打开「训练」，从 `properties\train\` 选择配置。左侧显示配置文件中的首条说明。可以从 `res\` 列表选择语料，也可以浏览或填写目录。相对路径从工程根目录解析。
+2. 填写模型名，核对下方的输出路径。直接调整学习率、更新步数、批量和模型结构。有效批量等于批量大小乘以梯度累积步数。展开其余分组可以设置词表、问答采样、优化器、断点、缓存和对话预览。将鼠标停在输入框上可查看配置键和说明。
+3. 点击「启动前检查」可直接检查尚未保存的表单。检查列出语料文件数与大小、依赖状态、目标目录和可续训步数或原因。它只查看文件清单和断点元数据，不加载权重，不读取语料正文，也不测试显存。
+4. 选择「从零训练」会随机初始化模型。同名模型已有推理文件时，页面会先请你确认替换。选择「继续训练」只恢复本次训练的完整断点。表单有改动时，启动按钮会提示先保存。训练、微调和安装依赖不能同时运行。
+5. 右侧显示更新步数、训练损失和验证损失。两个评估点后出现最近最多 100 次评估的曲线。两次评估相隔较久时，完成更新后约每 5 秒报告一次步数，损失、速度和学习率随评估更新。收起参数可加宽日志，刷新或重连时从 `.cache\logs\train\` 恢复最近日志尾部。
+6. 「停止」会中断进程。尚未写成完整断点的进度无法恢复。需要续训时选择相同配置和模型名，确认总更新步数大于断点步数。
 
-LangGraph 按顺序准备数据、初始化模型、恢复进度、执行训练和评估，最后生成样例。
-PyTorch 在相邻评估或存档点之间连续更新参数。验证损失改善时更新最佳模型，`save_every` 可以额外保存定时存档。
-续训从 Trainer 存档读取步号、优化器、调度器和随机数状态。`--check-config` 只检查配置和构建训练图，不加载语料、权重或训练库。
+LangGraph 依次准备语料、构造随机模型、按需恢复断点、分段执行 PyTorch 更新与验证。`max_iters` 表示实际更新次数。首个评估或存档点及最后一步均做验证，不会导出未经训练的初始化参数。最后展示的是末步采样，根目录保留验证最佳的模型。
 
-页面上看不到参数？参数都在配置文件里：`properties\` 下四个文件（`chat_demo` / `dlqq_exam` /
-`dlqq_llm` / `dlqq_poem`），键和含义见下文的参数表，也可以在「配置」页直接改。
+**训练边界**　训练页不读取其他模型、分词器或预训练词表，不调用外部推理服务，不查语料配答案。只有独立的「微调」页能使用指定底座。
+续训先核对本次训练标识、语料指纹、字符表、输出目录、训练配置、权重摘要与采样进度，再恢复权重、优化器、调度器、采样游标和随机状态。只有推理权重、旧格式断点或检查失败时会停止并说明原因。`--check-config` 只校验参数并构建训练图。
 
 ### 配置文件在哪、怎么改
 
-- 文件：`properties\<名字>.properties`，一行一个 `key=value`，`#` 开头是整行注释；
+- 文件：`properties\train\<名字>.properties`，一行一个 `key=value`，`#` 开头是整行注释；
 - **不要写行尾注释**：解析器按 `split("=", 1)` 取值，`block_size=128  # 说明` 会把注释当成值；
 - 四个文件的键集合、顺序、分节保持一致，新增键要同时出现在四个文件里；
-- 在「配置」页保存时，只改 value，注释、空行、键顺序都保留，改完下次训练生效。
+- 「训练」和「配置」页都可修改参数。保存时保留注释、空行和键顺序，并把原文件备份到 `.cache\config\backups\train\`。
+- 切换页签会保留训练草稿。切换配置或重新载入前会提示放弃修改。若同名配置已在别处更改，先核对，再重新载入或另存。
 
 ### 想加一套新配置
 
-复制一份现有的改改名字，它会自动出现在「训练」页的下拉里（下拉内容是实时扫描 `properties\`）。
+选择接近的配置，改好参数后点「另存为」，输入新文件名即可，不能覆盖同名文件。**另存只改变配置名。** 想保留已有模型时，也要更改 `model`。
+
+## 微调本地大模型
+
+「训练」从零创建字符级 GPT。「微调」在单独的子进程中对已有的本地因果语言模型做监督微调。两者使用不同的配置、日志和保存目录。微调不会下载底座，不会调用远程 Ollama 服务，也不会执行模型仓库自带的 Python 代码。
+
+1. 在「环境」页检测并安装基础训练依赖。使用 LoRA、GGUF 或 SentencePiece 分词器时点「安装微调扩展」。这会安装 PEFT、Accelerate、GGUF 和 SentencePiece，保留当前 PyTorch、NumPy、Transformers 版本。这些按需安装的包不随安装程序分发。
+2. 进入「微调」页，选择 `properties/finetune/local_lora.properties`。示例使用已经训练好的 `model/chat_demo` 和 `res/chat_demo`。没有这份权重时，直接选择自己的本地底座和语料，修改输出名称。
+3. 选择模型格式，从列表选择已发现的模型，或手动指定路径。所有相对路径从工程根目录解析。
+4. 先用小批量和 `max_steps=1` 检查设备是否能容纳模型，正式微调时换一个输出名称。点击「启动前检查」核对文件、依赖和目标目录。预检不加载权重，不保证架构兼容或显存足够。
+5. 「保存配置」更新当前文件，「另存为」新建微调配置。「保存并开始微调」会先保存已修改的表单。训练、微调与安装依赖不能同时运行。日志保存在 `.cache/logs/finetune/`，刷新页面可恢复最近日志。停止会结束本次进程，未完成的微调不支持续跑。
+
+| 来源 | 本地输入和限制 |
+|---|---|
+| HF | 选择包含 `config.json`、分词器和 `model.safetensors` 或 `pytorch_model.bin` 的目录，支持标准分片索引和本项目的 `chars.json`。使用本机 Transformers 支持的非量化因果语言模型。 |
+| Ollama / GGUF | 选择已下载的 `模型名:标签`，省略标签时使用 `latest`，也可指定单文件 GGUF。程序按 `OLLAMA_MODELS` 或用户目录下的 `.ollama/models` 解析清单和模型层。只支持 Transformers 能加载模型和分词器的完整文本底座。云端、分片、附加视觉层或适配器的模型不适用。 |
+
+[Transformers 的 GGUF 加载说明](https://huggingface.co/docs/transformers/gguf)介绍了解量化过程。微调会将量化权重展开为可训练参数，实际内存可能达到文件大小的数倍。LoRA 也需要容纳展开后的底座。
+
+### 语料与训练参数
+
+可选单个 UTF-8 文件或目录。TXT 按连续序列训练。JSON 支持单个对象或数组，JSONL 和 NDJSON 每行一个对象。以下是三种可用的 JSONL 记录。
+
+```jsonl
+{"text":"在这里填写要继续学习的正文。"}
+{"input":"一周有几天？","target":"七天。"}
+{"messages":[{"role":"user","content":"如何打招呼？"},{"role":"assistant","content":"你好！"}]}
+```
+
+问答也接受 `instruction/input/output`、`question/answer` 和 `prompt/response`。外部底座优先使用自带的聊天模板，缺少模板时使用可读的英文角色标记。提示和填充位置不计损失，长回答分窗保留前文，每个目标 token 只计分一次。
+
+项目字符模型沿用固定词表。对话微调与从零训练共用 `dlqq-chat-v1`，词表外字符会跳过。缺少这套标记的字符底座仍可微调纯文本。要用结构化问答微调，请先用新版训练页从零训练一个含问答的模型。
+
+| 配置 | 含义 |
+|---|---|
+| `source`、`base_model`、`data_path`、`output_name` | `hf` 或 `ollama`、本地底座、语料路径、输出目录名 |
+| `method`、`export` | `lora` 或 `full`。`merged` 导出完整模型，`adapter` 仅供 LoRA 使用 |
+| `lora_rank`、`lora_alpha`、`lora_dropout`、`lora_targets` | 秩、缩放系数、丢弃率、目标层。默认 `all-linear`，也可用英文逗号分隔模块名 |
+| `epochs`、`max_steps`、`learning_rate`、`seed` | 轮次、总优化步数上限（0 表示仅按轮次）、AdamW 学习率、随机种子 |
+| `batch_size`、`grad_accum`、`max_length` | 批量、梯度累积步数、序列长度上限。有效批量为前两项的乘积，末批按实际有效 token 数归一 |
+| `device`、`precision`、`grad_checkpoint` | `auto/cpu/cuda`、`auto/fp32/fp16/bf16`、梯度检查点。CPU 使用 FP32，混合精度需要兼容的 CUDA / ROCm 设备。FP16 梯度溢出时自动降低缩放系数，跳过的批次不计入优化步数 |
+
+结果写入新的 `model/finetune/<输出名称>/`，已有目录禁止覆盖。完整 HF 结果含模型、分词器和 `finetune.json`。标准分词器的完整结果另带 `Modelfile`，支持该架构的 Ollama 可以在输出目录运行 `ollama create my-tuned -f Modelfile`，见 [Ollama 导入说明](https://docs.ollama.com/import)。项目字符模型保留 `chars.json`。LoRA 适配器需配合原底座使用，GGUF 来源要先用相同文件加载解量化底座。对话和桥接服务的本地字符模型列表继续读取训练配置，通用 HF 输出不会自动加入该列表。
+
+只检查配置和工作流时，在项目根目录运行 `.runtime\python\python.exe code\finetune.py --config properties\finetune\local_lora.properties --check-config`。
 
 ## 跟模型对话
 
@@ -270,15 +313,16 @@ WebUI 生成回答时为 `codex exec` 单独启用 `features.respect_system_prox
 打开 **CLI → 日志** 可查看启动检测、手动检测和每次对话、Agent、QQ 调用。默认跟随最新调用，也可在「调用」下拉框选中某一次，单独查看它的实时输出和结束状态。进度条按终端方式原地刷新。登录检测只显示登录结果，避免暴露账户信息。WebUI 在内存中保留运行中的调用和最近 24 条已结束调用，每条最多保留最近 1,048,576 个字符。刷新页面可以回看，重启 WebUI 后重新记录。
 在「对话」标签里：
 
-1. **模型**下拉会自动列出 `model\` 下的标准模型目录（显示体积、修改时间、是否已签名）；
-2. 调好温度 / top_k / 生成长度（默认取 `properties\<模型名>.properties` 里的值）；
+1. 选择已有权重的本地训练配置。页面按 `properties/train/` 下的配置匹配 `model/<名字>/`。
+2. 在「配置」页调整该配置的 `chat_temperature`、`chat_top_k`、`chat_repeat_penalty` 和 `chat_max_new`。
 3. 输入内容回车发送，回复会**逐字**出现；输入框右下角是同一位置的发送/停止按钮，
    空闲时显示 ↑，生成中变成 ■，点击即可停止当前会话。
 
-- 切换模型不用重启页面：旧模型会被释放（含显存）再加载新的；
-- 训练正在跑时，**只能选不同的模型**——与训练配置同名的模型会被拒绝，避免拖慢训练或读到半成品；
-- 对话上下文按模型的 `block_size` 截断，拼提示词的规则是 `用户：…` / `助手：…`；
-  词表里没有这两个标记的模型会自动切「续写模式」；
+- 同一推理进程可服务多个会话，每次仅使用当前会话提供的文本。开始训练时会释放同一输出目录的常驻模型，训练期间请选其他模型。
+- 网页和命令行的本地对话最多携带最近 8 轮完整问答。两者和桥接服务共用训练时的模板，按 `block_size` 从近到远保留完整轮次。超长问题保留首尾和角色标记，历史只带问题和最终回答。
+- 模型输出独立思考段时，对话页将其放进思考卡片。桥接服务接受开头的 `system` 消息，流式和非流式响应都用 `reasoning_content` 传递思考，`content` 只含回答。生成预算用尽时，未结束的思考仍在思考段。
+- 词表外字符会跳过，全句没有可识别字符时给出提示。新模板按专用结束符或下一角色的编号停止，普通换行和正文中的称呼不触发停止。纯文本续写只接当前输入。
+- 能放入历史不等于掌握了多轮指代。需要追问能力时，请提供真实的多轮 `messages` 并用未见过的问题检查效果。
 - 助手回复会按 Markdown 渲染，支持 `$...$` 和 `$$...$$` 数学公式（本地 KaTeX）；
   用户消息和插话同样按 Markdown 渲染，支持代码块、表格、列表和安全链接；
   每条用户消息和 AI 回答都提供「显示原文 / 显示 Markdown / 复制原文」操作；
@@ -309,41 +353,48 @@ WebUI 生成回答时为 `codex exec` 单独启用 `features.respect_system_prox
 res\
   my_corpus\
     part1.jsonl
-    part2.jsonl        ← 可以多个文件，训练时按文件名排序合并
+    part2.jsonl        ← 可以多个文件，逐行识别正文和问答
     notes.txt
 ```
 
-支持的文件：
+建议把问答存成 JSONL，每行一个对象。训练页支持以下输入。
 
 | 文件 | 怎么处理 |
 |---|---|
-| `.jsonl` 问答（`input`/`target` 等） | 拼成「用户：…／助手：…」 |
-| `.jsonl` 纯文本（`{"text": "..."}`） | 原样当纯文本 |
-| `.txt` | 原样当纯文本（UTF-8 / GBK / BIG5 都能自动识别） |
+| `.jsonl` 问答（如 `input` 和 `target`） | 自动转换为结构化问答，可在同一行加 `system` 和 `reasoning_content` |
+| `.jsonl` 的 `messages` | 开头可有一条 `system`，之后由 `user` 和 `assistant` 轮流发言。每次回答单独学习，整段按首问分组 |
+| `.jsonl` 的 `text`、`.txt` | 预测正文的下一个字符 |
 
-想让它会对话，jsonl 这样写：
+已有问答字段可以继续使用。新语料推荐用 `messages`，每条消息包含 `role` 和 `content`。追问应放在同一条记录里，两行独立问答不会自动连接。
 
-```json
-{"input": "什么是过拟合", "target": "模型把训练数据背下来了，换一批新数据就不行了。"}
-{"input": "那怎么缓解", "target": "加数据、加正则、减小模型容量，三条路一起走。"}
+```jsonl
+{"input":"什么是过拟合","target":"模型在训练集上表现很好，换成新样本时表现变差。"}
+{"messages":[{"role":"user","content":"我想种薄荷。"},{"role":"assistant","content":"先选一个排水好的花盆。"},{"role":"user","content":"它需要光照吗？"},{"role":"assistant","content":"需要，可以把花盆放在有阳光的窗边。"}]}
+{"messages":[{"role":"system","content":"用中文回答。"},{"role":"user","content":"三盒笔，每盒两支，共几支？"},{"role":"assistant","reasoning_content":"3 × 2 = 6","content":"一共六支。"}]}
 ```
 
-然后训练：
+`assistant.content` 填最终回答。只有提供了独立的 `reasoning_content` 文本才会学习思考段，也识别 `reasoning`、`thinking` 和 `think` 字段。没有标注时直接学习回答。训练器不会补写思考，也不会把正文里的 XML 示例解析成标签。
 
-```bat
-# 在 properties\ 里新建一份配置，改这三行：
-#   data_path=res/my_corpus
-#   model=我的模型
-#   max_iters=5000
+**无需在语料里写控制符。** 以下是 `dlqq-chat-v1` 的两种序列示意，省略了可选的系统消息。
+
+```text
+<|user|>你好<|end|><|assistant|><|final|>你好！<|end|>
+<|user|>三盒笔，每盒两支，共几支？<|end|><|assistant|><|reasoning|>3 × 2 = 6<|final|>一共六支。<|end|>
 ```
 
-几个经验值：
+含问答的词表为 `system`、`user`、`assistant`、`reasoning`、`final`、`end` 各预留一个 ID。上面的每个标记只占一个 token。提示以 `<|assistant|>` 结尾，模型从下一个标记开始预测。普通文字仍按字符编码。纯文本训练不预留这 6 个位置。
 
-| 语料规模 | 大致效果 |
-|---|---|
-| < 100 KB | 基本是**背下来**的，问答能对上，换个问法就崩 |
-| 1 MB 左右 | 开始能看出「学到了句式」，泛化明显变好 |
-| 10 MB 以上 | 短句通顺，长句仍会飘 |
+**升级已有模型时请另取模型名从零训练。** 旧字符权重仍可按原格式对话。新模板需要重新建表，旧断点不能续训。首次训练会自动生成新缓存，无需删除原缓存或改写已有问答文件。
+
+在「训练」页选择语料目录、填写新模型名和总更新步数，然后另存为新配置。对应的配置项如下。
+
+```properties
+data_path=res/my_corpus
+model=我的模型
+max_iters=5000
+```
+
+小样例适合检查流程。仅凭语料体积无法推断模型能否对话。检查新问题的相关性、换说法后的稳定性、追问能否接上前文以及能否自然结束。
 
 目录里的文件按 UTF-8 / utf-8-sig / gb18030 / big5 自动识别，记事本存的 GBK 文件也能直接读。
 
@@ -358,14 +409,14 @@ res\
 
 ## 参数与档位
 
-| 档位 | n_layer | n_head | n_embd | block | batch | 参数量 | 显存 | 说明 |
-|---|---|---|---|---|---|---|---|---|
-| `tiny` | 2 | 2 | 64 | 64 | 16 | ~0.2 M | < 0.5 G | 几秒一轮，用来验证流程 |
-| `small`（默认） | 4 | 4 | 128 | 128 | 32 | ~0.8 M | < 1 G | 能看出效果 |
-| `medium` | 6 | 6 | 384 | 256 | 32 | ~10 M | ~2–3 G | 语料够大时明显更好 |
-| `large` | 8 | 8 | 512 | 256 | 32 | ~25 M | ~6–7 G | 8 G 显存的上限附近，别再往上 |
+| 配置 | 层数 | 头数 | 隐藏维度 | 窗口 | 批量 | 用途 |
+|---|---|---|---|---|---|---|
+| `chat_demo` | 4 | 4 | 128 | 256 | 8 | 检查训练流程，样本太少，容易背题 |
+| `dlqq_exam` | 6 | 6 | 384 | 512 | 16 | 题干、选项、答案与解析 |
+| `dlqq_llm` | 8 | 8 | 512 | 512 | 16 | 通用中文正文和问答 |
+| `dlqq_poem` | 6 | 6 | 384 | 256 | 32 | 纯续写 |
 
-所有配置项都能在「配置」页直接修改，也可以在 properties 文件里改：
+可以在「训练」页按分组调整参数，也可以在「配置」页或 properties 文件中直接改键值。
 
 ```properties
 n_layer=6
@@ -379,21 +430,25 @@ max_iters=5000
 | 键 | 默认值 | 含义 |
 |---|---|---|
 | `data_path` | 无 | 语料目录；必须指定，未配置时训练直接报错 |
-| `out_path` | `model/mymodel` | 模型保存目录（HF 标准目录） |
+| `model` | `mymodel` | 输出到 `model/<名字>/`。训练配置使用 `model`，脚本内部对应 `out_path` |
 | `max_iters` | 2000 | 训练步数，最直观的「训练多久」 |
 | `batch_size` | 32 | 每步几条样本，显存不够就调小 |
-| `block_size` | 128 | 上下文长度；语料太短会被自动调小 |
+| `block_size` | 128 | 模型上下文长度，至少 16。短批次右侧填充，不改变结构 |
 | `lr` | 3e-4 | 学习率 |
 | `dropout` | 0.1 | 语料小的时候可以调大一点 |
 | `eval_interval` | 200 | 多少步评估一次、顺便决定要不要保存 |
-| `max_vocab` | 8000 | 词表上限，只保留最常出现的前 N 个字 |
-| `val_frac` | 0.05 | 从语料尾部切这个比例做验证集 |
+| `max_vocab` | 8000 | 训练侧高频字符和问答专用字符的总上限，0 表示最多 65,536 |
+| `val_frac` | 0.05 | 按问题或正文分组留出的目标比例，实际条数取决于分组 |
+| `qa_ratio_start` / `qa_ratio_end` | 0.20 / 0.80 | 混合语料中抽到问答批次的起始和最终概率 |
+| `qa_ramp_start` | 0.60 | 开始过渡的进度，余下时间前半段线性调整，后半段保持最终概率 |
+| `qa_focus_kinds` | 空 | 优先问答的 `kind` 值，用英文逗号分隔，忽略大小写 |
+| `qa_focus_ratio` | 0.80 | 两类问答同时存在时，优先类的采样概率和验证权重，须在 0 与 1 之间 |
 | `cache_dir` | `.cache` | 切词缓存根目录，实际文件在 `training/<指纹>/` 下 |
 | `prompt` | 空 | 训练结束采样用的开头；留空自动挑 |
 | `data_format` | `auto` | `auto` / `txt` / `jsonl`；auto 看扩展名和文件开头 |
 | `q_field` | 空 | jsonl 里「问」的字段名；留空自动推断 |
 | `a_field` | 空 | jsonl 里「答」的字段名；留空自动推断 |
-| `eval_iters` | 50 | 每次评估跑几批；长训练建议调到 20 省时间 |
+| `eval_iters` | 50 | 固定评估样本的批数预算，样本少时不重复抽取 |
 | `grad_accum` | 1 | 梯度累积：显存不够时用它凑等效 batch |
 | `warmup_iters` | 0 | 学习率预热步数，长训练建议 1000–2000 |
 | `lr_decay` | `cosine` | `cosine` 余弦退火 / `none` 恒定 |
@@ -402,28 +457,30 @@ max_iters=5000
 | `save_every` | 0 | 0 = 只存最优；>0 = 额外每 N 步强制存档 |
 | `keep_best_checkpoints` | 1 | 保留最近 N 个“验证变好”的 checkpoint；0 = 不保留，-1 = 不限制 |
 | `keep_forced_checkpoints` | 1 | 保留最近 N 个强制保存的 checkpoint；0 = 不保留，-1 = 不限制 |
-| `chat_mode` | `True` | `False` = 纯续写模型（诗词），提示词不加「用户：／助手：」 |
+| `save_dtype` | `fp32` | 最佳模型导出精度，可选 `fp16` 或 `bf16`。续训断点始终保留训练精度 |
+| `chat_mode` | `True` | `False` 用于纯续写，不添加角色标记 |
 | `chat_temperature` | 0.8 | 对话采样温度，越大越发散 |
 | `chat_top_k` | 40 | 只从概率最高的 K 个里采样；0 = 不截断 |
-| `chat_max_new` | 180 | 一次最多生成多少字 |
+| `chat_repeat_penalty` | 1.0 | 对最近生成的 64 个字符施加重复惩罚，1 关闭，不惩罚提问中的字 |
+| `chat_max_new` | 180 | 每轮生成 token 上限，包括可选思考、回答与控制符 |
 
 `chat_*` 这几个是**对话参数**，训练时写进模型文件；网页对话和桥接服务加载模型时都按下面的
 优先级取用（改 properties 不用重训就生效）：
 
 ```
-显式参数  >  properties\<配置名>.properties  >  模型文件里存的  >  默认值
+显式参数  >  properties\train\<配置名>.properties  >  模型文件里存的  >  默认值
 ```
 
 ---
 
 ## 让 dlqq_llm 训得更久（可选）
 
-`dlqq_llm` 现在直接在 `properties\dlqq_llm.properties` 上训练，想训得更久就改这个文件里的参数，
+`dlqq_llm` 现在直接在 `properties\train\dlqq_llm.properties` 上训练，想训得更久就改这个文件里的参数，
 不需要另建配置：
 
 | 参数 | 作用 |
 |---|---|
-| `max_iters` | 训练步数；配合 `batch_size × block_size` 估算见过的 token 数 |
+| `max_iters` | 参数更新总次数。`batch_size × block_size × grad_accum` 是每步位置数上限，实际计分字符数见日志 |
 | `grad_accum` | 显存不够时用梯度累积凑等效 batch |
 | `warmup_iters` / `lr_decay` / `min_lr_frac` | 学习率预热 + 余弦退火，长训练必开 |
 | `grad_checkpoint` | 梯度检查点，省显存（慢 20–30%） |
@@ -431,8 +488,8 @@ max_iters=5000
 | `keep_best_checkpoints` | 保留最近 N 个最优 checkpoint；0 = 不保留，-1 = 不限制 |
 | `keep_forced_checkpoints` | 保留最近 N 个强制存档；0 = 不保留，-1 = 不限制 |
 
-例：把 `max_iters` 调到 60000，双击 `.runtime\start.exe`，在「训练」页选 `dlqq_llm`、点【继续训练】
-即可接着上次的存档（存档里要有优化器状态）。
+例如将 `max_iters` 从 150000 增至 180000，再点【继续训练】。学习率和采样比例按新总步数计算。
+更换语料、词表、窗口、批量或采样设置后，请换一个模型名从零训练。
 
 ---
 
@@ -452,7 +509,7 @@ REM    双击 .runtime\start.exe，在「训练」页选 dlqq_exam 开始训练
 REM    在「对话」页选 dlqq_exam 进行对话
 ```
 
-体积控制的关键是 `properties\dlqq_exam.properties` 里这几行：
+体积控制的关键是 `properties\train\dlqq_exam.properties` 里这几行：
 
 ```properties
 # 权重存半精度，体积减半
@@ -464,12 +521,10 @@ keep_forced_checkpoints=1
 
 根目录 `model\dlqq_exam\` 只保留最佳权重，不含优化器；checkpoint 才用于续训。
 
-实测：4,562 条语料切出约 270 万 token，12.55 M 参数存成 fp16 的发布权重约 **27 MB**；
-`chat_demo` 更小，0.9 M 参数约 **1.9 MB**。
+按当前配置统计，4,562 条题目中有 4,478 条用于训练，84 条留出验证。题库发生变化时请以实际日志为准。
 
-> **⚠ 数据来源要写明**：`dlqq_exam` 把题库全部用于训练，模型是**记住了这些题**，
-> 所以要标注语料来源（魔搭上的 C-Eval / gaokao-benchmark 等），
-> 并且**不要**把同一批题当 benchmark 报分数 —— 那是自问自答，不是能力。
+> **注明数据来源**。请标注题库来源（如魔搭上的 C-Eval、gaokao-benchmark）。
+> 同题异答按同一问题分组。即便划分了验证集，也可能有高度相似的题目，不能用这批题宣称独立基准成绩。
 > 另外 C-Eval 的许可是 CC BY-NC-SA 4.0（非商业），这份语料不要随仓库公开分发。
 
 ### 语料从哪来（全部走魔搭，国内直连）
@@ -512,12 +567,8 @@ fineweb  AI-ModelScope/chinese-fineweb-edu
 | `mix`（train.txt） | **12.72 GB** ≈ 45 亿 token | 网页+新闻+维基+百科，一行一篇 |
 | `fineweb` | **311 GB**（302 个 parquet 分片） | 教育向网页，按片下载 |
 
-默认 2 GB 是按模型规模算的：
-
-- `dlqq_llm` 是 31.44 M 参数，按「每参数 20 token」≈ **6.3 亿 token** 就够；
-- 2 GB 中文文本 ≈ 7 亿 token，加上原来的 `firefly-train-1.1M.jsonl`（1.1 GB ≈ 4 亿 token），
-  总量约 11 亿 token，已经超过所需；
-- 全下 12.7 GB 对 29.4 M 模型没有收益，只是多花 1–2 小时下载和 13 GB 硬盘。
+2 GB 是下载预算。`dlqq_llm` 一步最多使用 8,192 个位置，15 万步合计上限约 12.3 亿个位置。
+提示、填充和未抽到的正文不会产生目标字符。增大下载量前，先检查问答质量、有效监督量和留出问题的表现。
 
 真要全量就传 `--max-mb 0`（一直下到结束），或者用 `--max-mb 8000` 取 8 GB。
 
@@ -525,73 +576,21 @@ fineweb  AI-ModelScope/chinese-fineweb-edu
 
 ## 训练 GB 级大语料
 
-1 GB 中文约 3.5 亿字。如果先把整个文件读进内存、再转成 Python 列表，光这一步就要
-吃掉十几 GB —— 所以数据管线是**流式**的：
+### 如何把正文和问答一起训练
 
-```
-分块读 → numpy 统计字频 → 取前 max_vocab 个字 → 分块编码成 uint16 → 写缓存文件
-训练时 np.memmap 内存映射，随机读几 KB
-```
+1. 逐批扫描语料。先按问题或正文的稳定散列划分训练与验证。同一问题的不同答案、同一条多轮记录的各次回答放在同一侧。只用训练侧统计字符表。
+2. 缓存在 `.cache/training/<指纹>/`。`data.bin` 包含 16 位字符编号和 64 位样本索引，`meta.json` 记录分组、数量和字符表。首次训练需重建新版缓存，旧缓存不会作为新版样本读取。此后按指纹复用，训练时只读映射文件。
+3. 正文连续学习下一个字符。问答只对本轮的可选思考、最终回答及相应边界计算损失。系统消息、历史、用户问题、助手角色和填充不计分。独立问答互不拼接。长回答分窗保留前文，每个目标只计分一次。
+4. 各组分别洗牌，每轮取完再重排。问答在小范围内按长度组批，减少右侧填充。梯度累积和损失统计按实际计分字符数加权。
 
-**内存占用与语料大小无关**，只跟 `block_size` / `batch_size` 有关。
+`dlqq_llm` 的前 60% 步数按 20% 的概率抽问答批次，接下来 20% 线性提高到 80%，最后 20% 保持在 80%。问答批次中有 80% 优先抽取 `BELLE`、`OpenQA`。这些值是批次概率，实际回答字符占比会随长度变化。只有一类语料时只使用这一类。
 
-### 直接喂 JSONL，不用先转 txt
+### 如何判断回答有没有改善
 
-`data_path` 指到 `.jsonl` 就行，脚本会自动找问答字段并拼成 `用户：…／助手：…`
-（**直接把 jsonl 喂进去会把括号引号也学进文法，所以这一步必须做**）。
-
-自动识别的字段名，按顺序尝试：
-
-```
-input/target · q/a · question/answer · src/tgt · instruction/output
-prompt/response · query/response · ask/answer · title/content
-```
-
-都对不上就显式指定：`q_field=问  a_field=答`。
-
-### 实测（1.12 GB 的 `res\dlqq_llm\`，1,649,399 条问答）
-
-| 指标 | 数值 |
-|---|---|
-| 切词耗时 | **30 秒**（含启动，建一次后续复用） |
-| 产出 token | 425,220,455 |
-| 词表 | 8000（上限截断），词表外只丢弃 21 万字（0.05%） |
-| `data.bin` | 850 MB |
-| 峰值内存 | 约 1.5 GB（与语料大小无关） |
-| 第二次运行 | 4.9 秒（直接复用缓存） |
-
-配置要点（写进 `properties\dlqq_llm.properties`）：
-
-```properties
-data_path=res/dlqq_llm
-model=dlqq_llm
-max_vocab=8000
-n_layer=8
-n_head=8
-n_embd=512
-block_size=256
-batch_size=32
-max_iters=60000
-lr=0.0003
-eval_interval=2000
-```
-
-这份语料的实测训练速度（29.43 M 参数，8 GB 显存跑得下）：
-
-| 档位 | 配置 | 速度 | 60000 步 |
-|---|---|---|---|
-| small | 4 层 / 128 维 / block 128 / batch 32 | 143 步/秒 | 约 7 分钟 |
-| large | 8 层 / 512 维 / block 256 / batch 32 | 约 5 步/秒 | 约 3.3 小时 |
-
-> small 档只有 0.8 M 参数，喂 1 GB 会严重欠拟合；**GB 级语料请用 large**。
-> 冒烟测试里 large 档 30 步就把验证损失从 9.06 压到 5.72，说明数据是通的。
-
-两点注意：
-
-- 每份语料及其 `max_vocab`、`val_frac`、格式和字段设置对应一个训练指纹。
-  不同配置的缓存可以共存。要重新切词，在「缓存管理」中清理对应指纹即可。
-- 验证集是从**语料尾部**切的。语料若按类别顺序排列（比如前半新闻、后半对话），
-  建议先打乱行序，否则验证损失反映不了真实水平。
+- 数据日志分别列出训练集和验证集中含独立思考标注的问答条数。「本次有效目标」统计本次启动后参与损失的 token 数。「回答目标」包含可选思考、回答和相应边界，续训后重新计数。
+- 每次在同一批留出窗口上评估。存在问答时，`val` 按问答组的权重汇总回答损失，用它选最佳模型。正文损失单列。只有正文时按正文损失选择。
+- 「错配损失差」在部分验证样本中交换当前问题，只比较最终回答前缀的损失。两边计分位置相同，排除历史、思考和结构标记。正值表示对应问题有助于预测回答。接近零时，模型可能只学会了常用句式。
+- 在「对话」页用没见过的问题、换说法的同一问题和带指代的追问，检查是否答题、能否接上前文和主动结束。训练预览和验证损失无法代替这些检查。
 
 ### 加语料：往目录里丢文件就行
 
@@ -601,13 +600,13 @@ eval_interval=2000
 data_path=res/dlqq_llm
 ```
 
-这个目录里可以放任意多个文件，训练时按文件名排序依次读、拼成一条流：
+同一目录支持多个文件，按文件名遍历，按记录区分正文和问答。
 
 | 放进去的东西 | 怎么处理 |
 |---|---|
-| `*.jsonl`（`input`/`target` 等问答字段） | 拼成 `用户：…／助手：…` |
-| `*.jsonl`（只有 `{"text": "..."}`） | 当纯文本直接喂（预训练语料就长这样） |
-| `*.txt` | 原样当纯文本 |
+| `*.jsonl` 的问答字段或 `messages` | 按独立问答或多轮对话建立索引 |
+| `*.jsonl` 的 `text` | 按正文记录分组 |
+| `*.txt` | 以正文分段学习续写 |
 | 子目录 | 也会扫（跳过隐藏目录） |
 
 新增/删除/改动文件后，缓存指纹会变，**下次训练自动重新切词**，不用手动删缓存。
@@ -623,8 +622,7 @@ data_path=res/dlqq_llm
 
 ## 训练一个写诗模型 dlqq_poem
 
-专门写诗的小模型：6 层 384 维（13.40 M 参数），语料是**古诗 + 宋词 + 近现代诗**，
-在 8 GB 显存上半小时左右训完。
+`dlqq_poem` 使用 6 层、384 维字符模型，语料包括古诗、宋词和近现代诗。
 
 语料里**只有诗词正文，没有「诗：」「词：」这类标注**，所以它写出来的就是诗本身，
 不会把标注当内容复读。
@@ -652,18 +650,18 @@ data_path=res/dlqq_llm
 REM 双击 .runtime\start.exe，在「训练」页选 dlqq_poem
 ```
 
-配置在 `properties\dlqq_poem.properties`，是按实际语料调过的：
+配置在 `properties\train\dlqq_poem.properties`，是按实际语料调过的：
 
 | 项 | 值 | 依据 |
 |---|---|---|
-| 结构 | 6 层 384 维（13.40 M） | 约 4000 万字 / 13.4 M 参数 ≈ 2.9 token/参数 |
-| `block_size` | 256 | 现代诗平均 210 字、90% 在 136 字内，256 能完整装下一首 |
-| `batch_size` | 32 | 32 × 256 = 每步 8192 token（与 64×128 步数相同，上下文翻倍） |
-| `max_iters` | 15000 | ≈ 1.23 亿 token ≈ 语料（3920 万 token）3.1 轮 |
-| `max_vocab` | 7000 | 覆盖 99.9% 以上的字 |
-| `chat_mode` | `false` | 告诉 `chat.py` 这是续写模型，别套「用户：／助手：」 |
+| 结构 | 6 层 384 维 | 字符级模型 |
+| `block_size` | 256 | 每个续写窗口的最大长度 |
+| `batch_size` | 32 | 每步最多 8,192 个位置 |
+| `max_iters` | 15000 | 约 1.23 亿个位置 |
+| `max_vocab` | 7000 | 从训练侧统计 |
+| `chat_mode` | `false` | 按输入续写，省略角色提示 |
 
-实测约 7.0 万 token/秒，**全程约 29 分钟**；只保存验证最优模型（fp16）。
+根目录导出验证最佳模型（fp16），每 2,000 步另存续训断点。
 
 ### 3. 让它写
 
@@ -683,17 +681,18 @@ REM 双击 .runtime\start.exe，在「对话」页选 dlqq_poem
 - 输入一句诗 → 接着往下续；
 - 直接输入一段现代诗的句子 → 按现代诗的断行风格续写。
 
-因为 `chat_mode=false` 存在模型文件里，`chat.py` 会自动用续写模式，不会再加「用户：／助手：」。
+`chat.py` 会读取模型配置里的 `chat_mode=false`，直接按输入文本续写。
 
-采样参数也放在 `properties\dlqq_poem.properties` 里，改完**不用重训**就生效：
+采样参数也放在 `properties\train\dlqq_poem.properties` 里，改完**不用重训**就生效：
 
 ```properties
 chat_mode=false
-# 小模型用 0.8 容易陷入「他的女人，他的女人」循环
+# 续写允许更多采样变化
 chat_temperature=1.0
 # 0 = 不截断，从全词表采样
 chat_top_k=0
-chat_max_new=200
+chat_repeat_penalty=1.0
+chat_max_new=160
 ```
 
 `.runtime\start.exe` 的「对话」页和「服务」页加载这个模型时都会读这些值；
@@ -703,13 +702,7 @@ chat_max_new=200
 
 ## 运行模式与显存
 
-训练日志和「环境」页会报告运行环境：
-
-```
-[模式] GPU —— 混合精度 bf16（推荐：显存占用更低、张量核更快）
-[设备] NVIDIA GeForce RTX 4060 Laptop GPU | sm_89
-[显存] 总 8.0 GB，已用 1.1 GB（可用 6.9 GB）
-```
+训练启动后，日志显示设备和所选精度。环境页列出检测到的加速器。
 
 设备选择由 `code\device_utils.py` 统一完成，顺序为：
 
@@ -724,16 +717,9 @@ cuda（NVIDIA CUDA 或 AMD ROCm）
   → cpu
 ```
 
-CUDA 和 XPU 支持 bf16 autocast；MPS、NPU、HPU、XLA、MTIA 目前统一走 fp32，避免不同后端
-autocast 行为差异导致训练结果不一致。没有可用加速器时自动回退 CPU。
+CUDA 和 XPU 在后端支持 bf16 时开启混合精度。其他设备或不支持时使用 fp32。没有可用加速器时回退 CPU。
 
-| 模式 | 触发条件 | 说明 |
-|---|---|---|
-| **GPU · 混合精度 bf16** | CUDA 或 XPU 设备 | 前向与反向走 bf16，显存占用更低、张量核更快 |
-| **GPU · 单精度 fp32** | MPS / NPU / HPU / XLA / MTIA，或关闭 AMP | 走 fp32；不同后端的性能差异较大 |
-| **CPU · 单精度 fp32** | 没有可用加速器 | 会额外报**内存**总量与占用；CPU 上开 bf16 反而更慢，所以不启用 |
-
-显存不够时的处理顺序：调小 `batch_size` → 调小 `block_size` → 换更低的档位。
+显存紧张时，先把 `batch_size` 减半、`grad_accum` 加倍。例如 `dlqq_llm` 可尝试 8 和 2，保留 512 字窗口和每步 16 个样本。仍然超出时可以打开 `grad_checkpoint` 省显存。改变批量或结构后，请从零训练。
 
 ---
 
@@ -779,6 +765,8 @@ WebUI 训练期间暂停清理训练缓存。单独在命令行启动训练时�
 | 保留失败或跳过的文件 | 移动的默认选项，未迁入的数据留在来源 |
 | 删除失败或跳过的文件 | 仅在移动时可选。明确输入“删除”后，复制失败或因冲突跳过的文件也会尝试从来源删除，可能丢失唯一副本。锁定或已变化的文件保留并报告 |
 
+旧版平铺在 `properties/` 的文件迁入 `properties/train/`。已分类的训练和微调配置分别迁入同名子目录，两个目录允许使用相同的文件名。外部底座和语料路径需在目标机器上重新核对。
+
 模型、语料、properties、对话、Agent、QQ、缓存和配置可独立勾选。会话携带历史、上下文、队列、附件、
 媒体与中断恢复文件。非默认 Agent 工作区只迁移登记和会话，保留原路径与名称。
 默认工作区映射到目标的 `.runtime/default_workspace`。QQ 从工作区登记读取根目录，旧版使用
@@ -815,6 +803,8 @@ code\                   所有 Python
   web\                  WebUI 实现模块
     webui_main.py       端口绑定、HTTP 服务和退出清理
     webui_server.py     HTTP Handler 与全部 API/SSE 路由
+    webui_training.py   训练参数、语料与断点预检、进程状态
+    webui_finetune.py   微调预检、进程、状态与日志
     webui_state.py      共享路径、锁、运行时状态和 SSE Hub
     webui_sessions.py   会话、工作区、附件、历史与 DSH 媒体辅助
     webui_migration.py  跨工程扫描、预览、工作区映射与迁移
@@ -839,8 +829,15 @@ code\                   所有 Python
   dsh_session_import.py DSH v4 会话 ZIP 解析：展示历史、surface 模型历史、媒体映射
   env_install.py        用项目 Python 安装训练 / 对话依赖
   train.py              训练参数、命令行和 LangGraph 训练图
-  training_data.py      语料、字符表、切词缓存和批次
-  training_engine.py    PyTorch 计算、评估、Trainer 存档和采样
+  training_records.py   正文、问答和多轮样本的解析与分组
+  training_data.py      字符表、索引缓存、训练窗口和评估对照
+  training_checkpoint.py  从零训练来源、续训校验和存档保留
+  training_engine.py    PyTorch 更新、评估、存档和预览
+  character_dialog.py   训练、预览、本地对话和桥接共用的角色、历史与结束符
+  finetune.py           微调命令行、参数校验和 LangGraph 微调图
+  finetune_sources.py   配置、依赖检查、HF 目录和 Ollama 清单解析
+  finetune_data.py      文本切片、对话模板、回答掩码和批次填充
+  finetune_engine.py    本地模型加载、全量和 LoRA 微调、结果导出
   chat.py               对话核心：ChatSession（加载 / 流式回复 / 改参数）
   chat_worker.py        对话子进程：常驻 ChatSession，stdin/stdout 走 JSON 行
   http_server.py        OpenAI 兼容桥接服务和 HTTP 响应
@@ -874,26 +871,30 @@ web\                    前端页面（由 webui.py 托管）
       theme.css         浅色主题覆盖样式（自有）
     js\
       markdown.js       Markdown/LaTeX 渲染封装（自有，使用 libs 里的库）
-      core.js           基础工具、全局状态、标签页和训练终端
+      core.js           基础工具、页签、训练终端及训练和微调共用的日志回放
+      training.js       训练表单、启停、预检、进度和损失曲线
+      finetune.js       微调配置、本地模型选择及实时指标
       credits.js        WebUI、MCP 版权选项卡与许可文件查看器
       sessions.js       会话/工作区打开、保存、删除、移动和附件
       composer.js       输入区控件、浮层、MCP 面板和配置表单
       models.js         模型能力配置、上下文标签和工具渲染辅助
       agent-timeline.js Agent 时间线、工具卡片、注入/插话和步骤恢复
       agent-chat.js     Agent 新建、压缩、发送、思考与 usage 状态
-      settings.js       对话后端、环境/配置/签名页和训练启动绑定
+      settings.js       对话后端、环境、配置、签名和 SSE 事件绑定
       cache.js          缓存管理页
       migration.js      数据迁移与操作预览
       rag.js            RAGFlow 配置、工作流、检索测试和流程日志
       qq.js             QQ 机器人配置、启停、会话和运行日志
       permissions.js    Agent / QQ 共用的工作区权限按钮和弹窗
       theme.js          主题切换、系统主题监听和终端配色
-      main.js           Chat 界面、训练控制、启动初始化和 SSE 同步
+      main.js           Chat 界面、启动初始化和运行状态同步
   libs\                 本地第三方前端库：xterm.js / marked / DOMPurify / KaTeX
-properties\             四个训练配置
+properties\train\       四个训练配置
+properties\finetune\    微调配置，含 local_lora.properties
 res\                    语料目录（不进版本库）
 model\                  训练产物（model\<名字>\ 标准 HF 目录 + checkpoint-<step>\ + .sha256）
-                        每个目录含 config.json / model.safetensors / chars.json / meta.json
+                        字符模型含 config.json / model.safetensors / chars.json / meta.json
+  finetune\             单独导出的完整模型或 LoRA 适配器
 .cache\                 训练缓存/日志/配置备份/MCP 与 API 配置、工作区注册表、会话、输入区附件、DSH 导入媒体、Agent 运行时 checkpoint（目录纳入版本控制，内容忽略）
 .ai_res\                AI 临时目录（不进版本库，不参与训练）
 THIRD-PARTY-NOTICES.txt  WebUI 的版权声明、设计和协议参考及 MCP 独立许可指引
@@ -902,8 +903,8 @@ licenses\               WebUI 依赖的许可文本和源代码说明
 
 - 工程根目录靠「向上找到含 `code\train.py` 的那一级」定位，整个目录搬到哪都能跑；
 - 模型 id = 目录名：`model\chat_demo\` 的 id 就是 `chat_demo`。
-- 续训目录：`model\<名字>\checkpoint-<step>\` 内含 `config.json` / `model.safetensors` /
-  `optimizer.pt` / `scheduler.pt` / `trainer_state.json` / `rng_state.pth`。
+- 续训目录 `model\<名字>\checkpoint-<step>\` 包含 `config.json`、`model.safetensors`、`chars.json`、
+  `meta.json`、`optimizer.pt`、`scheduler.pt`、`rng_state.pth` 和 `trainer_state.json`。同名冲突时加后缀。
 
 ## 常见问题
 
@@ -932,34 +933,32 @@ licenses\               WebUI 依赖的许可文本和源代码说明
 
 **Q：训练完想换语料重训，模型名会冲突吗？**
 
-不会。输入已存在的名称时会问你是否覆盖，回答 `n` 就可以换个名字。
+会。【从零训练】保存最佳模型时会替换同名目录的推理文件。保留已有结果时，先改配置中的 `model` 名称。
 
 **Q：想训练但不想用 `chat_demo`？**
 
-先在 `res\` 下建一个语料目录，再复制一份配置改两行（「训练」页的下拉会实时列出新配置）：
+在 `res\` 下准备语料目录，在「训练」页修改语料路径与模型名称，点「另存为」。对应的两项配置如下。
 
-```
-# properties\my_corpus.properties
-data_path=res\my_corpus      ← 目录，里面放 jsonl / txt
+```properties
+# properties\train\my_corpus.properties
+data_path=res/my_corpus
 model=我的模型
-...（其余照抄 chat_demo.properties，按需改 n_layer / max_iters 等）
 ```
 
-**`data_path` 只接受目录**；目录里 `txt` 和 `jsonl` 都支持，格式按扩展名和文件开头自动判断，
-jsonl 会自动找问答字段（`{"text": ...}` 这种单字段的当纯文本用）。
+**`data_path` 只接受目录**。训练会递归扫描 `.txt`、`.jsonl`、`.ndjson` 和 `.json`。自动模式按扩展名和文件开头判断格式，自动查找问答字段。`{"text": ...}` 这类单字段记录按纯文本处理。
 
-**Q：想临时改一个参数，不想动配置文件？**
+**Q：想调整一项参数并保留原配置？**
 
-在「配置」页直接改并保存即可；保存前会自动备份，训练/对话启动时读取当前 properties。
+在「训练」页修改目标参数和 `model`，点「另存为」并使用新的配置名，这样可以同时保留原配置和原模型。
 
 **Q：模型训练很久还是只会复读？**
 
-语料太小。字符级模型在 100 KB 以下的语料上主要是在背诵，
-想看到泛化，把语料做到 1 MB 以上再试。
+先看日志里有没有问答窗口和回答目标。若 `train` 一直下降、`val` 转差，可能已经过拟合，先用验证最佳模型检查新问题。
+若错配损失差长期接近零，检查语料中问题和回答是否对应、回答是否大量重复。若只有采样时循环，再小幅提高 `chat_repeat_penalty`。
 
 **Q：能用 CPU 训练吗？**
 
-能，但会很慢，而且 CPU 上不会启用 bf16（反而更慢）。建议至少 `tiny` 档位先跑通流程。
+能。CPU 使用 fp32，速度较慢，建议先用 `chat_demo` 跑通流程。
 
 **Q：怎么确认权重文件没被改过、没传坏？**
 
@@ -985,7 +984,7 @@ jsonl 会自动找问答字段（`{"text": ...}` 这种单字段的当纯文本�
 API 模型直接代理上游 SSE 和 embeddings。服务页的模型清单按 API / CLI 检测结果区分
 对话 / 嵌入，embedding 请求会写「向量」日志，显示模型、条数、维度、耗时，并把完整向量
 放在可折叠详情里（批量请求只展示第 1 条完整向量），不会把完整高维向量塞进会话气泡。
-模型清单来自 `properties\` 里能对上标准模型目录的配置（不再扫描旧 `.pt` 文件），谁被调用才加载谁；
+模型清单来自 `properties\train\` 里能对上标准模型目录的配置（不再扫描旧 `.pt` 文件），谁被调用才加载谁；
 对话参数也读同一份配置。已检测到的 Codex CLI 模型也会出现在服务页，桥接服务会把
 `cli:<提供方>/<模型>` 加入 `/v1/models`，并通过 Codex CLI 回答；CLI 只返回最终文本，
 不支持工具调用，`stream=true` 时会在完成后一次性发送回答。
@@ -1266,8 +1265,7 @@ runtime-context 快照、时钟快照、工具目录新增/移除；后续只在
 刷新/重新打开浏览器时，会优先恢复最后一个非空 Agent 会话，不会先落到新的空对话。Agent 运行时
 刷新/关闭浏览器不影响后台轮次：后端继续执行并落盘，重新打开后可读取结果；只有点击停止按钮才会
 显式取消运行中的轮次。
-embedding 模型和本地字符级模型不会出现在 Agent 模型列表中；本地字符级模型也不支持思考
-等级控件。桥接服务仍按原逻辑转发客户端传来的 `tools`，不在桥接进程内自行执行 MCP 工具。
+embedding 模型和本地字符级模型不会出现在 Agent 模型列表中。本地字符模型可按训练标注生成独立思考段，暂不提供思考等级控件。桥接服务按原有策略处理客户端的 `tools`，不在桥接进程内自行执行 MCP 工具。
 
 创建大文件时建议只勾选相关的文件工具（如 `dlqq_create_file` / `dlqq_append_file` /
 `dlqq_overwrite_file`），不要让模型一次生成过长的内容；工具选得过多会占用上下文，模型也

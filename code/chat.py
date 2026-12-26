@@ -10,14 +10,13 @@ r"""对话核心（WebUI 与命令行共用）
     python code\chat.py model=model\chat_demo
     python code\chat.py model/chat_demo --once "你好"
 
-可覆盖的配置键：model / temperature / top_k / max_new / chat_mode / device。
-优先级：命令行显式 > properties\<模型名>.properties > 模型文件里存的 > 默认值。
+可覆盖的配置键：model / temperature / top_k / max_new / repeat_penalty / chat_mode / device。
+优先级：命令行显式 > properties\train\<模型名>.properties > 模型文件里存的 > 默认值。
 
 交互命令：:q 退出、:p 看设置、:t 0.7 改温度、:n 200 改长度、:raw 切换续写/对话模式。
 """
 import json
 import os
-import re
 import sys
 
 for _s in ("stdout", "stderr"):
@@ -27,14 +26,13 @@ for _s in ("stdout", "stderr"):
     except (AttributeError, ValueError):
         pass
 
-import torch
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 if HERE not in sys.path:
     sys.path.insert(0, HERE)
 import common                                                   # noqa: E402
 import device_utils                                             # noqa: E402
 from agent_workflow import character_stream                      # noqa: E402
+from character_dialog import build_prompt, model_config, sample_text, sampling_settings
 
 ROOT = common.find_root()
 DEFAULT_MODEL = os.path.join(ROOT, "model", "chat_demo")
@@ -49,38 +47,10 @@ from model import GPT                                          # noqa: E402
 def load_chat_props(model_path, config=None):
     r"""读对话设置：config 给了就按配置名读，否则按模型文件名猜同名配置。"""
     stem = (config or "").strip() or os.path.basename(os.path.normpath(model_path or ""))
-    p = os.path.join(ROOT, "properties", stem + ".properties")
+    p = common.config_path(ROOT, stem)
     if not os.path.isfile(p):
         return {}, None
     return common.load_properties(p), p
-
-
-def _display(full, prompt, chat_mode):
-    """把「到目前为止生成的全部字符」裁成应该展示给用户的部分。"""
-    s = full
-    if chat_mode:
-        if "助手：" not in s:
-            return ""
-        s = s.split("助手：", 1)[1]
-        s = s.split("用户：", 1)[0]
-    else:
-        if s.startswith(prompt):
-            s = s[len(prompt):]
-    return s
-
-
-RE_TAIL_MARK = re.compile(r"\n[ \t]*(用|用户|助手)[：:]?[ \t]*$")
-
-
-def _clean_final(s):
-    """收尾清理：切掉下一轮的「用户：」以及被截断的残留标记（常见的是单独一行的「用」）。"""
-    s = s.rstrip()
-    s = RE_TAIL_MARK.sub("", s)
-    for mark in ("\n用户：", "\n用户", "\n助手："):
-        i = s.find(mark)
-        if i >= 0:
-            s = s[:i]
-    return s.rstrip()
 
 
 class ChatSession:
@@ -108,40 +78,23 @@ class ChatSession:
         self.config = {}
         if os.path.isfile(meta_path):
             with open(meta_path, encoding="utf-8") as f:
-                self.config = (json.load(f).get("config") or {})
+                self.config = model_config(json.load(f), self.chars)
         self.model = GPT.from_pretrained(self.path).to(self.device)
         # 没有 meta.json 时，从 HF config 补齐对话/采样需要的结构字段
         hf = self.model.net.config
-        self.config.setdefault("block_size", int(hf.n_positions))
+        self.config["block_size"] = int(hf.n_positions)
         self.config.setdefault("n_layer", int(hf.n_layer))
         self.config.setdefault("n_head", int(hf.n_head))
         self.config.setdefault("n_embd", int(hf.n_embd))
         self.config.setdefault("chat_mode", True)
         self.stoi = {c: i for i, c in enumerate(self.chars)}
-        self.itos = {i: c for c, i in self.stoi.items()}
         self.model.eval()
-        self.params = dict(temperature=0.8, top_k=40, max_new=180,
-                           chat_mode=bool(self.config.get("chat_mode", True)))
-        # 模型文件里存的采样参数
-        for key, ck in (("temperature", "chat_temperature"), ("top_k", "chat_top_k"),
-                        ("max_new", "chat_max_new")):
-            if ck in self.config:
-                self.params[key] = self.config[ck]
-        # properties 覆盖模型里存的（按配置名读；没给配置才按模型文件名猜）
         if self.config_name:
-            self.props_path = os.path.join(ROOT, "properties", self.config_name + ".properties")
+            self.props_path = common.config_path(ROOT, self.config_name)
         else:
             self.props, self.props_path = load_chat_props(self.path)
-        if "chat_mode" in self.props:
-            self.params["chat_mode"] = self.props["chat_mode"].strip().lower() in (
-                "1", "true", "yes", "y", "on")
-        for key, prop in (("temperature", "chat_temperature"), ("top_k", "chat_top_k"),
-                          ("max_new", "chat_max_new")):
-            if prop in self.props:
-                try:
-                    self.params[key] = type(self.params[key])(self.props[prop])
-                except (TypeError, ValueError):
-                    pass
+        self.params = {"temperature": 0.8, "top_k": 40, "max_new": 180,
+                       **sampling_settings(self.config, self.props)}
 
     # ---- 信息与参数 ----
     def info(self):
@@ -156,72 +109,47 @@ class ChatSession:
             "temperature": self.params["temperature"],
             "top_k": self.params["top_k"],
             "max_new": self.params["max_new"],
+            "repeat_penalty": self.params["repeat_penalty"],
             "props": os.path.basename(self.props_path) if self.props_path else None,
             "config": self.config_name or None,
         }
 
     def set_params(self, **kw):
         for k, v in kw.items():
+            if k == "chat_mode" and self.config.get("dialog_format") == "text":
+                continue
             if k in self.params and v is not None:
-                self.params[k] = type(self.params[k])(v)
+                self.params[k] = common.coerce_like(v, self.params[k])
         return dict(self.params)
 
     # ---- 生成 ----
-    def reply_stream(self, text, temperature=None, top_k=None, max_new=None):
-        """逐段产出回复文本；调用方可以随时停止迭代来中断生成。"""
-        yield from character_stream(self.config_name or os.path.basename(self.path), self._sample_text, text,
-                                    temperature=temperature, top_k=top_k, max_new=max_new)
-
-    def _sample_text(self, text, temperature=None, top_k=None, max_new=None):
-        p = dict(self.params)
-        if temperature is not None:
-            p["temperature"] = float(temperature)
-        if top_k is not None:
-            p["top_k"] = int(top_k)
-        if max_new is not None:
-            p["max_new"] = int(max_new)
-        chat_mode = bool(p["chat_mode"])
-
-        prompt = f"用户：{text}\n助手：" if chat_mode else text
-        bad = [c for c in prompt if c not in self.stoi]
-        if bad and chat_mode:
-            # 词表里没有「用户：」「助手：」→ 这个模型不是对话语料训的，自动切续写
-            chat_mode = False
-            prompt = text
-            bad = [c for c in prompt if c not in self.stoi]
-        if bad:
-            prompt = "".join(c for c in prompt if c in self.stoi)
+    def reply_stream(self, text, temperature=None, top_k=None, max_new=None, history=None,
+                     repeat_penalty=None, on_reasoning=None):
+        """每次由调用方传入会话历史，常驻进程不跨会话记忆。"""
+        messages = [*(history or ()), {"role": "user", "content": text}]
+        prompt, _ = build_prompt(messages, self.stoi, self.model.block_size, self.params["chat_mode"])
         if not prompt:
-            return
+            raise ValueError("当前输入不含模型词表内的有效字符")
+        options = self.params.copy()
+        for key, value in (("temperature", temperature), ("top_k", top_k),
+                           ("max_new", max_new), ("repeat_penalty", repeat_penalty)):
+            if value is not None:
+                options[key] = common.coerce_like(value, options[key])
+        yield from character_stream(self.config_name or os.path.basename(self.path),
+                                    self._sample_text, prompt, on_reasoning=on_reasoning, **options)
 
-        idx = torch.tensor([[self.stoi[c] for c in prompt]], device=self.device)
-        full = prompt          # 从提示词开始累计，才能正确切掉「助手：」之前的部分
-        shown = ""
-        for tid in self.model.sample(idx, p["max_new"], p["temperature"], p["top_k"]):
-            full += self.itos[tid]
-            if chat_mode:
-                seg = full.split("助手：", 1)[-1]
-                cut = seg.find("用户")          # 不带冒号也要停，否则结尾会挂着「用户」两个字
-                if cut >= 0:
-                    full = full[: len(full) - (len(seg) - cut)]
-                    piece = _display(full, prompt, chat_mode)
-                    if piece != shown:
-                        yield piece[len(shown):]
-                    return
-            piece = _display(full, prompt, chat_mode)
-            if piece != shown:
-                yield piece[len(shown):]
-                shown = piece
+    def _sample_text(self, prompt, **options):
+        yield from sample_text(self.model, prompt, self.stoi, self.chars, self.device, **options)
 
     def reply(self, text, **kw):
-        return _clean_final("".join(self.reply_stream(text, **kw)))
+        return "".join(self.reply_stream(text, **kw)).rstrip()
 
 
 # ==================================================================
 # 命令行（调试用）
 # ==================================================================
 def _main(argv):
-    cfg = dict(model=None, temperature=None, top_k=None, max_new=None,
+    cfg = dict(model=None, temperature=None, top_k=None, max_new=None, repeat_penalty=None,
                chat_mode=None, device=None)
     once = None
     i = 0
@@ -258,11 +186,11 @@ def _main(argv):
     path = common.resolve_path(ROOT, path)
     if not os.path.isdir(path):
         print(f"[错误] 找不到模型目录：{path}")
-        print("       先训练一个：python code\\train.py --config properties\\chat_demo.properties")
+        print("       先训练一个：python code\\train.py --config properties\\train\\chat_demo.properties")
         return 1
 
     s = ChatSession(path, device=cfg["device"])
-    over = {k: v for k, v in cfg.items() if k in ("temperature", "top_k", "max_new", "chat_mode")}
+    over = {k: v for k, v in cfg.items() if k in s.params}
     s.set_params(**over)
     info = s.info()
     print(f"[模型] {info['path']} | 参数量 {info['params_m']}M | 词表 {info['vocab']} | 设备 {info['device']}"
@@ -270,12 +198,20 @@ def _main(argv):
     print(f"[采样] 温度={info['temperature']} top_k={info['top_k']} 长度={info['max_new']}"
           + (f"（来自 {info['props']}）" if info["props"] else "（模型配置/默认值）"))
 
+    def respond(text, history=None):
+        reasons = []
+        reply = s.reply(text, history=history, on_reasoning=reasons.append)
+        if reasons:
+            print("思考>", "".join(reasons))
+        return reply
+
     if once is not None:
         print("\n你  >", once)
-        print("它  >", s.reply(once))
+        print("它  >", respond(once))
         return 0
 
     print("\n输入内容后回车，跟它对话。:q 退出，:p 看设置\n")
+    history = []
     while True:
         try:
             line = input("你  > ").strip()
@@ -292,8 +228,9 @@ def _main(argv):
                   f"长度={info['max_new']} 模式={'对话' if info['chat_mode'] else '续写'}")
             continue
         if line == ":raw":
-            print(f"     模式 → {'续写' if s.params['chat_mode'] else '对话'}")
-            s.set_params(chat_mode=not s.params["chat_mode"])
+            params = s.set_params(chat_mode=not s.params["chat_mode"])
+            print(f"     模式 → {'对话' if params['chat_mode'] else '续写'}")
+            history.clear()
             continue
         if line.startswith(":t"):
             s.set_params(temperature=float(line.split()[1]))
@@ -303,7 +240,15 @@ def _main(argv):
             s.set_params(max_new=int(line.split()[1]))
             print(f"     长度 → {s.params['max_new']}")
             continue
-        print("它  >", s.reply(line), "\n")
+        try:
+            reply = respond(line, history)
+        except ValueError as e:
+            print(f"[提示] {e}")
+            continue
+        print("它  >", reply, "\n")
+        if s.params["chat_mode"] and reply:
+            history.extend([{"role": "user", "content": line}, {"role": "assistant", "content": reply}])
+            history = history[-16:]
     return 0
 
 

@@ -599,21 +599,20 @@ function initConversationRails() {
   }
 }
 
-// 把历史拼成一条提示词：第一条用户话直接给，后面的轮次自带「用户：」「助手：」标记，
-// 后端会在末尾补上「助手：」，正好拼成模型训练时的格式。
-function promptText() {
-  if (!HISTORY.length) return '';
-  let t = HISTORY[0].content;
-  for (let i = 1; i < HISTORY.length; i++) {
-    t += '\n' + (HISTORY[i].role === 'assistant' ? '助手：' : '用户：') + HISTORY[i].content;
+// 此时当前用户消息已入历史。只取之前连续的完整问答，图片、工具步骤和失败回复不送入字符模型。
+function localChatHistory(history) {
+  const rows = [];
+  const asText = value => Array.isArray(value)
+    ? value.filter(p => p?.type === 'text' && typeof p.text === 'string').map(p => p.text).join('')
+    : (typeof value === 'string' ? value : '');
+  for (let i = history.length - 2; i > 0 && rows.length < 16; i -= 2) {
+    const q = history[i - 1], a = history[i];
+    if (q?.role !== 'user' || a?.role !== 'assistant' || a.failed) break;
+    const question = asText(q.content), answer = asText(a.content);
+    if (!question.trim() || !answer.trim()) break;
+    rows.unshift({ role: 'user', content: question }, { role: 'assistant', content: answer });
   }
-  const limit = ((CHAT_INFO && CHAT_INFO.block_size) || 256) * 3;
-  while (t.length > limit && HISTORY.length > 2) {
-    HISTORY.shift();                      // 丢最早的一问一答
-    HISTORY.shift();
-    t = promptText();
-  }
-  return t;
+  return rows;
 }
 
 async function send() {
@@ -629,14 +628,14 @@ async function send() {
   const state = chatEnsureState(CURRENT_CHAT_SESSION);
   if (!state) return;
   if (state.running || state.starting) return toast('该会话正在生成，请先停止');
-  state.starting = true;
-  renderComposerPrimary('chat');
   const remoteChat = ['ollama', 'openai', 'cli'].includes(selected.backend);
   if (state.webSearch && !remoteChat) {
     state.webSearch = false;
     syncChatWebSearchButton(state);
     return toast('联网工具只支持可调用工具的 API 或 Ollama 模型');
   }
+  state.starting = true;
+  renderComposerPrimary('chat');
   if (!remoteChat && !(await ensurePy('chat'))) {
     state.starting = false;
     renderComposerPrimary('chat');
@@ -692,20 +691,15 @@ async function send() {
   try {
     // 新会话先保存首条问题与回退标题，标题模型请求在后台异步进行。
     if (!SESSIONS.some(s => s.id === sid)) await saveChatState(state);
-    // 本地字符级模型只接收当前一句；附件路径已经拼进 userContent，必须一起给它。
     const localText = typeof userContent === 'string' ? userContent : text;
-    const modelHistory = remoteChat
-      ? state.history.map(({ steps, ...item }) => item)
-      : state.history;
     const payload = remoteChat
-      ? { config: cfgName, messages: modelHistory,
+      ? { config: cfgName, messages: state.history.map(({ steps, ...item }) => item),
           history_start: state.historyStart,
           session_id: sid, thinking: state.thinking,
           web_search: !!state.webSearch }
-      : { config: cfgName, text: localText };
+      : { config: cfgName, text: localText, history: localChatHistory(state.history) };
     const resp = await fetch(`/api/chat?t=${TOKEN}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      // 本地小模型默认只发当前这一句；Ollama/API 后端发送完整 messages
       body: JSON.stringify(payload),
       signal: state.abort.signal });
     if (!resp.ok) {
@@ -1177,41 +1171,10 @@ function renderSignList() {
 $('#btnRefreshSign').onclick = async () => { await loadModels(); renderSignList(); };
 
 // ---- 刷新页面后把后端状态同步回来（训练/服务可能还在跑）----
-async function backfillTrainLog() {
-  try {
-    const lg = await api('train/log');
-    if (!lg.ok) return;
-    const raw = lg.raw || (lg.lines && lg.lines.length ? lg.lines.join('\n') + '\n' : '');
-    if (!raw) return;
-    trainReset();
-    trainWrite(raw);
-  } catch (e) { /* 忽略 */ }
-}
-
 async function syncState() {
-  const [tr, sv] = await Promise.all([api('train/status'), api('server/status')]);
-  if (tr.ok) {
-    if (tr.running) {
-      $('#btnTrainStart').disabled = true;
-      $('#btnTrainResume').disabled = true;
-      $('#btnTrainStop').disabled = false;
-      $('#trainState').textContent = '训练中 · ' + (tr.config || '');
-      if (tr.config && tr.config !== syncState._applied) {
-        applyConfigSelection(tr.config);      // 只在状态变化时切一次，避免每 5 秒抢用户的选择
-        syncState._applied = tr.config;
-      }
-    } else if (!$('#btnTrainStart').disabled) {
-      syncState._applied = null;
-      $('#trainState').textContent = '未运行';
-    } else {
-      // 之前是"训练中"，现在停了：把按钮恢复
-      $('#btnTrainStart').disabled = false;
-      $('#btnTrainResume').disabled = false;
-      $('#btnTrainStop').disabled = true;
-      $('#trainState').textContent = '已结束';
-      syncState._applied = null;
-    }
-  }
+  if ($('#train').classList.contains('on')) Training.sync();
+  if ($('#finetune').classList.contains('on')) FineTune.sync();
+  const sv = await api('server/status');
   if (sv.ok) {
     if (sv.running) {
       $('#btnSrvStart').disabled = true;
@@ -1453,7 +1416,6 @@ async function waitForBootPage(tab, activationPromise) {
     });
     renderSignList();           // 签名页：列出所有标准模型目录及其签名状态
     await syncState();          // 先进来同步一次：训练/服务还在跑就把按钮和状态点亮
-    await backfillTrainLog();   // 再把之前的训练日志补回来
     await backfillEnvLog();     // 环境页安装日志也补回来（刷新/重启浏览器不丢）
     bindEvents();               // 然后才连 SSE，接后续增量
   } finally {
@@ -1462,7 +1424,7 @@ async function waitForBootPage(tab, activationPromise) {
   // 浏览器 bfcache / 会话恢复时重新拉一次日志并确保 SSE 仍在
   window.addEventListener('pageshow', async () => {
     if (!es || es.readyState === 2) bindEvents();
-    await backfillTrainLog();
+    if ($('#train').classList.contains('on')) await Training.activate();
     await backfillEnvLog();
   });
   setInterval(syncState, 5000);   // 每 5 秒和后端对一次，训练结束后按钮会自动恢复

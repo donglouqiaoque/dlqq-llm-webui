@@ -20,7 +20,7 @@ GROUPS = {
     "workspaces": "工作区注册表", "runtime": "中断恢复数据", "backups": "历史备份",
     "other": "其他文件",
 }
-LOG_TYPES = {"train", "env", "server", "chat", "sign"}
+LOG_TYPES = {"train", "finetune", "env", "server", "chat", "sign"}
 DETECTION = {"api.json", "mcp.json", "cli.json"}
 
 

@@ -260,12 +260,14 @@ class CharacterTurn(TurnMiddleware):
         return self.chat_model.cancel.is_set()
 
 
-def character_stream(model, sample, text, **options):
+def character_stream(model, sample, text, *, on_reasoning=None, **options):
     turn = CharacterTurn(model, sample, text, options)
     with closing(_turn_events(turn)) as events:
         try:
             for event, data in events:
                 if event == "token":
                     yield data["text"]
+                elif event == "reasoning" and on_reasoning is not None:
+                    on_reasoning(data["text"])
         finally:
             turn.chat_model.cancel.set()

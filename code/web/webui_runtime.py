@@ -82,42 +82,43 @@ def migrate_log_layout():
             pass
 
 
-def _train_log_paths():
-    """只返回训练日志文件，按修改时间排序。"""
-    return _log_paths(TRAIN_LOG_DIR)
+def train_log(name=""):
+    """只回放当前训练，WebUI 重启后退回最近的日志。避免整份大文件重复读取。"""
+    if not name:
+        paths = _log_paths(TRAIN_LOG_DIR)
+        if paths:
+            name = "train/" + os.path.basename(paths[-1])
+    data, offset = log_tail(TRAIN_LOG_DIR, name) if name else ("", 0)
+    return {"log": name, "raw": data, "offset": offset, "lines": data.splitlines()[-400:]}
 
 
-def tail_train_log(n=400):
-    """取最新一份训练日志的末尾 n 行。
-
-    内存队列被读过就出队了，刷新页面只能补一次；日志同时落盘在
-    logs\\train\\，这里直接读文件，刷新多少次都能补回历史。
-    """
-    paths = _train_log_paths()
+def log_tail(directory, name="", max_bytes=200000):
+    """按页回填日志，返回读取到的实际字节位置，便于去除与实时流重叠的内容。"""
+    paths = [os.path.join(directory, os.path.basename(name))] if name else _log_paths(directory)
     if not paths:
-        return []
-    try:
-        with open(paths[-1], encoding="utf-8", errors="replace") as f:
-            lines = f.read().splitlines()
-    except OSError:
-        return []
-    return lines[-n:]
-
-
-def tail_train_raw(max_bytes=200000):
-    """取最新训练日志尾部的原始文本（保留 CR / ANSI），给 xterm 回填。"""
-    paths = _train_log_paths()
-    if not paths:
-        return ""
+        return "", 0
     try:
         with open(paths[-1], "rb") as f:
             f.seek(0, os.SEEK_END)
             size = f.tell()
             f.seek(max(0, size - max_bytes))
-            data = f.read()
+            data = f.read(max_bytes)
+            return data.decode("utf-8", "replace"), f.tell()
     except OSError:
-        return ""
-    return data.decode("utf-8", "replace")
+        return "", 0
+
+
+def raw_publisher(push, event, log):
+    """磁盘日志用 UTF-8 原样落盘，训练和微调的 SSE 字节位置必须与回填一致。"""
+    offset = 0
+
+    def on_raw(data):
+        nonlocal offset
+        start = offset
+        offset += len(data.encode("utf-8"))
+        push(event, {"data": data, "log": log, "start": start, "offset": offset})
+
+    return on_raw
 
 
 _ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
@@ -356,6 +357,9 @@ class Child:
         finally:
             try:
                 self.proc.stdout.close()
+                # 正常退出时也关闭日志，让缓存管理可以清理已结束任务的日志。
+                if self.log and not self.log.closed:
+                    self.log.close()
             except (OSError, ValueError):
                 pass
 

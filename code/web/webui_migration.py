@@ -21,7 +21,7 @@ from webui_state import ROOT, SESSION_STORE, SESSION_LOCK, STATE, AGENT_INBOX, A
 MIGRATION_LOCK = threading.Lock()
 MIGRATING = threading.Event()
 LABELS = {
-    "model": "模型权重", "res": "训练语料", "properties": "模型配置文件（properties）",
+    "model": "模型权重", "res": "训练语料", "properties": "训练与微调配置（properties）",
     "chat": "对话", "agent_nondefault": "非默认工作区", "agent_default": "默认工作区",
     "qq": "QQ 机器人", "cache": "缓存文件", "config": "配置文件",
     "dlqq": ".dlqq 本地数据",
@@ -32,7 +32,7 @@ CONFIG = ("api/providers.json", "api/model_overrides.json", "api/ollama_url.txt"
           "api/api_test.json", "mcp/servers.json", "qq/bot.json", "rag/ragflow.json",
           "cli/model_overrides.json", "cache.json")
 DETECTION = ("api.json", "mcp.json", "cli.json")
-LOG_TYPES = ("train", "env", "server", "chat", "sign", "rag", "cli", "qq", "launcher")
+LOG_TYPES = ("train", "finetune", "env", "server", "chat", "sign", "rag", "cli", "qq", "launcher")
 SID = session_store.SID
 DEFAULT_DIR = Path(".runtime/default_workspace")
 QQ_DIR = Path(".runtime/qqbot")
@@ -335,8 +335,21 @@ class Plan:
             folder = self.src / (".cache/config" if key == "config" else key)
             paths = ((folder / name for name in CONFIG if (folder / name).is_file())
                      if key == "config" else files_under(folder))
+            destinations = set()
             for src in paths:
-                if key == "properties" and src.suffix.lower() != ".properties":
+                if key == "properties":
+                    if src.suffix.lower() != ".properties":
+                        continue
+                    rel = src.relative_to(folder)
+                    if len(rel.parts) == 1:
+                        rel = Path("train") / rel
+                    elif len(rel.parts) != 2 or rel.parts[0] not in ("train", "finetune"):
+                        continue
+                    dst = self.dst / "properties" / rel
+                    if dst in destinations:
+                        raise ValueError(f"来源工程有多个配置指向 {rel}，请先整理重名配置")
+                    destinations.add(dst)
+                    self._add(Unit(key, self.options[key], [File(src, dst)], folder))
                     continue
                 group = [src]
                 if key == "model":
@@ -893,8 +906,9 @@ def run_migration(raw, options, revision, confirm):
         raise ValueError("正在执行其他迁移或缓存操作")
     try:
         import qq_service
-        if any(STATE.get(key) and STATE[key].alive() for key in ("train", "server", "env_install")):
-            raise ValueError("请先停止训练、桥接服务或环境安装")
+        if any(STATE.get(key) and STATE[key].alive()
+               for key in ("train", "finetune", "server", "env_install")):
+            raise ValueError("请先停止训练、微调、桥接服务或环境安装")
         if qq_service.QQ.status()["running"] or qq_service.QQ._active:
             raise ValueError("请先停止 QQ 机器人并等待消息处理结束")
         with AGENT_INBOX_LOCK:

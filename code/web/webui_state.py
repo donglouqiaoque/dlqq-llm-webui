@@ -22,11 +22,12 @@ DEFAULT_WORKSPACE_DIR = os.path.join(ROOT, ".runtime", "default_workspace")
 LOG_DIR = cache_layout.path("logs")
 # 每个页面一个独立日志环境，禁止把所有页面的日志平铺在一个目录里再按名字猜。
 TRAIN_LOG_DIR = os.path.join(LOG_DIR, "train")
+FINETUNE_LOG_DIR = os.path.join(LOG_DIR, "finetune")
 ENV_LOG_DIR = os.path.join(LOG_DIR, "env")
 SERVER_LOG_DIR = os.path.join(LOG_DIR, "server")
 CHAT_LOG_DIR = os.path.join(LOG_DIR, "chat")
 SIGN_LOG_DIR = os.path.join(LOG_DIR, "sign")
-LOG_SUBDIRS = (TRAIN_LOG_DIR, ENV_LOG_DIR, SERVER_LOG_DIR, CHAT_LOG_DIR,
+LOG_SUBDIRS = (TRAIN_LOG_DIR, FINETUNE_LOG_DIR, ENV_LOG_DIR, SERVER_LOG_DIR, CHAT_LOG_DIR,
                SIGN_LOG_DIR)
 OLLAMA_URL_FILE = cache_layout.config("ollama_url.txt")
 MCP_CONFIG_FILE = cache_layout.config("mcp_servers.json")
@@ -55,7 +56,7 @@ AGENT_RUNTIME_DIR = cache_layout.path("runtime/agent")
 AGENT_INBOX = {}
 AGENT_INBOX_LOCK = threading.Lock()
 
-STATE = {"token": "", "started": time.time(), "train": None, "server": None}
+STATE = {"token": "", "started": time.time(), "train": None, "finetune": None, "server": None}
 
 
 def ensure_cache_dir():

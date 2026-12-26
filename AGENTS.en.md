@@ -25,22 +25,18 @@ Each CLI invocation has its own in-memory log in `code/cli_logs.py`. Generation 
    inventory for every bundled change, and verify the release environment.
    Keep frontend dependencies and fonts under `web/libs/` with their original licenses and
    notices. Load resources locally so the interface works offline without a CDN.
-2. **Use only algorithms and frameworks. Never load existing third-party weights.**
-   `code/training_data.py` builds the character vocabulary from the training corpus. The network
-   uses `transformers.GPT2LMHeadModel` and must start from random initialization via
-   `GPT2Config(...)`. **Forbidden**:
-   - `from_pretrained("gpt2")` / `AutoModel...from_pretrained(third-party)` for external weights;
-   - loading any third-party pretrained `.bin` / `.safetensors` / `.pt` weights;
-   - HuggingFace tokenizers, pretrained vocabularies or embeddings from an existing model;
-   - using any existing model's weights as initialisation, a fine-tuning start, or a "base".
+2. **Separate training from local fine-tuning.** New training in `code/train.py` must initialize
+   `GPT2LMHeadModel` randomly from `GPT2Config(...)`. `code/training_data.py` counts characters on the
+   training split only. Never use external weights, pretrained vocabularies, third-party tokenizers,
+   external answer generation or corpus lookup here. Resume requires the current scratch run's complete
+   checkpoint. Character chat and the bridge load only the project's own standard directories.
+   `ollama_client.py` continues to forward inference requests only.
 
-   **Allowed**: `from_pretrained(model\<name>\)` to load a standard HF directory that **this project
-   just trained itself**. It only reads our own output; it must never be used as a pretrained
-   starting point, and must never load a model outside `model\`.
-
-   **Exception (inference proxy only)**: `ollama_client.py` may forward HTTP requests to a
-   user-managed Ollama instance. It never reads, stores, or trains third-party weights and is not
-   part of the training pipeline.
+   **Only the dedicated fine-tuning entry point** `code/finetune.py` may load user-selected local HF
+   causal models (including character models) or single-file Ollama GGUF bases and their tokenizers.
+   Keep offline loading, `local_files_only=True`, `trust_remote_code=False` and `weights_only=True`.
+   Never pull or modify the base. Export a complete model or a LoRA adapter to a new
+   `model/finetune/<output_name>/`. AI agents must never start training, fine-tuning or installation.
 3. **Three-tier git permissions; never widen them**: write operations (`commit` / `push` / `add` /
    `reset` / `checkout`, etc.) are **absolutely forbidden even if the user authorizes them**; the
    `.git` directory must **never be read or written, even if the user authorizes it** — no
@@ -171,6 +167,8 @@ code/                   all Python
     webui_main.py       port binding, HTTP service and shutdown cleanup
     webui_server.py     HTTP Handler and all API/SSE routes
     webui_state.py      shared paths, locks, runtime state, and SSE Hub
+    webui_training.py   training settings, corpus and checkpoint checks, process status
+    webui_finetune.py   fine-tuning checks, child process, status and logs
     webui_sessions.py   sessions, workspaces, attachments, history, DSH media helpers
     session_store.py    split sessions, commit recovery and legacy conversion
     webui_cache.py      inventory, cleanup allowlist and retention policies
@@ -192,10 +190,17 @@ code/                   all Python
     migration_transfer.py file group staging, verification, rollback and cleanup
     webui_runtime.py    child processes, training logs, environment probing
   dsh_session_import.py DSH v4 ZIP parser: display history, folded surface model history, media map
-  env_install.py        install training / chat deps into the project Python
+  env_install.py        install training dependencies or fine-tuning extensions
   train.py              settings, CLI and LangGraph training graph
-  training_data.py      corpus, character vocabulary, token cache and batches
-  training_engine.py    PyTorch computation, evaluation, Trainer checkpoints and sampling
+  training_records.py   parse and group text, Q&A and multi-turn records
+  training_data.py      vocabulary, indexed cache, training windows and evaluation controls
+  training_checkpoint.py  scratch run identity, resume checks and retention
+  training_engine.py    PyTorch updates, evaluation, checkpoints and preview
+  character_dialog.py   shared roles, history and termination for training, preview, chat and bridge
+  finetune.py           CLI, validation and LangGraph fine-tuning graph
+  finetune_sources.py   settings, dependency checks, HF folders and Ollama manifests
+  finetune_data.py      text windows, chat templates, response masking and batch padding
+  finetune_engine.py    local model loading, full and LoRA fine-tuning, export
   chat.py               chat core: ChatSession (load / reply_stream / set_params)
   chat_worker.py        chat child: keeps ChatSession alive, JSON lines over stdin/stdout
   http_server.py        OpenAI-compatible bridge and HTTP responses
@@ -230,23 +235,26 @@ web/                    frontend, served by webui.py (no separate web server)
       theme.css         light-theme overrides (ours)
     js/
       markdown.js       Markdown/LaTeX renderer wrapper (ours; depends on libs)
-      core.js           base utilities, global state, tabs, and training terminal
+      core.js           base utilities, tabs, training terminal and shared log replay
+      training.js       training form, preflight, controls, progress and loss curves
+      finetune.js       fine-tuning configs, local models and live metrics
       credits.js        licenses, dependencies and notices by component
       sessions.js       session/workspace open, save, delete, move, attachments
       composer.js       composer controls, popovers, MCP panel, and config forms
       models.js         model capability config, context labels, tool render helpers
       agent-timeline.js Agent timeline, tool cards, injections/steering, turn restore
       agent-chat.js     Agent new chat, compaction, send, thinking, and usage state
-      settings.js       chat backend, environment/config/signature pages, training binding
+      settings.js       chat backend, environment, configuration, signatures and SSE handlers
       cache.js          cache management page
       rag.js            RAGFlow config, workflow, dataset list/retrieval tests and flow logs
       migration.js      cross-project migration, preview and confirmation
       qq.js             QQ bot config, start/stop, chat and runtime logs
       permissions.js    Shared Agent / QQ workspace permission controls
       theme.js          theme switching, system-theme listener and terminal colors
-      main.js           chat UI, training controls, startup initialization, SSE sync
+      main.js           chat UI, startup initialization and task status synchronization
   libs/                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
-properties/             four training configs (open-sourced, comments written for outsiders)
+properties/train/       four training configs (open source, commented for users)
+properties/finetune/    fine-tuning configs including local_lora.properties
 model/                  local weights (`model\<name>\` standard HF directory + `checkpoint-<step>\`)
 res/                    corpora (not in git)
 .cache/                 training cache/logs/config backups/MCP and API configs, status, workspace registry, sessions, composer attachments, DSH import media, Agent runtime checkpoints (contents ignored; hidden on Windows)
@@ -257,8 +265,8 @@ licenses/               WebUI license texts and source information
 - The project root is found by walking up to the directory containing `code\train.py`
   (`common.find_root`), so moving scripts around does not break anything.
 - Model id = directory name (`model\chat_demo\` → `chat_demo`).
-- Resume directory `model\<name>\checkpoint-<step>\`: `optimizer.pt` / `scheduler.pt` /
-  `trainer_state.json` / `rng_state.pth`; the root holds only the best model.
+- `model\<name>\checkpoint-<step>\` has the four model files plus `optimizer.pt`, `scheduler.pt`,
+  `rng_state.pth` and `trainer_state.json`. Add a suffix on collision. The root holds the best model.
 
 ## 3. Startup chain and process model
 
@@ -267,6 +275,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   └─ .runtime\start.exe
        └─ .runtime\python\python.exe code\webui.py    ← foreground, torch loads in training or inference workers
             ├─ child .runtime\python\python.exe code\train.py --config <cfg> --parent-pid <webui_pid>
+            ├─ child .runtime\python\python.exe code\finetune.py --config <cfg> --expected-config <digest> --parent-pid <webui_pid>
             ├─ child .runtime\python\python.exe code\chat_worker.py --config <cfg> --parent-pid <webui_pid>
             ├─ child .runtime\python\python.exe code\http_server.py --port <port> --events --parent-pid <webui_pid>
             ├─ child .runtime\python\python.exe code\env_install.py ... (Environment-tab install)
@@ -311,7 +320,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   backend. Below 12.6 the Environment page shows “未安装-未找到可用的PyTorch版本” and disables
   installation; 12.6–13.4 uses the actual `cuNNN`; above 13.4 is clamped to the highest supported
   `cu134`. Training / chat / HTTP server select the device through `device_utils.select_device()`:
-  CUDA/ROCm → XPU → MPS → NPU → HPU → XLA → MTIA → CPU; CUDA/XPU use bf16 autocast, other backends
+  CUDA/ROCm → XPU → MPS → NPU → HPU → XLA → MTIA → CPU. CUDA/XPU use bf16 autocast when supported. Other cases
   use fp32. `make_release_env.ps1 -AuditOnly` checks dependencies, notices and offline workflows.
   The build copies the runtime packages from distribution metadata and RECORD, then rechecks the
   trimmed Python environment. Training packages stay local. The WebUI inventory lists only packages
@@ -325,7 +334,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   browser refresh; the Environment page uses xterm to render pip’s native `\r` / ANSI progress bar
   while live, but historical backfill strips intermediate progress frames and ANSI so replaying in a
   narrow window does not leave fragments.
-  `logs\train\` / `env\` / `server\` / `chat\` / `sign\`. The WebUI shows per-step startup
+  `logs\train\` / `finetune\` / `env\` / `server\` / `chat\` / `sign\`. The WebUI shows per-step startup
   detection progress (Python, RAGFlow, MCP, API models, CLI environment and models), then restores the last active tab and waits for its Chat/Agent/QQ history to load; RAGFlow without an API key shows "not
   configured" and makes no network request, while a successful check writes dataset names to the
   Environment page and populates the RAG tab's dataset list. The Train and Environment xterms use a fixed viewport and scroll through xterm's
@@ -373,7 +382,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | GET | `/api/env/log` | return the readable tail of the latest install log under `logs\env\` (live progress frames and ANSI removed) plus `running`, used to restore the Environment install log after a browser refresh |
 | GET | `/api/env/latest` | query PyPI / PyTorch for the latest torch, numpy and transformers versions plus the actually available PyTorch build list; falls back to installed/recommended versions when the network is down |
 | GET | `/api/licenses?component=webui` or `component=mcp` | Read the selected component's license texts, notices, package inventory and missing items. Defaults to WebUI. |
-| GET | `/api/configs` | config list with parsed key/values |
+| GET | `/api/configs?kind=train` or `kind=finetune` | Configurations and form defaults by category, defaulting to Train. Training defaults expose `model` and exclude `resume` |
 | GET | `/api/models` | standard model directories under `model\` (with signed flag) |
 | GET | `/api/version` | current `project_name` / `version` / `formal` / `channel`; alpha/beta/rc/preview/dev suffixes are preview builds |
 | POST | `/api/cli/model` | save `override` for a full `model` ID. An empty object restores detected settings |
@@ -446,14 +455,19 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 | GET | `/api/qq/logs` | return QQ chat/runtime logs (`since` optional) for QQ page backfill |
 | POST | `/api/qq/logs/clear` | clear QQ page logs |
 | GET | `/api/corpora` | corpus directories under `res\` (file count, size) |
-| GET | `/api/train/status` `train/log` | training state and incremental log |
+| GET | `/api/train/status` and `/api/train/log` | Process status, exit code, configuration, output location and total steps. The log snapshot includes `log`, `raw` and `offset` |
+| POST | `/api/train/pick` and `/api/train/check` | Pick a corpus directory only. Check `updates` and report file count, total size, output folder, `resume_step`, `resume_error` and an optional `environment_error` |
+| GET | `/api/finetune/models?source=hf` or `source=ollama` | Discover project folders or local Ollama manifests |
+| GET | `/api/finetune/status` and `/api/finetune/log` | Job status, exit code, destination and independent log tail |
+| POST | `/api/finetune/pick` and `/api/finetune/check` | Native picker (`purpose=hf/gguf/corpus/data`) and preflight of the files and dependencies in `updates` |
+| POST | `/api/finetune/start` and `/api/finetune/stop` | Check the saved `config` and manage the child. Training, fine-tuning and installs are mutually exclusive |
 | GET | `/api/server/status` | bridge state and port |
-| GET | `/api/events` | SSE includes `train-raw`, `server-log`, `server-chat`, `server-embedding`, `env-raw`, `mcp-status`, `mcp-permissions`, `qq-log` and `session-title`. Training and environment output retain `\r` for xterm. MCP status events cover disconnects, reconnects and catalog updates. Permission events refresh the affected workspace. Title events update session metadata |
-| POST | `/api/config/save` | line-level value update (keeps comments/order), backs up first |
-| POST | `/api/env/install` | install torch / numpy / transformers into the project Python; `torch_type=cpu|gpu|xpu|auto`; `torch_version` / `numpy_version` / `transformers_version` may be empty; `torch_index` accepts `auto` / `cpu` / `xpu` / any `cuNNN` / `rocmX.Y` / a wheel index URL; Apple MPS uses an empty index and the default PyPI; raw output via `env-raw` |
+| GET | `/api/events` | SSE includes `train-raw`, `finetune-raw`, `server-log`, `server-chat`, `server-embedding`, `env-raw`, `mcp-status`, `mcp-permissions`, `qq-log` and `session-title`. Training, fine-tuning and environment output retain `\r` for xterm. MCP status events cover disconnects, reconnects and catalog updates. Permission events refresh the affected workspace. Title events update session metadata |
+| POST | `/api/config/save` | `kind` defaults to train. Save `updates` by `name`. When `expected` differs from the saved key/value pairs, return 409. Both categories support exclusive creation with `create=true` |
+| POST | `/api/env/install` | `finetune_only=true` installs only the fine-tuning extensions. Other requests install torch / numpy / transformers into the project Python; `torch_type=cpu|gpu|xpu|auto`; `torch_version` / `numpy_version` / `transformers_version` may be empty; `torch_index` accepts `auto` / `cpu` / `xpu` / any `cuNNN` / `rocmX.Y` / a wheel index URL; Apple MPS uses an empty index and the default PyPI; raw output via `env-raw` |
 | POST | `/api/env/stop` | stop a running dependency install and force-kill the pip process tree; returns `stopped` |
-| POST | `/api/train/start` `train/stop` | start / stop the training child |
-| POST | `/api/chat` | Use `config + text` for local character models and `config + messages` for API, CLI or Ollama. Web tools run in at most one batch per turn. Returns SSE: `context` / `compaction` / `inject` / `meta` / `reasoning` / `token` / `tool` / `tool_result` / `done` / `error`; with `web_search=true` it gives tool-capable API / Ollama models the `dlqq_deepseek_web_search` and `dlqq_deepseek_web_fetch` definitions from `dlqq-mcp`; the model initiates the calls, results return as tool messages and the turn continues. Always uses `.runtime\default_workspace` as the MCP workspace. The system prompt/time are injected only on first request or change; tool definitions/changes only on toggle or schema change; tool failures return a failed result and continue |
+| POST | `/api/train/start` and `/api/train/stop` | Start with `config` and a boolean `resume`, or stop the process. On start, submitted `updates` must match the saved settings after conversion |
+| POST | `/api/chat` | Use `config + text + history` (optional, up to eight complete text exchanges) for local character models and `config + messages` for API, CLI or Ollama. Web tools run in at most one batch per turn. Returns SSE: `context` / `compaction` / `inject` / `meta` / `reasoning` / `token` / `tool` / `tool_result` / `done` / `error`; with `web_search=true` it gives tool-capable API / Ollama models the `dlqq_deepseek_web_search` and `dlqq_deepseek_web_fetch` definitions from `dlqq-mcp`; the model initiates the calls, results return as tool messages and the turn continues. Always uses `.runtime\default_workspace` as the MCP workspace. The system prompt/time are injected only on first request or change; tool definitions/changes only on toggle or schema change; tool failures return a failed result and continue |
 | POST | `/api/server/start` `server/stop` | start / stop the bridge child |
 | POST | `/api/sign` | `mode=compute|verify`, runs the signature tool |
 
@@ -467,36 +481,52 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
 
 - **Syntax**: one `key=value` per line; `#` starts a whole-line comment.
 - **No trailing comments**: the parser uses `split("=", 1)`, so `key=1  # note` breaks the value.
-- **Keep the four configs isomorphic**: `chat_demo` / `dlqq_exam` / `dlqq_llm` / `dlqq_poem`
-  must share the same key set, order and sections.
-- **Only keys that exist in `CONFIG`**: `code/train.py`'s `CONFIG` is the single source of truth.
-- **Saving rules**: always go through `common.save_properties` (value-only edits, comments and
-  order preserved) and back up per the scratch-folder note at the top.
+- **Config isolation**. `common.config_path` selects `properties/train/` or `properties/finetune/`
+  by `kind` and rejects paths in filenames. Character chat and the bridge use Train configs only.
+  Migrate legacy flat configs into train and preserve the subfolders of already grouped files.
+- **Train**. Keep `chat_demo`, `dlqq_exam`, `dlqq_llm` and `dlqq_poem` identical in key set,
+  order and sections. Derive form defaults from `CONFIG` in `code/train.py` and expose `out_path` as `model`. Preserve drafts across tab changes and status polls.
+  `webui_training.py` reuses `train.validate_settings` and `training_records.list_corpus_files` without reading corpus contents or weights.
+  Preflight lists files, checks dependencies and validates checkpoint metadata with `training_checkpoint.check_resume_settings`. A missing checkpoint permits a fresh run. Actual resume still requires the full validation.
+- **Fine-tune**. Validate against `finetune_sources.Settings` and reject unknown fields.
+  `--check-config` validates settings and builds the graph only. Preflight checks local metadata,
+  files, corpus paths and dependencies. Only `finetune_engine.py` loads weights. Dequantize GGUF.
+  LoRA and full updates share one graph. Mask prompts for question/answer pairs. Optional extensions
+  are installed locally from Environment, excluded from releases and preserve torch, numpy and
+  transformers versions. Prefer native templates for external bases. Project character Q&A must share
+  `dlqq-chat-v1`. Without its IDs, only fine-tune on plain text. Never expand the fixed vocabulary or
+  train with legacy Chinese role prefixes.
+- **Saving**. Update values with `common.save_properties` to preserve comments, blank lines and
+  order. Back up to `.cache/config/backups/<kind>/`. Save As creates a new file exclusively in either category. Saving a training preset under a new name keeps the model name unchanged.
 - **No `python=` key**: the interpreter is fixed to `.runtime\python\python.exe`; a legacy
   `python=` is ignored and never resolved.
-- **Resume is a UI action**: the "Resume training" button sends `resume=true`; the config files no
-  longer carry a `resume` key.
+- **Resume is a UI action**. Train from scratch initializes new weights. Resume training passes
+  `resume=true`. Ignore `resume` in training properties.
 
 | Key | Meaning |
 |---|---|
 | `data_path` | corpus **directory** (relative to the project root) |
+| `data_format` / `q_field` / `a_field` | format and paired question/answer fields |
+| `prompt` | prompt for the preview at the end of training |
 | `model` | model name → standard HF directory `model\<name>\` |
 | `cache_dir` | tokenisation cache root (`.cache` by default). Groups use `training/<fingerprint>/` |
-| `chat_mode` / `chat_temperature` / `chat_top_k` / `chat_max_new` | chat-time settings |
-| `n_layer` / `n_head` / `n_embd` / `block_size` / `batch_size` | architecture and tokens per step |
+| `chat_mode` / `chat_temperature` / `chat_top_k` / `chat_repeat_penalty` / `chat_max_new` | chat-time settings |
+| `n_layer` / `n_head` / `n_embd` / `block_size` / `batch_size` | architecture, context and samples per microbatch |
 | `max_iters` / `eval_interval` / `eval_iters` | step count and eval cadence |
 | `lr` / `warmup_iters` / `lr_decay` / `min_lr_frac` / `weight_decay` / `grad_clip` / `dropout` / `seed` | optimisation |
 | `grad_accum` / `grad_checkpoint` | effective batch / memory saving |
 | `save_every` / `keep_best_checkpoints` / `keep_forced_checkpoints` / `save_dtype` | periodic checkpoint / best checkpoint cap / forced checkpoint cap / dtype |
-| `max_vocab` / `val_frac` | vocabulary cap / tail validation split |
+| `max_vocab` / `val_frac` | vocabulary cap and grouped holdout fraction |
+| `qa_ratio_start` / `qa_ratio_end` / `qa_ramp_start` | initial and final Q&A batch probabilities and ramp start |
+| `qa_focus_kinds` / `qa_focus_ratio` | preferred Q&A types and their weight in sampling and evaluation |
 
 ## 6. Runtime behaviour (understand before editing)
 
 **Local storage (v0.1.1-alpha.1)**. The WebUI upgrades `.cache` at startup and records schema 2 in
 `version.json`. Settings live in `config/{api,mcp,qq,rag}/`, config backups in `config/backups/`,
 detection results in `detection/`, and workspace registries in `workspaces/{agent,qq}.json`.
-Training preserves fingerprints when moving `data.bin` and `meta.json` pairs and checks the
-fingerprint inputs and uint16 file length before reuse. Single-file writes through
+Migration preserves fingerprints when moving `data.bin` and `meta.json` pairs. Before reuse, training
+checks the layout, fingerprint inputs, group offsets and total file length. Single-file writes through
 `cache_layout.atomic_json` use `temp/` on the same volume. Logs use `logs/` by
 category. Live CLI and QQ logs remain in memory. Cross-project migration supports schema 2 and
 flat 0.1.0 sources identified by app version or unversioned backup signatures. Allow a separate
@@ -529,37 +559,64 @@ category, and temporary file age to 7 days. Detection results require manual cle
 training blocks training cache removal. Always exclude settings, workspaces, sessions,
 attachments, media, backups and recovery data from cleanup.
 
-**Training log restore**: `/api/train/log` only reads training logs under `logs\train\`;
-environment, server, chat and sign logs live under `logs\env\` / `server\` / `chat\` /
+**Training logs and progress**. `/api/train/log` reads only `logs\train\` and `/api/finetune/log` reads only `logs\finetune\`. Their event streams are `train-raw` and `finetune-raw` respectively.
+`createRunLog` in `core.js` separates runs by log name. Snapshot `offset` and event `start` and `offset` count UTF-8 bytes. Buffer events during replay, drop overlaps and request a fresh snapshot when a gap appears.
+`training_engine.py` reports completed updates with carriage returns without extra evaluations. `training.js` handles partial lines and carriage returns and charts up to 100 recent evaluations. Periodic checkpoint saves alone add no points.
+Environment, server, chat and sign logs live under `logs\env\` / `server\` / `chat\` /
 `sign\`. Each page reads only its own directory instead of guessing by filename in a flat directory.
 
-**Data pipeline**: read in 4M-char chunks → `np.bincount` frequency count → keep top `max_vocab`
-chars → `searchsorted` encode to uint16 cache → train via `np.memmap` random reads. Memory does not
-grow with corpus size. Cache fingerprint = source absolute path + per-file (rel path, size, mtime,
-format, Q/A fields) + `max_vocab` + `val_frac`; **changing any of these invalidates the cache**
-(≈5 minutes to re-tokenise 15 GB).
+**Data and cache**. `training_records.py` parses text, Q&A and multi-turn `messages`. Hold out groups by
+normalized question, first question of a conversation, text record or plain text chunk. Different answers to
+one question stay together regardless of system instructions or reasoning. `training_data.py` counts text
+characters on the training split only. The training `layout=3` fingerprint includes `dialog_format`, relative paths, sizes, modification times,
+formats, encodings, Q&A fields, `max_vocab`, `val_frac` and focus types. `data.bin` contains uint16 IDs
+then grouped uint64 triples of offset, prompt length and target length. Use read-only `np.memmap`.
+Stream the corpus in chunks. Indices and shuffle arrays scale with window count. Reject older layouts.
 
-**Validation** is split from the **tail** of the corpus; shuffle category-sorted corpora first.
+**Dialogue template**. Training, preview, chat, bridge and project character fine-tuning share
+`dlqq-chat-v1` from `character_dialog.py`. Parse `messages` with `role/content` or paired fields and
+an optional initial `system`. Strip internal control characters from user data while preserving visible examples.
+Reserve one ID each for `system`, `user`, `assistant`, `reasoning`, `final` and `end` in Q&A vocabularies.
+Text-only training reserves none. Use only explicit `reasoning_content` on an assistant or question pair,
+also accepting `reasoning`, `thinking` or `think`. Each target contains optional marked reasoning followed
+by `final`, the answer and one end token. History contains questions and final answers only.
+Record the number of usable annotations for each split.
 
-**Training graph**. Keep settings in `train.py`'s `CONFIG`. Importing the module and running
-`--check-config` must leave the corpus untouched and never start training. `training_data.py`
-calculates the safe window as the smaller split size minus two and reduces `block_size` if needed,
-with a floor of eight. `training_engine.py` owns the model, optimizer, scheduler and memory maps.
-Only progress and metrics belong in graph state. Restore from Trainer checkpoints and run blocks
-up to evaluation, periodic saves or the final step, including `max_iters`. Evaluate and save the
-best model before a parameter update. Periodic saves after positive steps record the next step.
+**Loss and sampling**. Text uses continuous prediction. Window each exchange separately. Include preceding
+context for long answers and score each target once. Shift once in `WindowPool.padded` and mask
+the prompt including the assistant role and padding targets with `-100`. Only project scored positions
+to vocabulary logits. Weight accumulated gradients and evaluation by target counts. Log scored targets and
+answer targets including markers since process start. Shuffle each group without replacement per pass. Within a random
+set of eight batches, group answer windows by length, then shuffle the batches. `dlqq_llm` uses 20% Q&A
+for the first 60% of updates, ramps linearly for the next 20%, then stays at 80%. Favor `BELLE` and `OpenQA`
+within Q&A. Single-source datasets use the available group.
 
-**Checkpoint policy**: when validation loss improves, update the best model in
-`model\<name>\` and write a `checkpoint-<step>\`; `save_every > 0` writes extra checkpoints.
-Checkpoints always keep `optimizer.pt` / `scheduler.pt` / `rng_state.pth` for resuming;
-`keep_best_checkpoints` / `keep_forced_checkpoints` independently cap the latest N best/forced
-checkpoints (0 = keep none, -1 = unlimited). The root directory
-always contains only `config.json` / `model.safetensors` / `chars.json` / `meta.json`, never an
-optimizer, so it can be published directly.
+**Evaluation**. Use fixed windows and leave training cursors untouched. Select by weighted answer loss and
+log text separately. Text-only runs use text loss. The mismatch diagnostic swaps current questions and compares
+the final answer prefix at fixed positions given `final`, excluding history and reasoning.
+Report swapped minus original loss. Training questions, previews and
+the mismatch gap do not establish generalization.
 
-**Chat parameter precedence**: explicit args > `properties\<config>.properties` > values stored in
-the model directory (`meta.json`) > defaults (used by both the web chat and the bridge; implemented
-twice in `chat.py` and `http_server.py` — keep them in sync).
+**Training graph**. Use `train.py`'s `CONFIG`. Imports and `--check-config` must never load a corpus or
+weights or start training. `training_engine.py` owns the model, optimizer, scheduler and memory maps.
+Graph state carries step and metrics only. Steps count completed optimizer updates. Stop at evaluation,
+periodic saves or the final step. Validate after updates at the first event and last step as well.
+Short samples leave `block_size` unchanged.
+
+**Saving and resuming**. Restrict outputs to `model/<name>/` and reject links and `finetune`. Export
+inference files at the best metric. `save_dtype` must leave training parameters intact. Checkpoints keep
+training precision and publish `trainer_state.json` last. Combined periodic and best saves share a checkpoint.
+Retain the union of both policies and prune only within one run. Store the template format and marker IDs in
+`meta.json` under `chat_template` for exports and checkpoints. `training_checkpoint.py` checks
+`dlqq-scratch-v3`, run identity, output path, corpus fingerprint, vocabulary, settings and weight digest. Check sampling positions against completed updates, batch size and accumulation. Restore the
+model, optimizer, scheduler, random state and group cursors. Reject legacy, mismatched and inference-only
+directories. Increasing `max_iters` is allowed.
+
+**Chat settings**. Explicit arguments override `properties/train/<config>.properties`, then `meta.json`,
+then defaults. Web, command line and bridge share `character_dialog.py`. Web and command line supply up to
+eight complete text exchanges. Fit the current question, the full system message when possible, then the newest
+whole exchanges. Keep both ends of long questions. Check the template against the vocabulary when loading.
+Text-only exports always use continuation. The resident worker must never store history across requests.
 
 **API (OpenAI-compatible, including Ollama)**: `openai_client.py` uses only the standard library
 for Responses, Chat Completions, models and embeddings requests. Configs live in
@@ -997,11 +1054,13 @@ The composer's primary button is a single
 two-state control: `↑` to send when idle and `■` to stop while generating; it is disabled while
 images/files are being read or the request is starting.
 
-**Stopping**: prompts use `用户：` / `助手：`; generation stops at the next `用户：`. If the vocabulary
-lacks those markers, the session falls back to plain continuation mode.
+**Stopping**. Stop at a dedicated `TURN_END` or the next role ID. Preserve line breaks and literal role names.
+Legacy Chinese prefixes are for existing weights at inference only. LangChain keeps reasoning separate from
+answers. Web events use `reasoning` and `token`. The bridge uses `reasoning_content` and `content`.
+Never route truncated reasoning to the answer. Count actual generated IDs and report `length` at the generation limit.
 
-**Chatting while training**: only a **different** model is allowed; the model named by the running
-training config is rejected (it would slow training and may read a half-written file).
+**Chatting while training**. Release the worker using the same output path and reject chat requests to
+the model being trained. Other models remain available.
 
 ## 7. Code style
 
@@ -1019,15 +1078,15 @@ training config is rejected (it would slow training and may read a half-written 
 - Use type annotations for LangGraph state and context, LangChain models, tool arguments,
   dataclasses and Pydantic validation.
 - **Logging**. Use `print(..., flush=True)` or the WebUI log queue. Do not add a logging framework.
-- **Single model definition**. `code/model.py` wraps `transformers.GPT2LMHeadModel`. The training
-  engine in `training_engine.py`, `chat.py` and `http_server.py` share this definition. Initialize
-  training randomly. Loading any third-party pretrained weights is forbidden.
+- **Character model definition**. `code/model.py` wraps `transformers.GPT2LMHeadModel` for
+  `training_engine.py`, `chat.py` and `http_server.py`. Only the dedicated fine-tuning entry point
+  may load local base models, subject to rule 2.
 
 ## 8. Known limitations
 
 - **Old weights are incompatible**: after switching to GPT-2, the old hand-written GPT `.pt`
   files use different parameter names and cannot be loaded; retrain on this project's corpus.
-- **Character level + short context**: with `block_size` 256 only the tail of a long message is seen.
+- **Limited context**. Long questions may lose the middle, older turns may not fit and single-turn examples cannot guarantee reference resolution.
 - **Small models memorise**: they replay training answers; do not benchmark on the training set.
 - **The bridge is not an agent**: no tool calling, no planning; it only validates the pipeline.
 - **Too many Agent tools**: selecting 100+ MCP tools consumes a lot of context and makes the model

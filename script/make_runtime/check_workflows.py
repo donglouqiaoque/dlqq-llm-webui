@@ -1,14 +1,16 @@
 """Offline integration checks for the Python interpreter supplied by make."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from io import BytesIO
+from importlib.util import find_spec
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from threading import Event
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, mock_open, patch
 
 
 def offline(event, args):
@@ -45,6 +47,17 @@ import qq_client
 import qq_service as qq
 import ragflow_client
 import train
+import common
+import finetune
+import character_dialog as dialog
+import training_checkpoint as checkpoint
+import training_records as records
+import finetune_data as ft_data
+import finetune_engine as ft_engine
+import finetune_sources as ft_src
+import webui_finetune as ft_web
+import webui_training as training_web
+import webui_migration as migration
 import webui_agent as agent
 import webui_openai_tools as search
 import webui_permissions as permissions
@@ -712,7 +725,7 @@ class WorkflowChecks(unittest.TestCase):
         self.assertEqual(list(character_stream("demo", sample, prompt, limit=3)), [" ", "答", "\n"])
         sample.assert_called_once_with(prompt, limit=3)
         for start, maximum, interval, every in ((0, 0, 2, 0), (0, 10, 3, 2), (2, 8, 2, 1),
-                                                (4, 5, 3, 0), (7, 5, 4, 1)):
+                                                (4, 5, 3, 0), (7, 5, 4, 1), (0, 1, 10, 0), (0, 8, 2, 2)):
             with self.subTest(start=start, limit=maximum, interval=interval, every=every):
                 engine, actual, expected = Mock(), [], []
                 engine.resume.return_value = start, 100, bool(start)
@@ -721,16 +734,17 @@ class WorkflowChecks(unittest.TestCase):
                 engine.train_block.side_effect = lambda a, b: actual.extend(("update", i) for i in range(a, b))
                 engine.save.side_effect = lambda step, best, kind: actual.append((kind, step, best))
                 best = 100
-                for i in range(start, maximum + 1):
-                    if i % interval == 0:
+                for i in range(start + 1, maximum + 1):
+                    expected.append(("update", i - 1))
+                    improved = False
+                    if i % interval == 0 or i == maximum or (start == 0 and i == every):
                         improved = best > 1
                         if improved:
                             best = 1
                             expected.append(("best", i, best))
                         expected.append(("report", i, improved))
-                    expected.append(("update", i))
-                    if every and i and i % every == 0:
-                        expected.append(("forced", i + 1, best))
+                    if every and i % every == 0 and not improved:
+                        expected.append(("forced", i, best))
                 train.run_training(engine, dict(max_iters=maximum, eval_interval=interval, save_every=every))
                 self.assertEqual(actual, expected)
                 engine.prepare.assert_called_once()
@@ -788,5 +802,944 @@ class WorkflowChecks(unittest.TestCase):
                          ("2.10.0", "2.10.0+cu128"))
 
 
+class ScratchChecks(unittest.TestCase):
+    def test_config_and_scratch_boundary(self):
+        cfg = train.CONFIG.copy()
+        with patch.object(common, "load_properties", return_value={"model": "demo", "resume": "true"}), \
+                patch("builtins.print"):
+            self.assertFalse(train.load_settings(["--config", "demo.properties", "--check-config"])[0]["resume"])
+            self.assertTrue(train.load_settings(["--config", "demo.properties", "resume=true"])[0]["resume"])
+        for change in ({"out_path": "model/finetune"}, {"out_path": "model/finetune/other"},
+                       {"block_size": 8}, {"batch_size": 0}, {"n_head": 3}, {"max_vocab": 65537},
+                       {"qa_ramp_start": 1.0}, {"qa_focus_ratio": 0.0}, {"qa_ratio_end": 1.1},
+                       {"val_frac": 0}, {"eval_iters": 0}, {"chat_repeat_penalty": 0.5}, {"lr": float("nan")}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                train.validate_settings({**cfg, **change})
+
+    def test_resume_requires_complete_matching_scratch_run(self):
+        out = ROOT / "model" / "fixture"
+        folder = out / "checkpoint-20"
+        with patch.object(checkpoint, "_json", return_value={"config": {}}), self.assertRaisesRegex(ValueError, "从零"):
+            checkpoint.resume_candidate(out)
+        with patch.object(checkpoint, "_json", return_value={"origin": "dlqq-scratch-v2"}), \
+                self.assertRaisesRegex(ValueError, "旧断点"):
+            checkpoint.resume_candidate(out)
+        meta = {"origin": checkpoint.ORIGIN, "run_id": "a" * 32, "global_step": 20, "data_tag": "data",
+                "best_metric": 2.0, "config": train.CONFIG}
+        state = {**meta, "kind": "best", "positions": {"qa": 20 * train.CONFIG["batch_size"]}, "weights_sha256": "digest"}
+        data = Mock(tag="data", chars=["甲", "乙"])
+        with (patch.object(checkpoint, "_json", side_effect=lambda p: data.chars if p.name == "chars.json" else meta),
+              patch.object(checkpoint, "safe_child", return_value=True),
+              patch.object(checkpoint, "checkpoints", return_value=[(20, folder, state)]),
+              patch.object(Path, "is_file", autospec=True, side_effect=lambda p: p.name != "scheduler.pt") as exists,
+              patch.object(checkpoint, "weight_digest", return_value="digest") as digest):
+            with self.assertRaisesRegex(ValueError, "不完整"):
+                checkpoint.resume_candidate(out)
+            exists.side_effect = lambda p: True
+            path, record = checkpoint.resume_candidate(out)
+            for change in ({"origin": "other"}, {"data_tag": "changed"}, {"run_id": "other"},
+                           {"global_step": 1}, {"weights_sha256": "wrong"},
+                           {"positions": {"qa": 32}}, {"positions": {"qa": 639, "focus": 1}}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    checkpoint.validate_resume(path, {**record, **change}, data, train.CONFIG)
+            for change in ({"block_size": 512}, {"out_path": "model/another"}):
+                with self.assertRaisesRegex(ValueError, "不匹配"):
+                    checkpoint.validate_resume(path, record, data, {**train.CONFIG, **change})
+            data.restore.assert_not_called()
+            checkpoint.validate_resume(path, record, data, train.CONFIG)
+            data.restore.assert_called_once_with(state["positions"])
+            digest.assert_called_with(path)
+
+    def test_dialog_and_split(self):
+        q, a, parse = dialog.question, dialog.answer, records.parse_row
+        self.assertEqual(parse({"instruction": "甲", "input": "乙", "output": "丙"}),
+                         [(q("甲\n乙"), a("丙"))])
+        self.assertEqual(parse({"Q": "甲", "A": "乙\n丙"}), [(q("甲"), a("乙\n丙"))])
+        self.assertEqual(parse({"text": "甲" + dialog.FINAL}), [("", "甲\n")])
+        self.assertFalse(parse({"input": "甲", "target": "", "reasoning_content": "缺少回答"}))
+        self.assertEqual(records.split_key(dialog.system_prompt("简短") + q(" A B "), "a"),
+                         records.split_key(q("ab"), "different"))
+        prompt = dialog.system_prompt("简短") + q("甲")
+        history = [{"role": "system", "content": "简短"}, {"role": "user", "content": "甲"},
+                   {"role": "assistant", "reasoning_content": "说明", "content": "乙"},
+                   {"role": "user", "content": "丙"}]
+        prefix = prompt + a("乙") + q("丙")
+        self.assertEqual(parse({"messages": history + [{"role": "assistant", "content": "丁"}]}),
+                         [(prompt, a("乙", "说明")), (prefix, a("丁"))])
+        self.assertEqual(parse({"system": "简短", "x": "甲", "y": "乙", "reasoning_content": "说明"}, "x", "y"),
+                         [(prompt, a("乙", "说明"))])
+        self.assertEqual(dialog.display_prompt(prompt + a("乙", "说明")),
+                         "<|system|>简短<|end|><|user|>甲<|end|><|assistant|><|reasoning|>说明<|final|>乙<|end|>")
+        self.assertEqual(dialog.display_prompt(q("甲") + a("乙")), "<|user|>甲<|end|><|assistant|><|final|>乙<|end|>")
+        self.assertEqual(len(q("甲") + a("乙")), 7)
+        history[-1]["content"] = [{"type": "text", "text": "丙😀" + dialog.TURN_END}]
+        vocab = set(prefix).union(dialog.SPECIAL.values())
+        self.assertEqual(dialog.build_prompt(history, vocab, len(prefix), True), (prefix, 3))
+        self.assertEqual(dialog.build_prompt(history, vocab, len(prefix) - 1, True),
+                         (dialog.system_prompt("简短") + q("丙"), 1))
+        self.assertEqual(dialog.build_prompt(history, vocab, 4, True), (q("丙"), 1))
+        self.assertEqual(dialog.build_prompt(history, vocab, 16, False), ("丙", 1))
+        self.assertEqual(dialog.build_prompt(history, set(q("甲")), 16, True), ("", 0))
+
+    def test_model_template_and_plain_continuation(self):
+        text = list(dict.fromkeys("用户：甲\n助手："))
+        plain_meta = {"config": {"chat_mode": True}, "chat_template": dialog.format_metadata(text)}
+        cfg = dialog.model_config(plain_meta, text)
+        settings = dialog.sampling_settings(cfg, {"chat_mode": "true"})
+        self.assertFalse(settings["chat_mode"])
+        self.assertEqual(dialog.build_prompt([{"role": "user", "content": "甲"}], set(text), 32,
+                                             settings["chat_mode"]), ("甲", 1))
+        chars = text + list(dialog.SPECIAL.values())
+        meta = {"chat_template": dialog.format_metadata(chars)}
+        self.assertEqual(dialog.model_config(meta, chars)["dialog_format"], dialog.CHAT_FORMAT)
+        with self.assertRaisesRegex(ValueError, "chars.json"):
+            dialog.model_config(meta, list(reversed(chars)))
+        self.assertEqual(dialog.model_config({"config": {"chat_mode": True}}, text), {"chat_mode": True})
+
+    def test_decoding_never_mixes_annotation_and_content(self):
+        raw = "".join(dialog.SPECIAL.values())
+        body = "示例\n用户：你好\n助手：<|end|>"
+        self.assertEqual(records.parse_row({"q": "甲" + raw, "a": body + raw, "think": raw}),
+                         [(dialog.question("甲"), dialog.answer(body))])
+        out = list(dialog.response_parts(dialog.answer(body, "乙") + "多余"))
+        self.assertEqual(out, [("reasoning_content", "乙")] + [("content", c) for c in body])
+        self.assertEqual(list(dialog.response_parts(dialog.REASONING + "乙")), [("reasoning_content", "乙")])
+        self.assertEqual(list(dialog.response_parts(dialog.FINAL + "答" + dialog.USER + "下一轮")),
+                         [("content", "答")])
+        old = "用户：甲\n助手："
+        self.assertEqual(dialog.build_prompt([{"role": "user", "content": "甲"}],
+                                             set(old + dialog.TURN_END), 32, True), (old, 1))
+        self.assertEqual("".join(dialog._legacy_response("助手说明\n用户：多余")), "助手说明")
+        self.assertEqual("".join(dialog._legacy_response("正文\n用户")), "正文\n用户")
+
+    def test_local_worker_and_bridge_share_prompt_and_decoder(self):
+        chars = list("甲乙丙用户说明\n思考") + list(dialog.SPECIAL.values())
+        history = [{"role": "user", "content": "甲"}, {"role": "assistant", "content": "乙"}]
+        prompt = dialog.question("甲") + dialog.answer("乙") + dialog.question("丙")
+        props = {"chat_repeat_penalty": "1.05", "chat_top_k": "10"}
+        output = dialog.answer("用户\n说明", "思考")
+        tokens = [chars.index(c) for c in output + "甲"]
+        torch, model = Mock(), Mock()
+        torch.tensor.side_effect = lambda ids, **kw: ids
+        model.block_size = 128
+        model.sample.side_effect = lambda *args: iter(tokens)
+        with patch.dict(sys.modules, {"model": Mock(), "torch": torch}):
+            import chat
+            import http_server
+            session = object.__new__(chat.ChatSession)
+            session.model, session.chars, session.device, session.config_name = model, chars, "cpu", "fixture"
+            session.stoi = {c: i for i, c in enumerate(chars)}
+            session.params = {"temperature": .6, "max_new": 100, **dialog.sampling_settings({}, props)}
+            reasons = []
+            self.assertEqual(session.reply("丙😀", history=history, on_reasoning=reasons.append), "用户\n说明")
+            self.assertEqual("".join(reasons), "思考")
+            preview = llm_models.CharacterChatModel(model="preview", sample=session._sample_text)
+            msg = llm_models.complete(preview, [{"role": "user", "content": prompt}], **session.params)
+            self.assertEqual((msg.text, msg.additional_kwargs["reasoning_content"]), ("用户\n说明", "思考"))
+            with (patch.object(http_server, "load_model", return_value=(model, chars, {"block_size": 128}, "cpu")),
+                  patch.object(http_server, "read_model_props", return_value=props)):
+                bridge = http_server.Engine("fixture")
+            prefix, turns = bridge.build_prompt(history + [{"role": "user", "content": "丙😀"}])
+            self.assertEqual((prefix, turns), (prompt, 3))
+            reasons, usage = [], {}
+            self.assertEqual(bridge.generate(prefix, 100, .6, 10, on_reasoning=reasons.append, usage=usage), "用户\n说明")
+            self.assertEqual("".join(reasons), "思考")
+            self.assertEqual(usage, {"completion_tokens": len(output), "finish_reason": "stop"})
+            handler = object.__new__(http_server.Handler)
+            handler._send = Mock()
+            handler.send_response = handler.send_header = handler.end_headers = Mock()
+            handler.wfile = BytesIO()
+            args = Mock(no_stop_on_user=False, debug=False, max_chars_cap=100)
+            req = {"model": "fixture", "temperature": .6, "top_k": 10, "max_tokens": 100,
+                   "messages": history + [{"role": "user", "content": "丙"}]}
+            with (patch.object(http_server, "POOL") as pool, patch.object(http_server, "ARGS", args),
+                  patch.object(http_server, "emit_event") as events, patch("builtins.print")):
+                pool.resolve.return_value = "fixture"
+                pool.get.return_value = bridge
+                handler.handle_chat(req)
+                payload = handler._send.call_args.args[1]
+                self.assertEqual(payload["choices"][0]["message"],
+                                 {"role": "assistant", "reasoning_content": "思考", "content": "用户\n说明"})
+                self.assertEqual(payload["usage"]["total_tokens"], len(prompt) + len(output))
+                handler.handle_chat({**req, "stream": True})
+                deltas = [json.loads(line[6:])["choices"][0]["delta"]
+                          for line in handler.wfile.getvalue().decode().splitlines() if line.startswith("data: {")]
+                self.assertEqual("".join(d.get("reasoning_content", "") for d in deltas), "思考")
+                self.assertEqual("".join(d.get("content", "") for d in deltas), "用户\n说明")
+                self.assertEqual(events.call_args.kwargs["reasoning"], "思考")
+            for call in model.sample.call_args_list:
+                self.assertEqual(call.args, ([[chars.index(c) for c in prompt]], 100, .6, 10, 1.05))
+            session.reply("丙")
+            self.assertEqual(model.sample.call_args.args[0], [[chars.index(c) for c in dialog.question("丙")]])
+            model.sample.side_effect = lambda *args: iter(tokens[:3])
+            self.assertEqual(bridge.generate(prefix, 3, usage=usage), "")
+            self.assertEqual(usage, {"completion_tokens": 3, "finish_reason": "length"})
+
+    def test_web_training_action_and_local_worker_use_output_path(self):
+        handler = object.__new__(webui_server.Handler)
+        handler._err = lambda code, message: code
+        handler._json = Mock()
+        child = Mock()
+        child.alive.return_value = True
+        output = os.path.normcase(str(ROOT / "model" / "sample"))
+        body = {"config": "other-name.properties"}
+        props = {"model": "sample", "resume": "true"}
+        info = {"version": "3.14", "torch": True, "transformers": True, "numpy": True}
+        with (patch.dict(webui_server.STATE, {"train": None}),
+              patch.dict(webui_server.CHAT_WORKER, {"key": (output, "old", ())}),
+              patch.object(ft_web, "running", return_value=False),
+              patch.object(common, "config_model", return_value=(output, props)),
+              patch.object(common, "load_properties", return_value=props),
+              patch.object(common, "resolve_python", return_value=("fake", "")),
+              patch.object(os.path, "isfile", return_value=True),
+              patch.object(os.path, "islink", return_value=False),
+              patch.object(webui_server, "verified_info", return_value={"info": info}),
+              patch.object(webui_server, "_stop_worker") as release,
+              patch.object(webui_server, "spawn", return_value=child) as spawn):
+            self.assertEqual(handler._train_start({**body, "resume": "false"}), 400)
+            spawn.assert_not_called()
+            stale = {"model": "other", "data_path": "res/other"}
+            self.assertEqual(handler._train_start({**body, "updates": stale}), 409)
+            spawn.assert_not_called()
+            handler._train_start(body)
+            release.assert_called_once()
+            self.assertEqual(spawn.call_args.args[0][-1], "resume=false")
+            self.assertEqual(handler._chat({"config": "alias", "text": "问题"}), 409)
+            self.assertEqual(webui_server._title_via_local("alias", "问题"), "")
+            self.assertFalse(webui_server._training_output(ROOT / "model" / "different"))
+            self.assertEqual(handler._train_start(body), 409)
+            spawn.assert_called_once()
+            child.alive.return_value = False
+            handler._train_start({**body, "resume": True})
+            self.assertEqual(spawn.call_args.args[0][-1], "resume=true")
+
+    def test_chat_history_passes_text_only(self):
+        handler = object.__new__(webui_server.Handler)
+        handler._sse, handler._sse_start = Mock(), Mock()
+        handler._err = lambda *args: self.fail(str(args))
+        child, inbox = Mock(), Mock()
+        events = iter(["meta", "reasoning", "token", "done"])
+        inbox.get.side_effect = lambda **kw: {"id": child.send.call_args.args[0]["id"], "event": next(events)}
+        with (patch.dict(webui_server.STATE, {"train": None}),
+              patch.object(common, "config_model", return_value=("model/demo", {})),
+              patch.object(common, "resolve_python", return_value=("fake", "")),
+              patch.object(webui_server, "verified_info", return_value={"info": {"torch": True, "transformers": True}}),
+              patch.object(webui_server, "ensure_worker", return_value={"child": child, "queue": inbox})):
+            handler._chat({"config": "demo", "text": "丙", "history": [
+                {"role": "system", "content": "忽略"}, {"role": "user", "content": "甲", "files": ["ignore"]},
+                {"role": "assistant", "content": "乙", "steps": [{}]}]})
+        self.assertEqual(child.send.call_args.args[0]["history"], [
+            {"role": "user", "content": "甲"}, {"role": "assistant", "content": "乙"}])
+        self.assertEqual([c.args[0] for c in handler._sse.call_args_list], ["meta", "reasoning", "token", "done"])
+
+
+class TrainingPageChecks(unittest.TestCase):
+    def setUp(self):
+        self.values = {**training_web.defaults(), "model": "sample", "data_path": "res/mock"}
+        self.handler = object.__new__(webui_server.Handler)
+        self.handler._json = Mock()
+        self.handler._err = lambda code, message: code
+        self.handler._body = Mock(return_value={"updates": self.values})
+
+    def test_form_covers_engine_and_cannot_import_a_base(self):
+        html = (ROOT / "web/index.html").read_text(encoding="utf-8")
+        form = html.split('<form id="trainForm"', 1)[1].split('</form>', 1)[0]
+        names = re.findall(r'\bname="(\w+)"', form)
+        self.assertCountEqual(names, list(self.values))
+        self.assertEqual(set(names), (train.CONFIG.keys() - {"out_path", "resume"}) | {"model"})
+        typed = training_web.settings({k: str(v) for k, v in self.values.items()}, form=True)
+        self.assertEqual(typed, {**train.CONFIG, "data_path": "res/mock", "out_path": os.path.join("model", "sample")})
+        self.assertFalse(training_web.settings({**self.values, "resume": "true"})["resume"])
+        for bad in ({"resume": "true"}, {"base_model": "model/other"}, {"model": "finetune"},
+                    {"out_path": "model/other"}, {"model": "../other"}, {"data_path": ""},
+                    {"n_embd": "127"}, {"batch_size": "1.5"}, {"lr": "inf"}, {"grad_checkpoint": "maybe"},
+                    {"q_field": "prompt"}, {"val_frac": "1"}, {"prompt": "a\nb"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                training_web.settings({**self.values, **bad}, form=True)
+
+    def test_picker_only_selects_a_corpus_folder_and_allows_cancel(self):
+        self.handler._body.return_value = {"purpose": "gguf"}
+        with patch.object(webui_server, "pick_workspace_folder", return_value=None) as picker:
+            self.handler._dispatch_post("/api/train/pick", {})
+            picker.assert_called_once_with(purpose="corpus")
+            self.handler._json.assert_called_once_with({"ok": True, "path": ""})
+
+    def test_preflight_checks_lists_and_checkpoint_metadata_only(self):
+        with patch.object(os, "walk", return_value=[("res", [], ["z.TXT", "a.ndjson", ".hide.jsonl", "other.jpg"])]):
+            self.assertEqual(records.list_corpus_files("res"),
+                             [os.path.join("res", "a.ndjson"), os.path.join("res", "z.TXT")])
+        info = {"version": "3.14", "torch": True, "transformers": True, "numpy": True}
+        cfg = training_web.settings(self.values, form=True)
+        meta = {"origin": checkpoint.ORIGIN, "run_id": "a" * 32, "global_step": 10, "data_tag": "data",
+                "best_metric": 1.0, "config": cfg}
+        state = {**meta, "exported_best": 1.0, "positions": {"qa": cfg["batch_size"] * 10}}
+        with (patch.object(training_web, "list_corpus_files", return_value=["sample.txt"]) as files,
+              patch.object(os.path, "isdir", return_value=True), patch.object(os.path, "getsize", return_value=17),
+              patch.object(Path, "exists", return_value=False), patch.object(checkpoint, "check_output"),
+              patch.object(training_web.cache_layout, "safe_child", return_value=True),
+              patch.object(common, "resolve_python", return_value=("fake", "")),
+              patch.object(webui_server, "verified_info", return_value={"info": info}),
+              patch.object(checkpoint, "resume_candidate", side_effect=ValueError("没有断点")) as candidate,
+              patch.object(checkpoint, "_json", return_value=meta) as metadata,
+              patch.object(checkpoint, "weight_digest") as digest, patch.object(webui_server, "spawn") as spawn):
+            self.handler._dispatch_post("/api/train/check", {})
+            plan = self.handler._json.call_args.args[0]
+            self.assertEqual((plan["files"], plan["bytes"], plan["resume_step"]), (1, 17, None))
+            self.assertEqual(plan["resume_error"], "没有断点")
+            self.assertNotIn("environment_error", plan)
+            with patch.dict(info, torch=False):
+                self.handler._dispatch_post("/api/train/check", {})
+                self.assertIn("torch", self.handler._json.call_args.args[0]["environment_error"])
+            candidate.side_effect = None
+            candidate.return_value = (Path("checkpoint-10"), state)
+            self.assertEqual(training_web.check(self.values)["resume_step"], 10)
+            metadata.assert_called_once_with(Path("checkpoint-10/meta.json"))
+            self.assertIn("max_iters", training_web.check({**self.values, "max_iters": "10"})["resume_error"])
+            self.assertIn("n_layer", training_web.check({**self.values, "n_layer": "3"})["resume_error"])
+            files.return_value = []
+            with self.assertRaisesRegex(ValueError, "语料"):
+                training_web.check(self.values)
+            digest.assert_not_called()
+            spawn.assert_not_called()
+
+    def test_create_does_not_overwrite_and_stale_save_is_rejected(self):
+        name = "mock.properties"
+        body = {"kind": "train", "name": name, "updates": self.values}
+        with (patch.object(os, "makedirs"), patch.object(os.path, "islink", return_value=False),
+              patch.object(os.path, "isfile", return_value=True), patch("builtins.open", mock_open()) as opened,
+              patch.object(common, "load_properties", return_value={"model": "changed"}),
+              patch.object(common, "save_properties") as save):
+            self.handler._config_save({**body, "create": True})
+            opened.assert_called_once_with(common.config_path(ROOT, name), "x", encoding="utf-8")
+            self.assertIn("model=sample\n", [c.args[0] for c in opened().write.call_args_list])
+            opened.side_effect = FileExistsError
+            self.assertEqual(self.handler._config_save({**body, "create": True}), 409)
+            self.assertEqual(self.handler._config_save({**body, "expected": {"model": "old"}}), 409)
+            save.assert_not_called()
+
+    def test_training_log_and_stop_keep_the_run_identity(self):
+        name = "train/mock.log"
+        child = Mock()
+        child.proc.poll.return_value = None
+        child.alive.return_value = True
+        push = Mock()
+        emit = webui_runtime.raw_publisher(push, "train-raw", name)
+        emit("语料\r")
+        emit("ok\n")
+        push.assert_called_with("train-raw", {"log": name, "start": 7, "offset": 10, "data": "ok\n"})
+        with (patch.dict(training_web.STATE, train=child, train_log=name, train_stopped=False, train_max_iters=42),
+              patch("builtins.open", return_value=BytesIO("语料\rok\n".encode("utf-8")))):
+            self.assertEqual(webui_runtime.train_log(name), {
+                "log": name, "raw": "语料\rok\n", "lines": ["语料", "ok"], "offset": 10})
+            self.assertTrue(training_web.status()["running"])
+            with self.assertRaises(RuntimeError):
+                training_web.stop()
+            child.alive.side_effect = [True, False]
+            child.proc.poll.return_value = 1
+            stopped = training_web.stop()
+            self.assertTrue(stopped["stopped"])
+            self.assertEqual((stopped["running"], stopped["log"], stopped["max_iters"]), (False, name, 42))
+
+
+@unittest.skipUnless(find_spec("numpy"), "NumPy is installed with the optional training environment")
+class ScratchDataChecks(unittest.TestCase):
+    @staticmethod
+    def fixture(reasoning=""):
+        import numpy as np
+        import training_data as data
+        cfg = {**train.CONFIG, "batch_size": 3, "block_size": 32, "eval_iters": 4, "max_iters": 101}
+        def stream(item, stats):
+            for i in range(120):
+                yield "focus" if i % 2 else "other", records.parse_row(
+                    {"input": f"问题{i}", "target": "答案\n" + "甲" * (i % 40),
+                     "reasoning_content": reasoning})
+                yield "", records.parse_row({"text": f"正文{i}" * 5})
+
+        cutoffs = dict.fromkeys(("qa", "text"), records.SCALE // 4)
+        buffer = BytesIO()
+        with patch.object(records, "_records", stream), patch("builtins.print"):
+            counts = data._char_counts([{}], ["focus"], cutoffs)
+            chars = data.build_vocab(counts, 64)
+            meta = data._write_cache(buffer, [{}], chars, ["focus"], cutoffs)
+            raw = buffer.getvalue()
+            def mapped(path, dtype, mode, shape, offset=0):
+                assert mode == "r"
+                return np.ndarray(shape, dtype, buffer=raw, offset=offset)
+            with patch.object(data, "prepare_data", return_value=(meta, "memory", "fixture")), \
+                    patch.object(data.np, "memmap", side_effect=mapped):
+                source = data.TrainingData(cfg)
+        return source, meta, raw
+
+    def test_shift_masks_and_long_answer_coverage(self):
+        import numpy as np
+        from training_data import IGNORE, WindowPool
+        for block in (16, 17, 32):
+            for prompt in (8, block, block * 2):
+                for length in (2, block // 2, block, block * 3 + 1):
+                    row = np.array([[1, prompt, length]], dtype="<u8")
+                    tokens = np.arange(prompt + length + 2, dtype="<u2")
+                    pool = WindowPool(tokens, row, block, 1, "qa")
+                    x, y = pool.batch(range(pool.size))
+                    self.assertLessEqual(x.shape[1], block)
+                    valid = y != IGNORE
+                    self.assertEqual(y[valid].tolist(), list(range(1 + prompt, 1 + prompt + length)))
+                    self.assertTrue(np.all(x[valid] + 1 == y[valid]))
+                    self.assertFalse(np.any(x == tokens[-1]))
+                    self.assertEqual(pool.window(0)[0][0], 1)
+        pool = WindowPool(np.arange(31), np.array([[0, 0, 31]]), 16, 1, "text")
+        _, y = pool.batch(range(pool.size))
+        self.assertEqual(y[y != IGNORE].tolist(), list(range(1, 31)))
+        self.assertEqual(y[-1, -1], IGNORE)
+
+    def test_length_bucketing_preserves_epoch_and_resume(self):
+        import numpy as np
+        from training_data import WindowPool
+        rng = np.random.default_rng(6)
+        batch, block = 8, 129
+        spans = np.zeros((409, 3), dtype="<u8")
+        spans[:, 1] = rng.integers(8, 45, size=len(spans))
+        spans[:, 2] = rng.integers(2, 85, size=len(spans))
+        spans[0, 2] = block * 4
+        tokens = np.arange(1000)
+        def make(n):
+            return WindowPool(tokens, spans, block, 42, "qa", n)
+        pool = make(batch)
+        size = pool.size
+        self.assertTrue(size % batch)
+        widths = np.array([len(pool.window(i)[0]) - 1 for i in range(size)])
+        self.assertTrue(np.array_equal(pool.widths, widths))
+        numbers = list(pool.draw(3 * size))
+        for i in range(3):
+            self.assertEqual(sorted(numbers[i * size:(i + 1) * size]), list(range(size)))
+        def padding(order):
+            rows = widths[order[:len(order) // batch * batch]].reshape(-1, batch)
+            return (rows.max(axis=1) * batch - rows.sum(axis=1)).sum()
+        self.assertLess(padding(numbers), .65 * padding(list(make(1).draw(3 * size))))
+        restored = make(batch)
+        restored.position = size + batch + 1
+        self.assertEqual(list(restored.draw(2 * size - batch - 1)), numbers[size + batch + 1:])
+
+    def test_cache_only_uses_training_chars_and_uint64_offsets(self):
+        import numpy as np
+        import training_data as data
+        groups = [(("train", "qa"), [dialog.question("甲"), dialog.answer("答")]),
+                  (("val", "qa"), [dialog.question("甲乙"), dialog.answer("答")])]
+        def batches(spec, focus, cutoffs, stats):
+            stats["ranges"] = {}
+            yield from groups
+        with patch.object(data, "batches", batches), patch("builtins.print"):
+            chars = data.build_vocab(data._char_counts([], [], {}), 64)
+        self.assertNotIn("乙", chars)
+        self.assertTrue(dialog.has_template(chars))
+        meta = dialog.format_metadata(chars)
+        self.assertEqual(meta["format"], "dlqq-chat-v1")
+        self.assertEqual({tag: chars[i] for tag, i in meta["tokens"].items()}, dialog.SPECIAL)
+        table = np.full(0x110000, -1, dtype=np.int32)
+        table[list(map(ord, chars))] = np.arange(len(chars))
+        _, index, _ = data._encode(groups[0][1] * 2, table, 2**32 + 1, True)
+        self.assertGreater(index[1, 0], 2**32)
+        prefix = dialog.question("甲") + dialog.answer("答")
+        parts = [prefix + dialog.question("乙"), dialog.answer("答"),
+                 dialog.question("甲"), dialog.answer("乙", "甲"),
+                 dialog.question("甲"), dialog.answer("答", "乙")]
+        ids, index, _ = data._encode(parts, table, 27, True)
+        self.assertEqual(len(index), 1)
+        start, prompt, size = map(int, index[0])
+        self.assertEqual("".join(chars[i] for i in ids[start - 27 + prompt:]), dialog.answer("答"))
+        source, meta, raw = self.fixture()
+        self.assertEqual(set(source.pools["train"]), {"qa", "focus", "text"})
+        self.assertEqual(set(source.pools["val"]), {"qa", "focus", "text"})
+        self.assertTrue(data._cache_matches(meta, {}, len(raw)))
+        self.assertFalse(data._cache_matches(meta, {}, len(raw) - 1))
+        self.assertFalse(data._cache_matches(meta, {"layout": "other"}, len(raw)))
+        self.assertFalse(data._cache_matches({**meta, "chars": meta["chars"][:-1]}, {}, len(raw)))
+        self.assertEqual(meta["annotated"], {"train": 0, "val": 0})
+
+    def test_vocab_filter_preserves_only_complete_fields(self):
+        import numpy as np
+        import training_data as data
+        chars = list("甲乙丙 \n") + list(dialog.SPECIAL.values())
+        table = np.full(0x110000, -1, dtype=np.int32)
+        table[list(map(ord, chars))] = np.arange(len(chars))
+        unknown = "丁 \n 丁"
+        history = [{"role": "system", "content": unknown}, {"role": "user", "content": unknown},
+                   {"role": "assistant", "content": "乙"}, {"role": "user", "content": "丙"}]
+        prefix, _ = records.parse_row({"messages": history + [{"role": "assistant", "content": "甲"}]})[-1]
+        parts = [dialog.question("甲"), dialog.answer(unknown, "丙"),
+                 dialog.question(unknown), dialog.answer("乙"),
+                 prefix, dialog.answer("甲 乙", unknown)]
+        ids, index, _ = data._encode(parts, table, 0, True)
+        self.assertEqual(len(index), 1)
+        start, prompt, size = map(int, index[0])
+        expected = dialog.build_prompt(history, set(chars), 32, True)[0]
+        self.assertEqual("".join(chars[i] for i in ids[start:start + prompt]), expected)
+        self.assertEqual("".join(chars[i] for i in ids[start + prompt:start + prompt + size]), dialog.answer("甲 乙"))
+
+    def test_reasoning_counts_and_final_answer_diagnostic(self):
+        source, meta, _ = self.fixture(reasoning="推导")
+        self.assertEqual(sum(meta["annotated"].values()), 120)
+        for split in ("train", "val"):
+            n = sum(meta["groups"][f"{split}/{family}"]["rows"] for family in ("qa", "focus"))
+            self.assertEqual(meta["annotated"][split], n)
+        pairs = list(source.question_probe())
+        self.assertTrue(pairs)
+        for (x, labels), (_, swapped) in pairs:
+            self.assertEqual(labels.tolist(), swapped.tolist())
+            for row in labels:
+                text = "".join(source.chars[i] for i in row if i != -100)
+                self.assertTrue(text.startswith("答案"))
+                self.assertFalse(set(text).intersection(dialog.SPECIAL.values()))
+            self.assertNotIn(source.chars.index("推"), x.ravel())
+
+    def test_template_aware_windows_and_loss(self):
+        import numpy as np
+        import training_data as data
+        chars = list("甲乙丙丁戊己庚辛") + list(dialog.SPECIAL.values())
+        vocab = {c: i for i, c in enumerate(chars)}
+        for question in ("丁", "丁" * 24 + "戊"):
+            history = [{"role": "system", "content": "甲"}, {"role": "user", "content": "乙"},
+                       {"role": "assistant", "content": "丙"}, {"role": "user", "content": question}]
+            record = {"role": "assistant", "reasoning_content": "己" * 22, "content": "庚辛"}
+            prefix, target = records.parse_row({"messages": history + [record]})[-1]
+            tokens = np.array([vocab[c] for c in prefix + target], dtype="<u2")
+            spans = np.array([[0, len(prefix), len(target)]], dtype="<u8")
+            pool = data.WindowPool(tokens, spans, 16, 1, "qa", user_id=vocab[dialog.USER])
+            expected, _ = dialog.build_prompt(history, vocab, 9, True)
+            first, hidden = pool.window(0)
+            self.assertEqual("".join(chars[i] for i in first[:hidden + 1]), expected)
+            _, labels = pool.batch(range(pool.size))
+            self.assertEqual("".join(chars[i] for i in labels[labels != data.IGNORE]), target)
+            self.assertEqual(target, dialog.REASONING + "己" * 22 + dialog.FINAL + "庚辛" + dialog.TURN_END)
+
+    def test_curriculum_validation_probe_and_resume(self):
+        import numpy as np
+        from training_data import qa_fraction
+        source, _, _ = self.fixture()
+        self.assertEqual([round(qa_fraction(source.config, i), 2) for i in (0, 60, 70, 80, 100)],
+                         [.2, .2, .5, .8, .8])
+        for step in range(25):
+            source.batch(step, 0)
+        positions = source.positions()
+        self.assertEqual(sum(positions.values()), 75)
+        val = list(source.evaluation("val", "focus", 1))
+        again = list(source.evaluation("val", "focus", 1))
+        self.assertTrue(all(np.array_equal(a[1], b[1]) for a, b in zip(val, again)))
+        pairs = list(source.question_probe())
+        self.assertTrue(pairs)
+        for (x, y), (wrong, targets) in pairs:
+            self.assertTrue(np.array_equal(y, targets))
+            self.assertTrue(np.all(np.any(x != wrong, axis=1)))
+        self.assertEqual(positions, source.positions())
+        restored, _, _ = self.fixture()
+        restored.restore(positions)
+        for step in range(25, 100):
+            group, (x, y) = source.batch(step, 0)
+            group2, (x2, y2) = restored.batch(step, 0)
+            self.assertEqual(group, group2)
+            self.assertTrue(np.array_equal(x, x2) and np.array_equal(y, y2))
+        pool = source.pools["train"]["focus"]
+        pool.position = 0
+        self.assertEqual(sorted(pool.draw(pool.size)), list(range(pool.size)))
+        with self.assertRaises(ValueError):
+            source.restore({"qa": 1})
+
+    def test_fresh_initializer_and_effective_target_counts(self):
+        import numpy as np
+        fake, model = Mock(), Mock()
+        fake.no_grad.return_value = lambda fn: fn
+        model.GPT.return_value.to.return_value.parameters.return_value = []
+        with (patch.dict(sys.modules, {"torch": fake, "model": model}), patch("random.seed"),
+              patch.object(Path, "mkdir"), patch("builtins.print") as log):
+            import training_engine as engine
+            job = engine.TrainingEngine({**train.CONFIG, "grad_accum": 2})
+            job.data = Mock(chars=["甲", "乙", dialog.TURN_END])
+            job.data.pools = {"train": {"text": object(), "focus": object()}}
+            with (patch.object(engine.device_utils, "select_device", return_value="cpu"),
+                  patch.object(engine.device_utils, "describe", return_value="cpu"),
+                  patch.object(engine.device_utils, "supports_amp", return_value=False)):
+                job.initialize()
+            model.GPT.assert_called_once()
+            self.assertEqual(model.GPT.call_args.kwargs["end_token_id"], 2)
+            model.GPT.from_pretrained.assert_not_called()
+            job.data.batch.side_effect = [("text", (None, np.array([1, 2, 3, -100]))),
+                                          ("focus", (None, np.array([-100, 4, -100])))]
+            weighted = []
+            class Loss:
+                def __mul__(self, factor):
+                    weighted.append(factor)
+                    return Mock()
+            job._loss = Mock(return_value=Loss())
+            with patch.object(engine.time, "monotonic", side_effect=[0, 6]):
+                job.train_block(0, 1)
+            progress = f"\r[训练进度] step=1/{job.config['max_iters']}"
+            self.assertTrue(any(c.args and c.args[0] == progress for c in log.call_args_list))
+            self.assertEqual(weighted, [.75, .25])
+            self.assertEqual((job.answer_tokens, job.tokens_done), (1, 4))
+            job.opt.param_groups = [{"lr": .001}]
+            job.report(1, {"elapsed": 1, "train": 3, "val": 4}, False)
+            self.assertIn("回答目标 1 (25.0%)", log.call_args.args[0])
+            job.opt.step.assert_called_once()
+            job.scheduler.step.assert_called_once()
+            fake.load.assert_not_called()
+
+    def test_fresh_character_model_and_target_projection(self):
+        import numpy as np
+        from types import ModuleType
+        torch, nn = ModuleType("torch"), ModuleType("torch.nn")
+        torch.nn, nn.Module, nn.functional = nn, object, Mock()
+        torch.no_grad = lambda: lambda fn: fn
+        transformers = Mock()
+        with patch.dict(sys.modules, {"torch": torch, "torch.nn": nn, "torch.nn.functional": nn.functional,
+                                      "transformers": transformers}):
+            import model
+            net = model.GPT(20, 32, 2, 2, 16, 0.1, end_token_id=19)
+            transformers.GPT2LMHeadModel.assert_called_once_with(transformers.GPT2Config.return_value)
+            transformers.GPT2LMHeadModel.from_pretrained.assert_not_called()
+            args = transformers.GPT2Config.call_args.kwargs
+            self.assertEqual((args["vocab_size"], args["eos_token_id"], args["pad_token_id"]), (20, 19, None))
+            class Targets(np.ndarray):
+                def ne(self, x):
+                    return self != x
+            targets = np.array([[-100, -100, 4, 19], [-100, 8, 19, -100]]).view(Targets)
+            hidden = np.arange(16).reshape(2, 4, 2)
+            net._hidden = Mock(return_value=hidden)
+            net.forward(None, targets)
+            self.assertTrue(np.array_equal(net.net.lm_head.call_args.args[0], hidden[targets != -100]))
+            self.assertTrue(np.array_equal(nn.functional.cross_entropy.call_args.args[1], [4, 19, 8, 19]))
+
+    def test_evaluation_weights_answers_without_blending_text(self):
+        fake = Mock()
+        fake.no_grad.return_value = lambda fn: fn
+        with patch.dict(sys.modules, {"torch": fake, "model": Mock()}):
+            import training_engine as engine
+            job = engine.TrainingEngine(train.CONFIG.copy())
+            job.data, job.model, job.started = Mock(), Mock(), 0
+            job.data.pools = {"val": {"text": object()}}
+            job.data.answer_weights.return_value = {"focus": .8, "qa": .2}
+            job.data.question_probe.return_value = [(0, 1)]
+            job._score = Mock(side_effect=[1, 3, 2, 5, .01, 4, 2])
+            scores = job.evaluate()
+            self.assertAlmostEqual(scores["train"], 1.4)
+            self.assertAlmostEqual(scores["val"], 2.6)
+            self.assertEqual(scores["val_text"], .01)
+            self.assertEqual(scores["question_gap"], 2)
+            job.model.train.assert_called_once()
+            job.data.answer_weights.return_value = {}
+            job.data.question_probe.return_value = []
+            job._score = Mock(side_effect=[1, 2])
+            scores = job.evaluate()
+            self.assertEqual(scores["val"], scores["val_text"])
+            self.assertNotIn("question_gap", scores)
+
+    def test_score_counts_targets_and_fresh_engine_cannot_load(self):
+        import numpy as np
+        fake = Mock()
+        fake.no_grad.return_value = lambda fn: fn
+        with (patch.dict(sys.modules, {"torch": fake, "model": Mock()}), patch("builtins.print")):
+            import training_engine as engine
+            job = engine.TrainingEngine(train.CONFIG.copy())
+            with (patch.object(engine, "TrainingData", return_value=Mock()),
+                  patch.object(checkpoint, "check_output"),
+                  patch.object(checkpoint, "resume_candidate") as candidate):
+                job.prepare()
+                job.data.answer_weights.return_value = {}
+                job.model = Mock()
+                self.assertEqual(job.resume(), (0, float("inf"), False))
+                candidate.assert_not_called()
+                job.model.load_weights.assert_not_called()
+                fake.load.assert_not_called()
+            job._loss = Mock(side_effect=[np.float64(2), np.float64(6)])
+            y = np.array([1, 2, 3, -100])
+            self.assertEqual(job._score([(None, y), (None, y[-2:])]), 3)
+
+
+
+class FineTuneChecks(unittest.TestCase):
+    def setUp(self):
+        self.values = ft_web.defaults()
+
+    def test_config_groups_and_parameter_guards(self):
+        for kind in ("train", "finetune"):
+            self.assertEqual(Path(common.config_path(ROOT, "demo.properties", kind)),
+                             ROOT / "properties" / kind / "demo.properties")
+        for name, kind in [("../demo", "train"), ("..\\demo", "finetune"),
+                           ("a:b", "train"), ("demo", "../model")]:
+            with self.assertRaises(ValueError):
+                common.config_path(ROOT, name, kind)
+        for bad in ({"output_name": "../base"}, {"output_name": "a/b"}, {"batch_size": 0},
+                    {"learning_rate": "nan"}, {"lora_dropout": 1}, {"source": "url"},
+                    {"base_model": "https://invalid.example"}, {"unknown": "1"},
+                    {"device": "cpu", "precision": "fp16"}, {"method": "full", "export": "adapter"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                ft_src.parse_settings({**self.values, **bad})
+        cfg = ft_src.parse_settings(self.values)
+        with patch.object(os.path, "lexists", return_value=True), self.assertRaises(ValueError):
+            ft_src.output_dir(ROOT, cfg)
+        with patch.object(common, "load_properties", return_value=self.values), patch("builtins.print"), \
+                self.assertRaisesRegex(ValueError, "微调配置"):
+            train.load_settings(["--config", "demo.properties", "--check-config"])
+
+    def test_migrate_flat_and_grouped_properties(self):
+        plan = object.__new__(migration.Plan)
+        plan.src, plan.dst = ROOT / "old", ROOT / "new"
+        plan.legacy, plan.options = True, {"properties": {}}
+        plan.rows, plan._add = {"properties": {}}, Mock()
+        paths = [plan.src / "properties" / f for f in
+                 ("same.properties", "finetune/same.properties", "train/current.properties", "skip.txt")]
+        with patch.object(migration, "files_under", return_value=paths), \
+                patch.object(migration, "File", side_effect=lambda src, dst: dst):
+            plan._ordinary()
+            self.assertEqual([c.args[0].files[0] for c in plan._add.call_args_list],
+                             [plan.dst / "properties" / p for p in
+                              ("train/same.properties", "finetune/same.properties", "train/current.properties")])
+            paths.append(plan.src / "properties/train/same.properties")
+            with self.assertRaisesRegex(ValueError, "重名"):
+                plan._ordinary()
+
+    def test_hf_shards_and_local_loader(self):
+        cfg = ft_src.parse_settings(self.values)
+        folder = (ROOT / cfg.base_model).resolve()
+        files = {"config.json", "tokenizer.json", "model.safetensors.index.json", "part.safetensors"}
+        index = {"weight_map": {"layer": "part.safetensors"}}
+        with patch.object(Path, "is_file", lambda p: p.name in files), \
+                patch.object(ft_src, "_json", side_effect=lambda p: index if "index" in p.name else {}):
+            self.assertEqual(ft_src.resolve_model(ROOT, cfg), folder)
+            files.remove("part.safetensors")
+            with self.assertRaisesRegex(ValueError, "分片"):
+                ft_src.resolve_model(ROOT, cfg)
+        transformers = Mock(__version__="5.25.1")
+        with patch.dict(sys.modules, {"transformers": transformers}), \
+                patch.object(Path, "is_file", return_value=False), patch("builtins.print"):
+            for kind, path in (("hf", folder), ("ollama", folder / "sha256-abc")):
+                ft_engine.load_base(path, kind, "fp32")
+                for factory in (transformers.AutoTokenizer, transformers.AutoModelForCausalLM):
+                    args, kw = factory.from_pretrained.call_args
+                    self.assertEqual(args, (str(folder),))
+                    self.assertTrue(kw["local_files_only"])
+                    self.assertFalse(kw["trust_remote_code"])
+                    self.assertEqual(kw.get("gguf_file"), None if kind == "hf" else path.name)
+                self.assertTrue(transformers.AutoModelForCausalLM.from_pretrained.call_args.kwargs["weights_only"])
+            transformers.GgufConfig.assert_called_once_with(dequantize=True)
+
+    def test_ollama_manifest_and_gguf(self):
+        store = ROOT / "mock-ollama"
+        cfg = ft_src.parse_settings({**self.values, "source": "ollama", "base_model": "foo:1b"})
+        layer = {"mediaType": ft_src.MODEL_LAYER, "digest": "sha256:" + "a" * 64}
+        manifest = {"layers": [layer]}
+        with patch.object(ft_src, "ollama_store", return_value=store), \
+                patch.object(ft_src, "_json", return_value=manifest) as metadata, \
+                patch.object(Path, "is_file", return_value=True), \
+                patch.object(Path, "open", return_value=BytesIO(b"GGUF")):
+            path = ft_src.resolve_model(ROOT, cfg)
+            self.assertEqual(path, store / "blobs" / ("sha256-" + "a" * 64))
+            metadata.assert_called_once_with(store / "manifests/registry.ollama.ai/library/foo/1b")
+            self.assertEqual(ft_src._tag(Path("registry.ollama.ai/library/foo/1b")), "foo:1b")
+            manifest["layers"].append(layer)
+            with self.assertRaisesRegex(ValueError, "GGUF"):
+                ft_src.resolve_model(ROOT, cfg)
+            manifest["layers"].pop()
+            layer["digest"] = "sha256:../escape"
+            with self.assertRaisesRegex(ValueError, "digest"):
+                ft_src.resolve_model(ROOT, cfg)
+            with self.assertRaises(ValueError):
+                ft_src._ollama_blob("../bad:latest")
+        direct = cfg.model_copy(update={"base_model": "local.gguf"})
+        with patch.object(Path, "is_file", return_value=True), \
+                patch.object(Path, "open", return_value=BytesIO(b"xxxx")), self.assertRaisesRegex(ValueError, "GGUF"):
+            ft_src.resolve_model(ROOT, direct)
+
+    def test_character_annotation_fields_and_native_template(self):
+        data = {"system": "甲", "input": "乙", "target": "丙", "reasoning_content": "丁"}
+        messages = ft_data._messages(data)
+        self.assertEqual(messages[-1], {"role": "assistant", "content": "丙", "reasoning_content": "丁"})
+        tok = Mock(chat_template="native", eos_token_id=None)
+        tok.apply_chat_template.side_effect = ["prefix", "prefixnative"]
+        tok.encode.side_effect = lambda text, **kw: list(text)
+        prompt, target = ft_data._exchange(tok, messages[:-1], messages[-1])
+        self.assertEqual(tok.apply_chat_template.call_args.args[0], messages)
+        self.assertEqual((prompt, target), (list("prefix"), list("native")))
+
+    def test_project_character_eos_matches_training(self):
+        messages = [{"role": "user", "content": "甲"}, {"role": "assistant", "content": "乙", "think": "己"},
+                    {"role": "user", "content": "丙"},
+                    {"role": "assistant", "content": "丁\n戊", "reasoning_content": "庚"}]
+        prefix, target = records.parse_row({"messages": messages})[1]
+        chars = list("甲乙丙丁戊己庚\n") + list(dialog.SPECIAL.values())
+        with patch.object(Path, "read_text", return_value=json.dumps(chars)):
+            tokenizer = ft_data.CharTokenizer(ROOT)
+        prepared = ft_data._messages({"messages": messages})
+        prompt, answer = ft_data._exchange(tokenizer, prepared[:-1], prepared[-1])
+        self.assertEqual(prompt, tokenizer.encode(prefix))
+        self.assertEqual(answer, tokenizer.encode(target))
+        self.assertEqual(answer.count(tokenizer.eos_token_id), 1)
+        windows = list(ft_data._windows(prompt, answer, 8, tokenizer.vocab[dialog.USER]))
+        self.assertEqual([i for _, row in windows for i in row if i != -100], answer)
+        old_chars = list("甲乙丙丁戊用户助手：\n" + dialog.TURN_END)
+        with patch.object(Path, "read_text", return_value=json.dumps(old_chars)):
+            old = ft_data.CharTokenizer(ROOT)
+        with self.assertRaisesRegex(ValueError, "缺少结构化对话标记"):
+            ft_data._exchange(old, messages[:-1], messages[-1])
+        self.assertTrue(list(ft_data._plain(old, ["甲乙"], 8)))
+
+    def test_assistant_only_loss_and_padding(self):
+        tok = Mock(chat_template=None, eos_token_id=2)
+        tok.encode.side_effect = lambda text, **kw: list(map(ord, text))
+        data = {"messages": [{"role": "user", "content": "问题"},
+                             {"role": "assistant", "content": "很长的回答"},
+                             {"role": "user", "content": "继续"},
+                             {"role": "assistant", "content": "好"}]}
+        with patch.object(Path, "open", return_value=StringIO(json.dumps(data))):
+            rows = list(ft_data.samples([Path("demo.jsonl")], tok, 4))
+        self.assertTrue(all(2 <= len(ids) <= 4 and labels[0] == -100 for ids, labels in rows))
+        actual = [v for _, labels in rows for v in labels if v != -100]
+        self.assertEqual(actual, list(map(ord, "很长的回答\n")) + [2] + list(map(ord, "好\n")) + [2])
+        self.assertEqual(rows[0][1][:2], [-100, -100])
+        self.assertEqual(rows[1][0][:2], rows[0][0][-2:])
+        payload = ft_data.collate([([1, 2], [-100, 2]), ([4, 5, 6], [-100, 5, 6])], 0)
+        self.assertEqual(payload["attention_mask"][0], [1, 1, 0])
+        self.assertEqual(payload["labels"][0], [-100, 2, -100])
+        tok.chat_template = "local"
+        tok.apply_chat_template.side_effect = ["prompt:", "prompt:answer"]
+        prompt, answer = ft_data._exchange(tok, data["messages"][:1], {"content": "answer"})
+        self.assertEqual(prompt, list(map(ord, "prompt:")))
+        self.assertEqual(answer, list(map(ord, "answer")) + [2])
+        tok.eos_token_id = None
+        with patch.object(Path, "open", return_value=StringIO("abcdefgh")):
+            rows = list(ft_data.samples([Path("demo.txt")], tok, 3))
+        self.assertEqual([v for _, labels in rows for v in labels[1:]], list(map(ord, "bcdefgh")))
+
+    def test_gradient_accumulation_partial_group(self):
+        class Loss(float):
+            def detach(self):
+                return self
+
+            def item(self):
+                return float(self)
+
+        cfg = ft_src.parse_settings({**self.values, "grad_accum": 2})
+        engine = object.__new__(ft_engine.FineTuneEngine)
+        engine.cfg, engine.files, engine.limit = cfg, [], 8
+        engine.device, engine.dtype = "cpu", "fp32"
+        engine.tokenizer = Mock(pad_token_id=0)
+        engine.params = [Mock()]
+        engine.scaler, engine.optim = Mock(), Mock()
+        engine.scaler.is_enabled.return_value = False
+        engine.model = Mock(return_value=Mock(loss=Loss(0.5)))
+        torch = Mock(float32="fp32")
+        rows = [([1, 2, 3], [-100, 2, 3]), ([1, 3], [-100, 3]), ([3, 2], [-100, 2])]
+        with patch.dict(sys.modules, {"torch": torch}), patch.object(ft_engine, "samples", return_value=rows), \
+                patch("builtins.print"):
+            self.assertEqual(engine.epoch(1, 0), 2)
+        self.assertEqual(engine.model.call_count, 3)
+        self.assertEqual(engine.scaler.step.call_count, 2)
+        self.assertEqual([call.args[0] for call in engine.params[0].grad.mul_.call_args_list],
+                         [16 / 3, 16])
+        engine.scaler.is_enabled.return_value = True
+        engine.scaler.get_scale.side_effect = [256, 128, 128, 128]
+        with patch.dict(sys.modules, {"torch": torch}), patch.object(ft_engine, "samples", return_value=rows), \
+                patch("builtins.print"):
+            self.assertEqual(engine.epoch(1, 0), 1)
+
+    def test_lora_target_selection_and_defaults(self):
+        peft, model = Mock(), Mock()
+        with patch.dict(sys.modules, {"peft": peft}):
+            for target, expected in (("all-linear", "all-linear"), ("q_proj, v_proj", ["q_proj", "v_proj"])):
+                cfg = ft_src.parse_settings({**self.values, "lora_targets": target})
+                self.assertIs(ft_engine.attach_lora(model, cfg), peft.get_peft_model.return_value)
+                self.assertEqual(peft.LoraConfig.call_args.kwargs["target_modules"], expected)
+                self.assertEqual(peft.LoraConfig.call_args.kwargs["task_type"], peft.TaskType.CAUSAL_LM)
+                peft.get_peft_model.assert_called_with(model, peft.LoraConfig.return_value)
+
+    def test_finetune_graph_epoch_step_limits_and_error(self):
+        for epochs, cap, steps in [(3, 0, 3), (4, 2, 2)]:
+            engine = Mock(cfg=ft_src.parse_settings({**self.values, "epochs": epochs, "max_steps": cap}))
+            engine.epoch.side_effect = lambda epoch, step: step + 1
+            engine.save.return_value = "model/finetune/mock"
+            state = finetune.run_finetune(engine)
+            self.assertEqual(state["step"], steps)
+            engine.initialize.assert_called_once()
+            engine.save.assert_called_once_with(steps)
+        engine = Mock(cfg=ft_src.parse_settings(self.values))
+        engine.epoch.side_effect = ValueError("bad data")
+        with self.assertRaisesRegex(ValueError, "bad data"):
+            finetune.run_finetune(engine)
+        engine.save.assert_not_called()
+
+    def test_isolated_exports(self):
+        for method, export in (("lora", "adapter"), ("lora", "merged"), ("full", "merged")):
+            with self.subTest(method=method, export=export):
+                engine = object.__new__(ft_engine.FineTuneEngine)
+                engine.cfg = ft_src.parse_settings({**self.values, "method": method, "export": export})
+                engine.root, engine.limit = ROOT, 16
+                engine.model, engine.tokenizer = Mock(), Mock()
+                target = ROOT / "model/finetune/output"
+                staging = target.parent / ".export-mock"
+                with patch.object(ft_engine, "output_dir", return_value=target), patch("builtins.print"), \
+                        patch.object(ft_engine.tempfile, "TemporaryDirectory") as tmp, \
+                        patch.object(Path, "mkdir"), patch.object(Path, "rename") as rename, \
+                        patch.object(Path, "write_text", autospec=True) as write:
+                    tmp.return_value.__enter__.return_value = str(staging)
+                    self.assertEqual(engine.save(42), target)
+                    rename.assert_called_once_with(target)
+                    engine.tokenizer.save_pretrained.assert_called_once_with(str(staging))
+                    saved = engine.model
+                    if method == "lora" and export == "merged":
+                        engine.model.merge_and_unload.assert_called_once_with(safe_merge=True)
+                        saved = engine.model.merge_and_unload.return_value
+                    else:
+                        engine.model.merge_and_unload.assert_not_called()
+                    saved.save_pretrained.assert_called_once_with(str(staging), safe_serialization=True)
+                    files = {c.args[0].name: c.args[1] for c in write.call_args_list}
+                    self.assertEqual("Modelfile" in files, export == "merged")
+                    info = json.loads(files["finetune.json"])
+                    self.assertEqual(info["steps"], 42)
+                    self.assertNotIn("data_path", info)
+                    self.assertNotIn("base_model", info)
+
+    def test_log_snapshot_uses_utf8_byte_offsets(self):
+        raw = "step=1\r好".encode("utf-8")
+        with patch("builtins.open", return_value=BytesIO(raw)):
+            self.assertEqual(webui_runtime.log_tail("logs", "demo.log", max_bytes=3), ("好", len(raw)))
+
+    def test_web_process_guard_and_events(self):
+        state = {}
+        body = {"config": "demo.properties", "updates": self.values}
+        child = Mock()
+        child.proc.poll.return_value = None
+        child.alive.return_value = True
+        plan = {"output": "model/finetune/mock", "missing": ["peft"]}
+        with patch.object(ft_web, "STATE", state), patch.object(ft_web, "spawn", return_value=child) as spawn, \
+                patch.object(ft_web, "HUB") as hub, patch.object(common, "load_properties", return_value=self.values), \
+                patch.object(common, "resolve_python", return_value=("python", "project")), \
+                patch.object(ft_web, "preflight", return_value=plan), patch.object(os.path, "isfile", return_value=True):
+            with self.assertRaisesRegex(ValueError, "peft"):
+                ft_web.start(body)
+            plan["missing"].clear()
+            state["train"] = child
+            with self.assertRaises(RuntimeError):
+                ft_web.start(body)
+            state.clear()
+            with self.assertRaises(ValueError):
+                ft_web.start({**body, "updates": {**self.values, "epochs": 5}})
+            spawn.assert_not_called()
+            self.assertTrue(ft_web.start(body)["running"])
+            args, kw = spawn.call_args
+            self.assertEqual(Path(args[0][3]), Path("properties/finetune/demo.properties"))
+            self.assertTrue(args[1].startswith("finetune/"))
+            kw["on_raw"]("step=1\r")
+            hub.push.assert_called_once_with("finetune-raw", {"log": args[1], "data": "step=1\r",
+                                                            "start": 0, "offset": 7})
+            kw["on_raw"]("好")
+            hub.push.assert_called_with("finetune-raw", {"log": args[1], "data": "好",
+                                                        "start": 7, "offset": 10})
+            with self.assertRaises(RuntimeError):
+                ft_web.start(body)
+            child.stop.side_effect = lambda: setattr(child.alive, "return_value", False)
+            child.proc.poll.return_value = 1
+            self.assertTrue(ft_web.stop()["stopped"])
+            child.stop.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()
+

@@ -181,7 +181,17 @@ def supports_amp(device):
     MPS、NPU、HPU、XLA、MTIA 的 autocast 行为随后端版本差异较大，
     为了不把模型训练成不可复现的结果，这些后端统一走 fp32。
     """
-    return device_type(device) in ("cuda", "xpu")
+    backend = device_type(device)
+    if backend not in ("cuda", "xpu"):
+        return False
+    try:
+        check = getattr(_torch(), backend).is_bf16_supported
+        try:
+            return bool(check(including_emulation=False))
+        except TypeError:
+            return bool(check())
+    except (AttributeError, RuntimeError, AssertionError):
+        return False
 
 
 def autocast(device, enabled=True):

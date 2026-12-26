@@ -16,24 +16,23 @@ r"""把训练好的模型起成一个 OpenAI 兼容的 HTTP 服务（桥接服�
 模型来源包括本地配置、OpenAI 兼容 API、Ollama 和 CLI（Codex）。
 
 本地字符模型的行为约定
-    · system / developer 角色的消息**直接忽略**（这个模型从没用系统提示训过）；
+    · 新字符对话模型接受开头的 system 消息，忽略 developer，旧模型沿用原提示格式。
     · 请求里的 tools / tool_choice / functions **一律忽略**（DSH 界面里没有关闭工具的
       开关，所以不能报错）；服务只返回普通文本，**永远不返回 tool_calls**；
       想让带 tools 的请求直接报错，就加 --reject-tools；
-    · 多轮对话会拼成「用户：/助手：」的提示词，超出模型上下文时丢弃较早的轮次，
-      只剩一轮还太长就按字符保留尾部；
+    · 多轮对话使用训练时的角色和回答标记，优先保留当前问题与完整的近几轮对话。
+      可选思考单独通过 reasoning_content 返回，历史只使用最终回答。
     · 除此之外**不做任何过滤、打分或关键词匹配** —— 答成什么样是模型的事；
     · 只做基本对话，不支持图片。
 
 用法（在工程根目录执行；一般由 WebUI 内部调用）：
-    python code\http_server.py                     # 服务 properties\ 下所有能对上权重的配置
+    python code\http_server.py                     # 服务 properties\train\ 下所有能对上权重的配置
     python code\http_server.py --config dlqq_llm   # 只服务一个配置
     python code\http_server.py --port 49128 --device cpu
     python code\http_server.py --cli-model cli:codex/gpt-6.2-sol  # 额外发布一个 CLI 模型
-模型清单和对话参数都来自 properties\<配置>.properties，不再扫 model\ 目录。
+模型清单和对话参数都来自 properties\train\<配置>.properties，不再扫 model\ 目录。
 """
 import os
-import re
 import sys
 import json
 import time
@@ -43,6 +42,7 @@ import uuid
 import argparse
 import socket
 from contextlib import closing
+from functools import partial
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -60,6 +60,7 @@ if HERE not in sys.path:
     sys.path.insert(0, HERE)
 
 from agent_workflow import character_stream
+from character_dialog import build_prompt, display_prompt, model_config, sample_text, sampling_settings
 from bridge_chain import BridgeEmbeddings, UpstreamError, chat_frames
 import cache_layout
 import common
@@ -117,14 +118,11 @@ def openai_entry(model):
             return entry
     return None
 
-USER_TAG, ASSIST_TAG = "用户：", "助手："
-
 
 # ==================================================================
 # 模型：统一使用 code/model.py 的 transformers GPT2LMHeadModel，加载标准 HF 目录
 # ==================================================================
 def load_model(path, device=None):
-    import torch
     from model import GPT
 
     if not os.path.isdir(path):
@@ -138,14 +136,11 @@ def load_model(path, device=None):
     C = {}
     meta_path = os.path.join(path, "meta.json")
     if os.path.isfile(meta_path):
-        try:
-            with open(meta_path, encoding="utf-8") as f:
-                C = (json.load(f).get("config") or {})
-        except (OSError, ValueError):
-            C = {}
+        with open(meta_path, encoding="utf-8") as f:
+            C = model_config(json.load(f), chars)
     model = GPT.from_pretrained(path)
     hf = model.net.config
-    C.setdefault("block_size", int(hf.n_positions))
+    C["block_size"] = int(hf.n_positions)
     C.setdefault("n_layer", int(hf.n_layer))
     C.setdefault("n_head", int(hf.n_head))
     C.setdefault("n_embd", int(hf.n_embd))
@@ -160,26 +155,8 @@ def load_model(path, device=None):
 # 生成：把 messages 拼成提示词，逐字符采样
 # ==================================================================
 def read_model_props(path, config_name=""):
-    r"""读 properties\<配置名>.properties 里的对话设置（改完不用重训就生效）。
-
-    没给配置名时退回按模型文件名猜同名配置（兼容老调用）。
-    """
-    stem = (config_name or "").strip() or os.path.splitext(os.path.basename(path))[0]
-    p = os.path.join(ROOT, "properties", stem + ".properties")
-    out = {}
-    if not os.path.isfile(p):
-        return out
-    try:
-        with open(p, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                out[k.strip()] = v.strip()
-    except OSError:
-        return {}
-    return out
+    stem = (config_name or "").strip() or os.path.basename(os.path.normpath(path))
+    return common.load_properties(common.config_path(ROOT, stem))
 
 
 class Engine:
@@ -187,145 +164,43 @@ class Engine:
         self.model, chars, self.cfg, self.device = load_model(path, device)
         self.chars = chars
         self.stoi = {c: i for i, c in enumerate(chars)}
-        self.itos = {i: c for c, i in self.stoi.items()}
         self.block = self.cfg["block_size"]
         self.lock = threading.Lock()      # 同一时刻只跑一个生成，避免并发互相踩
         self.loaded = time.strftime("%Y-%m-%d %H:%M:%S")
         self.warned_tools = False         # 只在第一次遇到 tools 时提示一次
         self.config_name = config_name
 
-        # 对话设置优先级：properties\<配置>.properties > 模型文件里存的 > 服务启动参数
-        cfg = self.cfg
-        props = read_model_props(path, config_name)
-        self.chat_mode = bool(cfg.get("chat_mode", True))
-        if "chat_mode" in props:
-            self.chat_mode = props["chat_mode"].strip().lower() in ("1", "true", "yes", "y", "on")
-        self.defaults = {}
-        if "chat_temperature" in cfg:
-            try:
-                self.defaults["temperature"] = float(cfg["chat_temperature"])
-            except (TypeError, ValueError):
-                pass
-        if "chat_top_k" in cfg:
-            try:
-                self.defaults["top_k"] = int(cfg["chat_top_k"])
-            except (TypeError, ValueError):
-                pass
-        if "chat_max_new" in cfg:
-            try:
-                self.defaults["max_chars"] = int(cfg["chat_max_new"])
-            except (TypeError, ValueError):
-                pass
-        for prop_key, name, cast in (("chat_temperature", "temperature", float),
-                                     ("chat_top_k", "top_k", int),
-                                     ("chat_max_new", "max_chars", int)):
-            if prop_key in props:
-                try:
-                    self.defaults[name] = cast(props[prop_key])
-                except (TypeError, ValueError):
-                    pass
+        # 对话设置优先级：properties\train\<配置>.properties > 模型文件里存的 > 服务启动参数
+        self.defaults = sampling_settings(self.cfg, read_model_props(path, config_name))
+        self.chat_mode = self.defaults.pop("chat_mode")
+        if "max_new" in self.defaults:
+            self.defaults["max_chars"] = self.defaults.pop("max_new")
 
-    # ---- 提示词 ----
     def build_prompt(self, messages):
-        """messages → 提示词。
-        只做两件事，别的都交给模型：
-          1. 丢掉 system / developer 角色（这个模型从没用系统提示训过）；
-          2. 历史太长时从最早的一轮开始丢，保证塞得进 block_size。
-        不做任何「像不像人话」的内容判断 —— 那是模型的事，不是桥接层的事。"""
-        convo = []                       # [(role, text)]
-        for m in messages or []:
-            role = (m.get("role") or "").lower()
-            if role in ("system", "developer"):
-                continue                 # 系统提示直接忽略
-            if role not in ("user", "assistant"):
-                continue                 # 工具结果之类的角色也忽略
-            text = m.get("content")
-            if isinstance(text, list):   # 兼容 {"type":"text","text":...} 形式
-                text = "".join(p.get("text", "") for p in text
-                               if isinstance(p, dict) and p.get("type") == "text")
-            text = self.clean(text or "")
-            if text:
-                convo.append((role, text))
-
-        # 最后一条必须是用户说的话，否则没法接着答
-        while convo and convo[-1][0] != "user":
-            convo.pop()
-        if not convo:
-            return "", 0
-
-        # 纯续写模型（诗词）：把用户输入当一段文本的开头，不加任何标记
-        if not self.chat_mode:
-            text = convo[-1][1]
-            return text[-self.block:], 1
-
-        # 历史塞不下就从最早的一轮开始丢；只剩一轮还太长，就按字符保留尾部
-        budget = max(self.block - 8, 8)
-        while convo:
-            prompt = "".join(f"{USER_TAG if r == 'user' else ASSIST_TAG}{t}\n"
-                             for r, t in convo) + ASSIST_TAG
-            if len(prompt) <= budget:
-                return prompt, len(convo)
-            if len(convo) == 1:
-                return prompt[-budget:], 1
-            convo.pop(0)
-        return "", 0
-
-    def clean(self, text):
-        """去掉不在词表里的字符"""
-        return "".join(c for c in str(text) if c in self.stoi)
+        return build_prompt(messages, self.stoi, self.block, self.chat_mode)
 
     # ---- 采样 ----
     def generate_stream(self, prompt, max_chars, temperature=0.8, top_k=40,
-                        stop_on_user=True):
+                        stop_on_user=True, *, on_reasoning=None, usage=None):
         """逐字符产出，供 HTTP 真流式使用。"""
-        yield from character_stream(self.config_name or "local", self._sample_text, prompt, max_chars=max_chars,
-                                    temperature=temperature, top_k=top_k, stop_on_user=stop_on_user)
+        sample = partial(self._sample_text, usage=usage)
+        yield from character_stream(self.config_name or "local", sample, prompt, max_chars=max_chars,
+                                    temperature=temperature, top_k=top_k, stop_on_user=stop_on_user,
+                                    on_reasoning=on_reasoning)
 
-    def _sample_text(self, prompt, max_chars, temperature, top_k, stop_on_user):
-        import torch
-
-        ids = [self.stoi[c] for c in prompt if c in self.stoi]
-        if not ids:
-            return
-        tags = (USER_TAG, ASSIST_TAG)
-        # 回看窗口要比最长的标记多一格：判断「刚生成的字符会不会凑成标记」时，
-        # 需要看到包括它在内的完整后缀，否则生成到「助手：」的冒号那一刻还看不到标记。
-        lookback = max(len(t) for t in tags) + 1
+    def _sample_text(self, prompt, max_chars, temperature, top_k, stop_on_user, usage):
         with self.lock:
-            idx = torch.tensor([ids], dtype=torch.long, device=self.device)
-            tail = ""
-            for token in self.model.sample(idx, max(1, int(max_chars)), temperature, top_k):
-                ch = self.itos[token]
-                # 一旦凑出完整标记（含冒号）就停：模型开始自问自答了
-                if stop_on_user and (tail + ch).endswith(tags):
-                    break
-                tail = (tail + ch)[-lookback:]
-                yield ch
+            yield from sample_text(self.model, prompt, self.stoi, self.chars, self.device,
+                                   max_new=max(1, int(max_chars)), temperature=temperature,
+                                   top_k=top_k, repeat_penalty=self.defaults["repeat_penalty"],
+                                   chat_mode=self.chat_mode and stop_on_user, usage=usage)
 
-    def generate(self, prompt, max_chars, temperature=0.8, top_k=40, stop_on_user=True):
-        """非流式路径：生成完整文本并做收尾清理。"""
-        return _clean_reply("".join(self.generate_stream(
-            prompt, max_chars, temperature, top_k, stop_on_user)))
-
-
-def _clean_reply(text):
-    """收尾清理：模型常在结尾自问自答地写上「助手」，把残留标记去掉。
-    它在很多样本里只写「助手」不带冒号，所以停止条件抓不到，必须在这里补一刀。"""
-    t = text.strip()
-    # 带冒号的标记是模型「开始自问自答」的信号，从它出现的位置直接截断
-    cut = [i for i in (t.find(ASSIST_TAG), t.find(USER_TAG)) if i > 0]
-    if cut:
-        t = t[:min(cut)]
-    while True:
-        before = t
-        t = t.rstrip()
-        for tag in (ASSIST_TAG, USER_TAG):          # 结尾的完整标记
-            if t.endswith(tag):
-                t = t[:-len(tag)]
-        t = re.sub(r"(?:\r?\n)*\s*(?:助手|用户)[：:]?\s*$", "", t)   # 结尾的裸标记
-        t = t.strip()
-        if t == before:
-            return t
+    def generate(self, prompt, max_chars, temperature=0.8, top_k=40, stop_on_user=True,
+                 *, on_reasoning=None, usage=None):
+        """非流式路径只把最终回答拼入正文。"""
+        return "".join(self.generate_stream(
+            prompt, max_chars, temperature, top_k, stop_on_user,
+            on_reasoning=on_reasoning, usage=usage)).rstrip()
 
 
 # ==================================================================
@@ -879,23 +754,32 @@ class Handler(BaseHTTPRequestHandler):
         user_text = _last_user_text(req)
         emit_event(t="chat", phase="start", id=cid, model=model_id,
                    user=user_text, turns=turns, prompt_chars=len(prompt))
+        reasons, usage = [], {}
 
         if req.get("stream"):
+            def send_delta(delta):
+                if not self._sse({"id": cid, "object": "chat.completion.chunk", "created": created,
+                                  "model": model_id,
+                                  "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}):
+                    raise BrokenPipeError()
+
+            def reasoning(delta):
+                reasons.append(delta)
+                emit_event(t="chat", phase="reasoning", id=cid, model=model_id, text=delta)
+                send_delta({"reasoning_content": delta})
+
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
             self.send_header("Connection", "close")
             self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
-            self._sse({"id": cid, "object": "chat.completion.chunk", "created": created,
-                       "model": model_id,
-                       "choices": [{"index": 0, "delta": {"role": "assistant"},
-                                    "finish_reason": None}]})
             parts = []
             pending = ""
             gen = eng.generate_stream(prompt, max_chars, temperature, top_k,
-                                      stop_on_user=stop_on_user)
+                                      stop_on_user=stop_on_user, on_reasoning=reasoning, usage=usage)
             try:
+                send_delta({"role": "assistant"})
                 for ch in gen:
                     parts.append(ch)
                     pending += ch
@@ -903,44 +787,41 @@ class Handler(BaseHTTPRequestHandler):
                         emit_event(t="chat", phase="delta", id=cid, model=model_id,
                                    text=pending)
                         pending = ""
-                    if not self._sse({"id": cid, "object": "chat.completion.chunk",
-                                      "created": created, "model": model_id,
-                                      "choices": [{"index": 0,
-                                                   "delta": {"content": ch},
-                                                   "finish_reason": None}]}):
-                        break
-            except (BrokenPipeError, ConnectionResetError, OSError):
-                pass
+                    send_delta({"content": ch})
+            except OSError as exc:
+                emit_event(t="chat", phase="error", id=cid, model=model_id, error=f"生成流中断：{exc}")
+                return
             finally:
-                try:
-                    gen.close()
-                except Exception:
-                    pass
+                gen.close()
             if pending:
                 emit_event(t="chat", phase="delta", id=cid, model=model_id, text=pending)
-            text = _clean_reply("".join(parts))
+            text = "".join(parts).rstrip()
             self._sse({"id": cid, "object": "chat.completion.chunk", "created": created,
                        "model": model_id,
-                       "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+                       "choices": [{"index": 0, "delta": {}, "finish_reason": usage["finish_reason"]}]})
             try:
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
-            except Exception:
-                pass
+            except OSError:
+                pass  # 输出已完成，客户端可能已在 finish_reason 后关闭连接。
             dt = time.time() - t0
             print(f"  → [{model_id}] 轮数 {turns} | 提示 {len(prompt)} 字 | "
                   f"生成 {len(text)} 字 | {dt:.2f}s | stream", flush=True)
             emit_event(t="chat", phase="done", id=cid, model=model_id, turns=turns,
-                       ms=int(dt * 1000), user=user_text, assistant=text,
+                       ms=int(dt * 1000), user=user_text, assistant=text, reasoning="".join(reasons),
                        prompt_chars=len(prompt), stream=True)
             return
 
         text = eng.generate(prompt, max_chars, temperature, top_k,
-                            stop_on_user=stop_on_user)
+                            stop_on_user=stop_on_user, on_reasoning=reasons.append, usage=usage)
+        reasoning_text = "".join(reasons)
+        message = {"role": "assistant", "content": text}
+        if reasoning_text:
+            message["reasoning_content"] = reasoning_text
         dt = time.time() - t0
         print(f"  → [{model_id}] 轮数 {turns} | 提示 {len(prompt)} 字 | 生成 {len(text)} 字 | {dt:.2f}s", flush=True)
         emit_event(t="chat", phase="done", id=cid, model=model_id, turns=turns,
-                   ms=int(dt * 1000), user=user_text, assistant=text,
+                   ms=int(dt * 1000), user=user_text, assistant=text, reasoning=reasoning_text,
                    prompt_chars=len(prompt), stream=False)
 
         self._send(200, {
@@ -950,13 +831,13 @@ class Handler(BaseHTTPRequestHandler):
             "model": model_id,
             "choices": [{
                 "index": 0,
-                "message": {"role": "assistant", "content": text},
-                "finish_reason": "stop",
+                "message": message,
+                "finish_reason": usage["finish_reason"],
             }],
             "usage": {
                 "prompt_tokens": len(prompt),
-                "completion_tokens": len(text),
-                "total_tokens": len(prompt) + len(text),
+                "completion_tokens": usage["completion_tokens"],
+                "total_tokens": len(prompt) + usage["completion_tokens"],
             },
         })
 
@@ -980,7 +861,8 @@ class Handler(BaseHTTPRequestHandler):
             print(f"  │ {role:<10} {len(text):>5} 字 | {text[:160]}", flush=True)
         print(f"  │ 工具: {len(req.get('tools') or [])} 个 | stream={bool(req.get('stream'))} "
               f"| max_tokens={req.get('max_tokens') or req.get('max_completion_tokens')}", flush=True)
-        print(f"  │ 拼出提示词（{turns} 轮 / {len(prompt)} 字）：{prompt.replace(chr(10), '⏎')}", flush=True)
+        readable = display_prompt(prompt).replace("\n", "⏎")
+        print(f"  │ 拼出提示词（{turns} 轮 / {len(prompt)} token）：{readable}", flush=True)
         print("  └────────────────────────────────────────────────", flush=True)
 
 
@@ -1040,7 +922,7 @@ def main():
     ap.add_argument("--max-chars-cap", type=int, default=600,
                     help="单次生成字符数的硬上限（客户端要再多也不给）")
     ap.add_argument("--no-stop-on-user", action="store_true",
-                    help="不在生成出「用户：」时停止")
+                    help="旧字符模型不按生成的下一轮中文前缀停止，专用结束符始终有效")
     ap.add_argument("--reject-tools", action="store_true",
                     help="带 tools 的请求直接返回 400（默认是忽略 tools 并正常回答）")
     ap.add_argument("--debug", action="store_true",
@@ -1096,7 +978,7 @@ def main():
 
     if not reg and not OPENAI_MODELS and not CLI_MODELS:
         print("[错误] 没有任何配置能对应到现成的权重，也没有可用的 OpenAI API 或 CLI 模型。")
-        print("       检查 properties\\<名字>.properties 里的 model=，")
+        print("       检查 properties\\train\\<名字>.properties 里的 model=，")
         print("       它应指向 model\\<名字>\\（HF 标准目录）；也可以先训练一个。")
         sys.exit(1)
 

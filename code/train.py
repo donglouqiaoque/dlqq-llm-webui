@@ -6,21 +6,23 @@
 LangGraph 按准备数据、创建模型、续训、评估、区间训练、存档和采样组织执行。
 training_data.py 负责字符表和切词缓存，training_engine.py 负责计算与 Trainer 存档。
 
-数据量再大，内存也只跟 block_size / batch_size 有关，不跟语料大小有关。
+字符流与样本索引按块映射；内存中仅维护窗口边界、洗牌顺序和当前批次。
 
 用法（在工程根目录执行；内部调试用）：
-    python code\\train.py --config properties\\chat_demo.properties
+    python code\\train.py --config properties\\train\\chat_demo.properties
     python code\\train.py data_path=res\\chat_demo         # 必须指定语料目录
 
 吃一整份大语料（txt 或 jsonl 都行，第一次运行会先花些时间切词，之后自动复用 cache）：
     python code\\train.py data_path=res\\my_corpus out_path=model\\firefly ^
-        max_vocab=8000 n_layer=8 n_head=8 n_embd=512 block_size=256 batch_size=32 max_iters=60000
+        max_vocab=8000 n_layer=8 n_head=8 n_embd=512 block_size=512 batch_size=16 max_iters=60000
 
-jsonl 里会自动找问答字段（input/target、Q/A、question/answer、src/tgt …），
-也可以用 q_field= 和 a_field= 显式指定。切词缓存放 cache_dir 下的 training 子目录。
+JSONL 支持 messages 和常用问答字段（input/target、Q/A、question/answer、src/tgt 等），
+也可用 q_field 和 a_field 显式指定。问答自动套用结构化模板，reasoning_content 可选。
+切词缓存放 cache_dir 下的 training 子目录。
 """
 from dataclasses import dataclass
 from functools import lru_cache
+import math
 import os
 import sys
 from typing import TypedDict
@@ -55,30 +57,36 @@ CONFIG = dict(
     seed        = 1337,      # 随机种子，固定后结果可复现
     out_path    = "model/mymodel",      # 标准 HF 模型目录；配置里的 model= 会覆盖它
     # ---- 大语料相关 ----
-    max_vocab   = 8000,      # 词表上限：只保留最常出现的前 N 个字符
-    val_frac    = 0.05,      # 从语料尾部切这个比例做验证集
+    max_vocab   = 8000,      # 高频字符和对话专用标记的总上限
+    val_frac    = 0.05,      # 以问题或正文为分组键确定留出集
+    qa_ratio_start = 0.20,   # 混合语料开头抽问答批次的概率
+    qa_ratio_end = 0.80,     # 混合语料收尾抽问答批次的概率
+    qa_ramp_start = 0.60,    # 开始调整概率的训练进度，剩余时间一半过渡、一半保持
+    qa_focus_kinds = "",     # 优先问答的 kind，逗号分隔，空值表示所有问答同等处理
+    qa_focus_ratio = 0.80,   # 优先类型占问答批次的比例
     cache_dir   = ".cache",          # 切词缓存根目录，每组保存到 training/<指纹>/
     prompt      = "",        # 训练结束采样用的开头；留空则自动挑
     # ---- 语料格式 ----
     data_format = "auto",    # auto / txt / jsonl；auto 按扩展名和文件开头判断
     q_field     = "",        # jsonl 里「问」的字段名；留空自动推断
     a_field     = "",        # jsonl 里「答」的字段名；留空自动推断
-    chat_mode   = True,      # 语料是「用户：…／助手：…」问答格式；纯续写模型（诗词）设 False
+    chat_mode   = True,      # 生成时使用模型的对话模板，纯续写模型（诗词）设 False
     # ---- 对话参数（存进模型文件，chat.py / http_server 按模型取用）----
     chat_temperature = 0.8,  # 采样温度：越大越发散，越小越保守
     chat_top_k       = 40,   # 只从概率最高的 K 个里采样；0 = 不截断
-    chat_max_new     = 180,  # 一次最多生成多少字
+    chat_repeat_penalty = 1.0,  # 最近生成字符的重复惩罚，1 表示关闭
+    chat_max_new     = 180,  # 一次生成的 token 总数，含可选思考和结构标记
     # ---- 训练调度（长训练必需）----
     grad_accum      = 1,        # 梯度累积步数：显存不够时用它凑等效 batch
     warmup_iters    = 0,        # 学习率线性预热多少步
     lr_decay        = "cosine", # cosine = 余弦退火到 min_lr_frac；none = 恒定
     min_lr_frac     = 0.1,      # 退火终点 = lr * 这个比例
     grad_checkpoint = False,    # 梯度检查点：省显存，慢约 20-30%
-    resume          = False,    # True = 从 out_path 续训（要有 iter；优化器状态可选）
+    resume          = False,    # True = 仅从本次从零训练的完整 checkpoint 续训
     save_every      = 0,        # 每 N 步强制存一次盘（0 = 只在验证变好时存）
     keep_best_checkpoints = 1,  # 保留最近 N 个“验证变好”的 checkpoint；0 = 不保留，-1 = 不限制
     keep_forced_checkpoints = 1, # 保留最近 N 个强制保存的 checkpoint；0 = 不保留，-1 = 不限制
-    save_dtype      = "fp32",   # fp32 / fp16 / bf16 —— 只影响权重文件
+    save_dtype      = "fp32",   # fp32 / fp16 / bf16 —— 只影响最佳模型导出
 )
 
 # ------------------------------------------------------------------
@@ -137,6 +145,9 @@ def load_settings(argv):
         props = common.load_properties(path)
         if not props:
             raise ValueError(f"配置文件为空或读不到：{path}")
+        if "base_model" in props or "output_name" in props:
+            raise ValueError("该文件是微调配置，请使用微调页或 code/finetune.py")
+        props.pop("resume", None)  # 只认本次启动参数，配置文件永远不能要求加载权重。
         ignored = common.apply_properties(config, props, root=ROOT)
         print(f"[配置] 已加载 {os.path.basename(path)}"
               + (f"（忽略 {', '.join(sorted(ignored))}）" if ignored else ""))
@@ -150,9 +161,47 @@ def load_settings(argv):
             print(f"[警告] 配置项 {key}={value!r} 类型不对，忽略")
             continue
         print(f"[覆盖] {key} = {config[key]}")
-    if config["eval_interval"] <= 0 or config["max_iters"] < 0 or config["save_every"] < 0:
-        raise ValueError("eval_interval 必须为正数，max_iters 和 save_every 不能为负数")
+    validate_settings(config)
     return config, parent_pid, check_only
+
+
+def validate_settings(config):
+    """只校验参数，不扫描语料、不打开模型。"""
+    for key in ("n_layer", "n_head", "n_embd", "batch_size", "grad_accum", "max_iters",
+                "eval_interval", "eval_iters", "lr", "grad_clip", "chat_max_new"):
+        if config[key] <= 0:
+            raise ValueError(f"{key} 必须为正数")
+    for key in ("seed", "save_every", "warmup_iters", "weight_decay", "chat_top_k", "chat_temperature"):
+        if config[key] < 0:
+            raise ValueError(f"{key} 不得为负数")
+    for key, value in config.items():
+        if type(value) is float and not math.isfinite(value):
+            raise ValueError(f"{key} 必须是有限数")
+    if config["block_size"] < 16 or config["n_embd"] % config["n_head"]:
+        raise ValueError("block_size 不得小于 16，且 n_embd 必须能被 n_head 整除")
+    if config["max_vocab"] and not 8 <= config["max_vocab"] <= 65536:
+        raise ValueError("max_vocab 必须为 0（不限，最多 65,536）或 8 到 65,536")
+    if bool(config["q_field"]) != bool(config["a_field"]) or config["data_format"] not in ("auto", "txt", "jsonl"):
+        raise ValueError("q_field 和 a_field 需要成对填写，data_format 只能是 auto、txt 或 jsonl")
+    if not 0 < config["val_frac"] < 1 or not 0 < config["qa_focus_ratio"] < 1:
+        raise ValueError("val_frac 和 qa_focus_ratio 必须大于 0、小于 1")
+    if not 0 <= config["qa_ramp_start"] < 1 or not 0 <= config["dropout"] < 1:
+        raise ValueError("qa_ramp_start 和 dropout 必须在 [0, 1) 内")
+    for key in ("qa_ratio_start", "qa_ratio_end", "min_lr_frac"):
+        if not 0 <= config[key] <= 1:
+            raise ValueError(f"{key} 必须在 [0, 1] 内")
+    if config["chat_repeat_penalty"] < 1 or config["lr_decay"] not in ("none", "cosine"):
+        raise ValueError("chat_repeat_penalty 至少为 1，lr_decay 只能是 none 或 cosine")
+    if config["save_dtype"] not in ("fp32", "fp16", "bf16"):
+        raise ValueError("save_dtype 只能是 fp32、fp16 或 bf16")
+    # 训练只向项目的一级字符模型目录写入，不能与微调结果共用输出目录。
+    out = os.path.abspath(common.resolve_path(ROOT, config["out_path"]))
+    name = os.path.basename(out)
+    if (os.path.normcase(os.path.dirname(out)) != os.path.normcase(os.path.join(ROOT, "model"))
+            or name.casefold() == "finetune" or name.startswith(".") or name.endswith((" ", "."))
+            or any(c in name for c in ':*?"<>|') or getattr(os.path, "isreserved", lambda _: False)(name)):
+        raise ValueError("从零训练的输出目录必须为 model/<模型名>，不能使用微调目录")
+    config["out_path"] = os.path.join("model", name)
 
 
 @dataclass(frozen=True)
@@ -188,9 +237,7 @@ def _resume(state: TrainingState, runtime: Runtime[TrainingJob]):
 
 
 def _next(state: TrainingState, runtime: Runtime[TrainingJob]):
-    if state["step"] > runtime.context.maximum:
-        return "sample"
-    return "evaluate" if state["step"] % runtime.context.interval == 0 else "train"
+    return "sample" if state["step"] >= runtime.context.maximum else "train"
 
 
 def _evaluate(state: TrainingState, runtime: Runtime[TrainingJob]):
@@ -210,19 +257,25 @@ def _report(state: TrainingState, runtime: Runtime[TrainingJob]):
 
 
 def _train(state: TrainingState, runtime: Runtime[TrainingJob]):
-    # 下次评估发生在对应步更新之前，定时存档发生在对应步更新之后。首步不做定时存档。
+    # step 是已完成的参数更新次数，所有存档都在更新之后，最后一步也评估。
     job, start = runtime.context, state["step"]
-    stop = min(job.maximum + 1, (start // job.interval + 1) * job.interval)
+    stop = min(job.maximum, (start // job.interval + 1) * job.interval)
     if job.save_every:
-        multiple = max(1, (start + job.save_every - 1) // job.save_every)
-        stop = min(stop, multiple * job.save_every + 1)
+        stop = min(stop, (start // job.save_every + 1) * job.save_every)
     job.engine.train_block(start, stop)
     return {"step": stop}
 
 
 def _after_block(state: TrainingState, runtime: Runtime[TrainingJob]):
-    last, period = state["step"] - 1, runtime.context.save_every
-    if period and last > 0 and last % period == 0:
+    job, step = runtime.context, state["step"]
+    if step == job.maximum or step % job.interval == 0 or not state["saved"]:
+        return "evaluate"
+    return "forced"
+
+
+def _after_report(state: TrainingState, runtime: Runtime[TrainingJob]):
+    every = runtime.context.save_every
+    if every and state["step"] % every == 0 and not state["improved"]:
         return "forced"
     return _next(state, runtime)
 
@@ -237,27 +290,21 @@ def _sample(state: TrainingState, runtime: Runtime[TrainingJob]):
     return {}
 
 
-def _final(state: TrainingState, runtime: Runtime[TrainingJob]):
-    runtime.context.engine.save(state["step"], state["best"], "best")
-    return {"saved": True}
-
-
 @lru_cache(maxsize=1)
 def training_graph():
     graph = StateGraph(TrainingState, context_schema=TrainingJob)
     graph.add_sequence([("prepare", _prepare), ("initialize", _initialize), ("resume", _resume)])
     for name, node in (("evaluate", _evaluate), ("best", _best), ("report", _report),
-                       ("train", _train), ("forced", _forced), ("sample", _sample), ("final", _final)):
+                       ("train", _train), ("forced", _forced), ("sample", _sample)):
         graph.add_node(name, node)
     graph.add_edge(START, "prepare")
     for name in ("resume", "forced"):
-        graph.add_conditional_edges(name, _next, ["evaluate", "train", "sample"])
+        graph.add_conditional_edges(name, _next, ["train", "sample"])
     graph.add_conditional_edges("evaluate", lambda s: "best" if s["improved"] else "report", ["best", "report"])
     graph.add_edge("best", "report")
-    graph.add_edge("report", "train")
-    graph.add_conditional_edges("train", _after_block, ["evaluate", "train", "forced", "sample"])
-    graph.add_conditional_edges("sample", lambda s: END if s["saved"] else "final", [END, "final"])
-    graph.add_edge("final", END)
+    graph.add_conditional_edges("report", _after_report, ["train", "forced", "sample"])
+    graph.add_conditional_edges("train", _after_block, ["evaluate", "forced"])
+    graph.add_edge("sample", END)
     return graph.compile(name="dlqq_training", checkpointer=False)
 
 
@@ -282,7 +329,9 @@ def main(argv):
         training_graph()
         print("[配置] 关键参数：")
         for key in ("data_path", "out_path", "n_layer", "n_head", "n_embd", "block_size",
-                    "batch_size", "max_iters", "max_vocab", "val_frac", "resume", "cache_dir"):
+                    "batch_size", "max_iters", "max_vocab", "val_frac", "qa_ratio_start",
+                    "qa_ratio_end", "qa_ramp_start", "qa_focus_kinds", "qa_focus_ratio",
+                    "chat_repeat_penalty", "resume", "cache_dir"):
             print(f"        {key} = {config[key]}")
         return 0
     if parent_pid:

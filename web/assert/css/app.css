@@ -43,6 +43,108 @@
             background:var(--panel); border:1px solid var(--line);
             border-radius:0 10px 10px 10px; padding:16px; }
   section.on { display:flex; }
+  /* 训练、微调共用参数栏和监控栏，长路径不能撑开整个页面。 */
+  :is(#train, #finetune) { overflow:auto; }
+  :is(#train, #finetune) [hidden] { display:none; }
+  :is(#train, #finetune) button { white-space:nowrap; }
+  #trainCfg, #ftConfig { width:min(255px,100%); min-width:0; }
+  .ft-actions, .ft-inline, .ft-head { display:flex; align-items:center; gap:8px; min-width:0; }
+  .ft-actions { margin-left:auto; flex-wrap:wrap; }
+  .ft-layout { display:grid; grid-template-columns:minmax(360px, 38%) minmax(0, 1fr);
+               gap:18px; min-height:0; flex:1; }
+  #trainForm, #ftForm { min-width:0; min-height:0; overflow:auto; padding-right:6px; scrollbar-width:thin; }
+  #trainFields, #ftFields { min-width:0; padding:0; margin:0; border:0; }
+  .ft-group { margin-bottom:12px; border:1px solid var(--line); border-radius:10px;
+              background:var(--bg); padding:14px; }
+  .ft-group:last-child { margin-bottom:0; }
+  .ft-head { justify-content:space-between; min-height:24px; }
+  .ft-group .ft-head, .ft-group[open] summary { margin-bottom:12px; }
+  .ft-group summary { cursor:pointer; font-weight:600; }
+  .ft-group select, .ft-group input:not([type=checkbox]) { width:100%; min-width:0; }
+  .ft-group select#ftSource { width:auto; max-width:70%; }
+  .ft-group :is(select,input,button):focus-visible, .ft-toolbar :focus-visible {
+    outline:2px solid var(--accent); outline-offset:1px; }
+  .ft-group > label { display:block; margin:10px 0 4px; }
+  .ft-hint, #trainNotice, #ftNotice, #ftDirty { color:var(--muted); font-size:12px; line-height:1.6; overflow-wrap:anywhere; }
+  .ft-group p { margin:6px 0 0; }
+  .ft-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px 12px; }
+  .ft-grid label { display:grid; grid-template-columns:minmax(0,1fr); gap:4px; align-content:end; }
+  .ft-grid label.ft-check { display:flex; gap:6px; align-items:center; margin-top:20px; }
+  .ft-check input { accent-color:var(--accent); }
+  .ft-monitor { display:flex; flex-direction:column; min-height:0; min-width:0; gap:10px; }
+  :is(#trainState, #ftState) { display:flex; align-items:center; gap:8px; overflow-wrap:anywhere; }
+  :is(#trainState, #ftState)::before { content:""; flex:none; width:8px; height:8px; background:var(--muted); border-radius:50%; }
+  :is(#trainState, #ftState)[data-status=running]::before { background:var(--accent); }
+  :is(#trainState, #ftState)[data-status=success]::before { background:var(--ok); }
+  :is(#trainState, #ftState)[data-status=error]::before { background:var(--err); }
+  .ft-stats { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); border:1px solid var(--line);
+              border-radius:10px; background:var(--bg); padding:11px 0; }
+  .ft-stats > div { padding:0 14px; color:var(--muted); font-size:12px; }
+  .ft-stats > div + div { border-left:1px solid var(--line); }
+  .ft-stats strong { display:block; color:var(--fg); font-size:17px; font-variant-numeric:tabular-nums;
+                     overflow:hidden; text-overflow:ellipsis; }
+  #ftNotice, #trainNotice { white-space:pre-line; max-height:9em; overflow:auto; }
+  .ft-monitor [data-type=error], #trainForm [data-type=error] { color:var(--err); }
+  .ft-monitor [data-type=ok] { color:var(--ok); }
+  #ftLogName, #trainLogName { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .ft-monitor .ft-head strong { flex-shrink:0; max-width:70%; }
+  .ft-monitor .xterm-log { min-height:160px; }
+
+  #trainLayout.wide { grid-template-columns:minmax(0,1fr); }
+  #trainForm .ft-head { flex-wrap:wrap; }
+  #trainDescription { margin:-4px 0 10px; }
+  #trainDirty:not(:empty), #trainRetention[data-type=warn] { color:var(--warn); }
+  #trainHint { margin:0; }
+  #trainMonitor { gap:9px; }
+  #trainMonitor > :not(.xterm-log) { flex-shrink:0; }
+  #trainMonitor .ft-stats { grid-template-columns:minmax(0,1.45fr) repeat(2,minmax(0,1fr)); }
+  #trainMonitor .ft-stats strong { overflow-wrap:anywhere; }
+  #trainNotice:empty { display:none; }
+  #trainLogName { margin-right:auto; min-width:0; }
+  #trainToggleForm { font-size:12px; padding:3px 8px; }
+  #trainProgressBox { display:flex; align-items:center; gap:10px; }
+  #trainProgress { flex:1; min-width:0; height:6px; border:0; border-radius:6px; overflow:hidden;
+                   appearance:none; accent-color:var(--accent); background:var(--line); }
+  #trainProgress::-webkit-progress-bar { background:var(--line); }
+  #trainProgress::-webkit-progress-value { background:var(--accent); border-radius:6px; }
+  #trainProgress::-moz-progress-bar { background:var(--accent); }
+  #trainPercent, #trainMetrics, .train-plot { font-variant-numeric:tabular-nums; }
+  #trainMetrics { margin-top:-4px; }
+  #trainCurve { padding:8px 12px; border:1px solid var(--line); border-radius:10px; background:var(--bg); }
+  #trainCurve summary { cursor:pointer; font-size:13px; }
+  #trainCurve summary:focus-visible, #trainMonitor button:focus-visible, #trainForm summary:focus-visible {
+    outline:2px solid var(--accent); outline-offset:2px; border-radius:4px; }
+  .train-series { color:var(--muted); font-size:12px; margin-left:16px; white-space:nowrap; }
+  .train-series::before { content:""; display:inline-block; width:14px; border-top:2px solid var(--accent);
+                          vertical-align:middle; margin-right:5px; }
+  .train-series.validation::before { border-color:var(--ok); border-top-style:dashed; }
+  .train-plot { display:flex; gap:10px; margin:8px 2px 3px; }
+  .train-plot > div { display:flex; flex-direction:column; justify-content:space-between; text-align:right; }
+  .train-plot svg { min-width:0; flex:1; height:clamp(60px,10vh,124px); overflow:visible; }
+  .train-plot polyline { fill:none; stroke-width:2; stroke-linejoin:round; vector-effect:non-scaling-stroke; }
+  #trainValLine { stroke-dasharray:5 3; }
+  #trainRange { text-align:right; }
+  @media (max-height:740px) {
+    #trainMonitor { gap:6px; }
+    #trainMonitor .ft-stats { padding:6px 0; }
+  }
+  @media (max-width:900px), (max-height:570px) {
+    .ft-layout { display:flex; flex-direction:column; flex:none; }
+    #trainForm, #ftForm { overflow:visible; padding:0; }
+    .ft-monitor { min-height:440px; }
+    .ft-actions { margin-left:0; }
+  }
+  @media (max-width:530px) {
+    .ft-stats > div { padding:0 7px; }
+    .ft-stats strong { font-size:14px; }
+    .ft-group { padding:10px; }
+    .ft-inline { flex-wrap:wrap; }
+    .ft-inline > :first-child { flex:1 1 130px; }
+    .ft-grid { gap:8px; }
+    #trainMonitor .ft-head strong { flex-shrink:1; }
+    #trainToggleForm { flex:none; }
+  }
+
   .cache-title strong { font-size:16px; }
   #cacheRefresh, .cache-policy-bottom button { margin-left:auto; }
   .cache-scroll { overflow:auto; min-height:0; padding-right:5px; }
