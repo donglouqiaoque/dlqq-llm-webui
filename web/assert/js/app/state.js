@@ -87,6 +87,7 @@ let FT_CONFIGS = [], FT_DEFAULTS = {};
 let CHAT_CONFIGS = [];               // 本地 + 仅对话 Ollama 模型
 let SERVICE_CONFIGS = [];            // 本地 + API + CLI + 全部 Ollama 模型（含 embedding）
 let MCP_SERVERS = [];                // MCP 服务器配置
+let MCP_DEFAULTS = {};               // dlqq-mcp 切换传输时的表单预设
 let MCP_STATUS = {};                 // 启动时/手动检测结果
 let MCP_EDIT_ID = '';
 let MCP_TOOLS = [];
@@ -107,6 +108,7 @@ let API_MODEL_SELECTED = null;
 let API_MODEL_OVERRIDES = {};
 let AGENT_MODELS = [];
 let AGENT_SERVERS = [];
+let AGENT_DISABLED_SERVERS = new Set(); // 暂时禁用的服务器保留会话勾选，不能发起调用
 let AGENT_LOCAL_TOOLS = [];
 let AGENT_TOOLS = [];
 let AGENT_TOOL_SERVER = '';

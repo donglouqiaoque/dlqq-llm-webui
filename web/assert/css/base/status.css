@@ -40,7 +40,15 @@
     box-sizing:border-box; }
   #mcp .envfield select {
     width:220px; max-width:100%; min-width:0; flex:0 1 220px; }
-  .mcp-http { display:none; }
+  #btnMcpEnabled { display:inline-flex; align-items:center; gap:7px; color:var(--muted); }
+  #btnMcpEnabled::before { content:""; width:26px; height:15px; border-radius:12px;
+    background:radial-gradient(circle at 8px 50%,white 5px,transparent 5.5px) var(--muted); }
+  #btnMcpEnabled[aria-checked="true"] { color:var(--ok); border-color:var(--ok); }
+  #btnMcpEnabled[aria-checked="true"]::before {
+    background:radial-gradient(circle at 18px 50%,white 5px,transparent 5.5px) var(--ok); }
+  #mcpHttpPreset { border:1px solid var(--line); border-radius:8px; padding:9px 12px; min-width:0; }
+  #mcpHttpPreset .envfield { margin-top:6px; }
+  #mcpHttpCommand { flex:1 1 260px; padding:6px 0; font:12px/1.5 Consolas,monospace; user-select:all; }
   .ollama-url { width:min(360px,32vw); min-width:200px; font-family:Consolas, monospace;
                 font-size:12px; }
   .torch-driver { display:inline-flex; align-items:center; gap:5px; }

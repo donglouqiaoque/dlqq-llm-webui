@@ -78,7 +78,9 @@ async function saveAgentState(state) {
     servers: enabledServers,
     tools: flatTools,
     mcp_enabled: state.mcpEnabled !== false,
-    mcp_servers: enabledServers,
+    // 保存会话选择时保留全局暂停的服务器。实际发送只使用 enabledServers。
+    mcp_servers: Object.keys(mcp).filter(sid => mcp[sid]?.enabled &&
+      (enabledServers.includes(sid) || AGENT_DISABLED_SERVERS.has(sid))),
     mcp_tools: mcpTools,
     mcp_available_tools: mcpAvailableTools,
     local_tools: agentSelectedLocalTools(state),

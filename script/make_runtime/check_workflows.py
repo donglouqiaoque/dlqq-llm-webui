@@ -855,60 +855,217 @@ class MCPChecks(unittest.TestCase):
             obj["message"] = "无法完成"
         return {"content": [], "isError": not obj["success"], "structuredContent": obj}
 
-    def test_builtin_http_and_saved_overrides(self):
-        cfg = webui_mcp.builtin_mcp_server()
-        self.assertEqual(cfg["transport"], "http")
-        self.assertTrue(cfg["managed"])
-        self.assertEqual(cfg["args"].split(), ["--transport", "http", "-json"])
-        self.assertEqual(webui_mcp._normalize_mcp_server(cfg), cfg)
-        previous = {"name": cfg["name"], "id": cfg["id"], "transport": "stdio",
+    def test_builtin_transports_and_saved_overrides(self):
+        with patch("builtins.open", side_effect=FileNotFoundError):
+            stdio, http = webui_mcp.load_mcp_servers()
+            self.assertEqual(webui_mcp.enabled_mcp_servers(), [stdio])
+        self.assertEqual((stdio["id"], stdio["name"], stdio["transport"], stdio["enabled"]),
+                         ("dlqq-mcp-stdio", "dlqq-mcp", "stdio", True))
+        self.assertEqual(http, {"id": "dlqq-mcp-http", "name": "dlqq-mcp-http", "enabled": False,
+                                "transport": "http", "url": "http://127.0.0.1:49129/mcp", "result_format": "json"})
+        self.assertFalse(mcp_client.is_enabled({"id": http["id"]}))
+        self.assertTrue(mcp_client.is_enabled({"id": "third-party"}))
+        defaults = mcp_builtin.form_defaults()
+        self.assertEqual(defaults["url"], http["url"])
+        self.assertIn('"-Dfile.encoding=UTF-8" -jar ', defaults["http_command"])
+        self.assertIn("--transport http --host 127.0.0.1 --port 49129 --path /mcp -json", defaults["http_command"])
+        self.assertTrue(defaults["args"].endswith('" -json'))
+        self.assertEqual(Path(mcp_builtin.expand_runtime(defaults["command"], ROOT)), ROOT / ".runtime/java/bin/java.exe")
+        previous = {"name": stdio["name"], "id": stdio["id"], "transport": "stdio",
                     "args": "-Dfile.encoding=UTF-8 -jar previous/.runtime/dlqq_mcp_server.jar",
                     "command": "previous/.runtime/java/bin/java.exe", "cwd": "previous/.runtime/default_workspace"}
-        for saved, managed in [(previous, True), (dict(previous, managed=False), False),
-                               (dict(previous, args=previous["args"] + " -json"), False),
-                               (dict(previous, name="renamed"), False)]:
+        legacy = dict(previous, transport="http", managed=True, args="--transport http -json")
+        url = "https://example.invalid/custom/mcp"
+        for saved, expected in [(previous, [stdio, http]), (legacy, [stdio, http]),
+                                (dict(legacy, name="custom"), [stdio, dict(http, name="custom")]),
+                                (dict(legacy, url=url), [stdio, dict(http, url=url)]),
+                                (dict(legacy, managed=False, url=url), [stdio, dict(http, url=url)]),
+                                (dict(previous, managed=False), [dict(previous, enabled=True), http]),
+                                (dict(previous, args="custom"), [dict(previous, args="custom", enabled=True), http]),
+                                (dict(previous, name="renamed"), [dict(previous, name="renamed", enabled=True), http])]:
             with patch("builtins.open", mock_open(read_data=json.dumps([saved]))):
-                server, = webui_mcp.load_mcp_servers()
-            self.assertEqual(server["managed"], managed)
-            self.assertEqual(server["transport"], "http" if managed else "stdio")
-        external = webui_mcp._normalize_mcp_server(dict(cfg, managed=False, url="http://example.invalid/mcp"))
-        with patch.object(mcp_builtin, "start") as start:
-            client = mcp_client.HttpMCPClient(external)
-            client.close()
-            start.assert_not_called()
-        self.assertEqual(client.url, external["url"])
-        self.assertNotIn("managed", webui_mcp._normalize_mcp_server(dict(cfg, id="third", url=client.url)))
+                servers = webui_mcp.load_mcp_servers()
+            self.assertEqual(servers, expected)
+            for server in servers:
+                self.assertEqual(webui_mcp._normalize_mcp_server(server), server)
+        with patch("builtins.open", mock_open(read_data='{"version":2,"servers":[]}')):
+            self.assertEqual(webui_mcp.load_mcp_servers(), [])
+        with patch("builtins.open", mock_open(read_data='{')):
+            self.assertEqual(webui_mcp.load_mcp_servers(), [])
+        with self.assertRaises(ValueError):
+            webui_mcp._normalize_mcp_server(dict(stdio, enabled="false"))
+        for bad in ("", "file:///tool", "http://", "http://localhost:70000"):
+            with self.assertRaises(ValueError):
+                webui_mcp._normalize_mcp_server(dict(http, url=bad))
 
-    def test_builtin_process_uses_reported_port_and_owns_only_its_child(self):
-        proc = Mock()
-        proc.poll.return_value = None
-        proc.stdout = StringIO("other log\n[HTTP] MCP server is running: http://localhost:49129/mcp/other\n"
-                               "[HTTP] MCP server is running: http://localhost:51888/mcp/test-key\n")
-        hook = Mock()
-        with (patch.object(mcp_builtin, "_classes", return_value=ROOT / "classes"),
-              patch.object(Path, "mkdir"), patch.object(mcp_builtin.secrets, "token_urlsafe", return_value="test-key"),
-              patch.object(mcp_builtin.subprocess, "Popen", return_value=proc) as start):
-            child, url = mcp_builtin.start(1, hook)
-            self.assertEqual(url, "http://127.0.0.1:51888/mcp/test-key")
-            self.assertIs(child, proc)
-            hook.assert_called_once_with(proc)
-            command = start.call_args.args[0]
-            self.assertIn("-Dcom.sun.net.httpserver.HttpServerProvider=DlqqLoopbackProvider", command)
-            self.assertEqual(command[-5:], ["--transport", "http", "-json", "--path", "/mcp/test-key"])
-            proc.stdout = StringIO("startup failed\n")
-            with self.assertRaisesRegex(OSError, "启动失败"):
-                mcp_builtin.start(1, hook)
-            proc.terminate.assert_called_once()
+    def test_disabled_mcp_never_connects_or_exposes_cached_tools(self):
+        servers = [dict(s, enabled=False) for s in webui_mcp.builtin_mcp_servers()]
+        stale = {s["id"]: {"ok": True, "state": "connected", "tools": [{"name": "old"}]} for s in servers}
+        handler = object.__new__(webui_server.Handler)
+        handler._auth, handler._json, handler._err = Mock(return_value=True), Mock(), Mock()
+        stop = Event()
+        with (patch.dict(webui_mcp.MCP_CLIENTS, clear=True),
+              patch.object(webui_mcp, "MCP_MONITOR_STOP", stop),
+              patch.object(webui_mcp, "open", create=True, side_effect=lambda *a, **kw: StringIO(
+                  json.dumps({"version": 2, "servers": servers}))),
+              patch.object(webui_mcp, "load_mcp_status", return_value=stale),
+              patch.object(webui_mcp, "mcp_update_status"),
+              patch.object(webui_server, "agent_models", return_value=[]),
+              patch.object(webui_mcp.threading, "Thread") as thread,
+              patch.object(mcp_client.subprocess, "Popen") as spawn,
+              patch.object(mcp_client.HttpMCPClient, "_post") as post):
+            webui_mcp.mcp_start_all()
+            with patch.object(stop, "wait", side_effect=[False, True]):
+                webui_mcp.mcp_supervise_loop()
+            status = webui_mcp.detect_mcp_servers()
+            handler.path = "/api/agent/configs"
+            handler.do_GET()
+            self.assertEqual(handler._json.call_args.args[0]["servers"], [])
+            for server in servers:
+                sid = server["id"]
+                self.assertEqual(status[sid]["state"], "disabled")
+                self.assertEqual(status[sid]["tools"], [])
+                self.assertFalse(webui_mcp._mcp_start_reconnect(sid))
+                webui_mcp.mcp_reconnect_worker(sid, server)
+                webui_mcp.mcp_mark_unhealthy(sid, "late disconnect")
+                with self.assertRaisesRegex(mcp_client.MCPError, "禁用"):
+                    mcp_client.client_for(server)
+                with self.assertRaisesRegex(mcp_client.MCPError, "禁用"):
+                    webui_mcp.ensure_mcp_client(server)
+                handler._err.reset_mock()
+                handler._mcp_test({"server": dict(server, enabled=True)})
+                handler._mcp_restart({"id": sid})
+                handler.path = "/api/agent/tools?server=" + sid
+                handler.do_GET()
+                self.assertEqual([call.args[0] for call in handler._err.call_args_list], [409] * 3)
+            self.assertEqual(chat_context._web_tools(), {})
+            with patch.object(qq, "load_qq_config", return_value={}):
+                bot = qq.QQService()
+            with patch.object(bot, "log"):
+                bot.refresh_tools()
+            self.assertEqual((bot._servers, bot._tools), ([], []))
+            with self.assertRaisesRegex(mcp_client.MCPError, "启用"):
+                permissions._client({"dsh/workspace": str(ROOT)})
+            self.assertEqual(webui_mcp.MCP_CLIENTS, {})
+            thread.assert_not_called()
+            spawn.assert_not_called()
+            post.assert_not_called()
+
+    def test_mcp_switch_persists_and_releases_only_its_client(self):
+        stdio, http = webui_mcp.builtin_mcp_servers()
+        sid, hid = stdio["id"], http["id"]
+        stored = {"version": 2, "servers": [stdio, http]}
+        clients = []
+
+        def connect(server, timeout):
+            client = Mock(config=server, server_name=mcp_builtin.SERVER_INFO_NAME)
+            client.alive.return_value = True
+            client.close.side_effect = lambda: setattr(client.alive, "return_value", False)
+            client.list_tools.return_value = [{"name": "dlqq_read_file"}]
+            clients.append(client)
+            return client
+
+        def persist(path, data, indent):
+            self.assertEqual(path, webui_mcp.MCP_CONFIG_FILE)
+            stored.update(data)
+
+        def inline(*, target, args, daemon):
+            return Mock(start=lambda: target(*args))
+
+        def switch(server_id, enabled):
+            handler._body = Mock(return_value={"id": server_id, "enabled": enabled})
+            handler._dispatch_post("/api/mcp/enabled", {})
+            handler._err.assert_not_called()
+            self.assertIs(handler._json.call_args.args[0]["server"]["enabled"], enabled)
+            self.assertIs(webui_mcp.find_mcp_server(server_id)["enabled"], enabled)
+
+        handler = object.__new__(webui_server.Handler)
+        handler._json, handler._err = Mock(), Mock()
+        meta = {"dsh/workspace": str(ROOT)}
+        with (patch.dict(webui_mcp.MCP_CLIENTS, clear=True),
+              patch.object(webui_mcp, "MCP_MONITOR_STOP", Event()),
+              patch.object(webui_mcp, "open", create=True, side_effect=lambda *a, **kw: StringIO(json.dumps(stored))),
+              patch.object(webui_mcp.cache_layout, "atomic_json", side_effect=persist),
+              patch.object(webui_mcp, "load_mcp_status", return_value={}),
+              patch.object(webui_mcp, "mcp_update_status"),
+              patch.object(webui_mcp.threading, "Thread", side_effect=inline),
+              patch.object(mcp_client, "client_for", side_effect=connect)):
+            webui_mcp.mcp_start_all()
+            self.assertEqual([c.config for c in clients], [stdio])
+            tools = catalog.ToolCatalog([stdio], {"dlqq_read_file"}, [], meta, {})
+            self.assertTrue(tools.routes)
+            switch(hid, True)
+            self.assertIs(permissions._client(meta), clients[0])
+            self.assertEqual(len(clients), 2)
+            switch(sid, False)
+            clients[0].close.assert_called_once()
+            clients[1].close.assert_not_called()
+            tools.refresh()
+            self.assertFalse(tools.routes)
+            self.assertIs(permissions._client(meta), clients[1])
+            switch(hid, False)
+            clients[1].close.assert_called_once()
+            self.assertEqual(webui_mcp.enabled_mcp_servers(), [])
+            with self.assertRaises(mcp_client.MCPError):
+                webui_mcp.ensure_mcp_client(stdio)
+            webui_mcp.mcp_reconnect_worker(hid, dict(http, enabled=True))
+            self.assertEqual(len(clients), 2)
+            switch(sid, True)
+            self.assertEqual([c.config["transport"] for c in clients], ["stdio", "http", "stdio"])
+            self.assertEqual(stored["servers"], [stdio, http])
+            webui_mcp.mcp_stop_all()
+
+    def test_stdio_exit_wakes_waiting_calls(self):
+        client = mcp_client.StdioMCPClient(mcp_builtin.stdio_config())
+        client.proc = Mock(stdout=[])
+        waiter = [Event(), None]
+        client._pending[1] = waiter
+        client._read_stdout()
+        self.assertTrue(waiter[0].is_set())
+        self.assertIn("已退出", waiter[1]["error"]["message"])
+        self.assertFalse(client._pending)
+
+    def test_only_stdio_owns_a_child_process(self):
+        cfg = dict(mcp_builtin.http_config(), enabled=True)
+        with (patch.object(mcp_client.subprocess, "Popen") as spawn,
+              patch.object(mcp_client, "_process_hook") as hook,
+              patch.object(mcp_client.HttpMCPClient, "initialize") as init,
+              patch.object(mcp_client.StdioMCPClient, "initialize"),
+              patch.object(mcp_client.threading, "Thread")):
+            with self.assertRaisesRegex(mcp_client.MCPError, "dlqq-mcp-server"):
+                mcp_client.client_for(cfg)
+            external = dict(cfg, url="https://example.invalid/mcp", command="ignored", managed=True)
+            for transport in ("http", " HTTP ", ""):
+                client = mcp_client.client_for(dict(external, transport=transport))
+                self.assertEqual(client.url, external["url"])
+                self.assertFalse(hasattr(client, "proc"))
+                client.close()
+            init.side_effect = OSError("offline")
+            with self.assertRaisesRegex(OSError, "offline"):
+                mcp_client.client_for(cfg)
+            with self.assertRaises(mcp_client.MCPError):
+                mcp_client.client_for(dict(external, url=""))
+            spawn.assert_not_called()
+            hook.assert_not_called()
+            spawn.return_value.poll.return_value = None
+            root = ROOT / "with spaces"
+            with patch.object(common, "find_root", return_value=str(root)):
+                stdio = mcp_client.client_for(mcp_builtin.stdio_config())
+            self.assertEqual(spawn.call_args.args[0], [str(root / ".runtime/java/bin/java.exe"),
+                             "-Dfile.encoding=UTF-8", "-jar", str(root / ".runtime/dlqq_mcp_server.jar"), "-json"])
+            self.assertEqual(spawn.call_args.kwargs["cwd"], str(root / ".runtime/default_workspace"))
+            hook.assert_called_once_with(spawn.return_value)
+            stdio.close()
+            spawn.return_value.terminate.assert_called_once()
 
     def test_http_handshake_headers_session_workspace_and_close(self):
-        cfg = webui_mcp.builtin_mcp_server()
-        proc = Mock()
-        proc.poll.return_value = None
+        cfg = dict(mcp_builtin.http_config(), enabled=True)
         name = "dlqq_read_file"
         answer = self.response(name, {"content": "原文"})
         requests = []
 
         def post(request, timeout):
+            self.assertEqual(request.full_url, cfg["url"])
             rpc = json.loads(request.data)
             requests.append(rpc)
             if rpc["method"] == "initialize":
@@ -923,7 +1080,7 @@ class MCPChecks(unittest.TestCase):
 
         opener = Mock()
         opener.open.side_effect = post
-        with (patch.object(mcp_builtin, "start", return_value=(proc, "http://127.0.0.1:12345/mcp/test")),
+        with (patch.object(mcp_client.subprocess, "Popen") as spawn,
               patch.object(mcp_client, "build_opener", return_value=opener) as factory):
             client = mcp_client.client_for(cfg)
             self.assertEqual(factory.call_args.args[0].proxies, {})
@@ -936,18 +1093,233 @@ class MCPChecks(unittest.TestCase):
             self.assertEqual(requests[-1]["params"]["_meta"], meta)
             client.close()
             self.assertFalse(client.alive())
-            proc.terminate.assert_called_once()
+            spawn.assert_not_called()
+
+    def test_http_reconnects_after_each_disconnect_without_replaying_calls(self):
+        cfg = dict(mcp_builtin.http_config(), enabled=True)
+        sid, tool = cfg["id"], chat_context.CHAT_WEB_FETCH_TOOL
+        stopping, methods, sessions = Event(), [], []
+        online = False
+        expired = set()
+
+        def post(request, timeout):
+            rpc = json.loads(request.data)
+            method = rpc["method"]
+            methods.append(method)
+            self.assertEqual(request.full_url, cfg["url"])
+            if not online:
+                raise ConnectionResetError("offline")
+            if request.get_header("Mcp-session-id") in expired:
+                raise mcp_client.HTTPError(request.full_url, 404, "Session expired", {}, BytesIO(b"expired"))
+            if method == "initialize":
+                self.assertIsNone(request.get_header("Mcp-session-id"))
+                sessions.append(f"session-{len(sessions) + 1}")
+                data = {"serverInfo": {"name": mcp_builtin.SERVER_INFO_NAME}, "protocolVersion": "2025-11-25"}
+            else:
+                self.assertEqual(request.get_header("Mcp-session-id"), sessions[-1])
+                data = {"tools": [{"name": tool}, {"name": sessions[-1]}]} if method == "tools/list" else {}
+                if method == "tools/call":
+                    data = self.response(tool, {"content": sessions[-1]})
+            reply = BytesIO(json.dumps({"id": rpc["id"], "result": data}).encode() if "id" in rpc else b"")
+            reply.headers = {"Content-Type": "application/json", "Mcp-Session-Id": sessions[-1]}
+            return reply
+
+        def tick(now):
+            clock.return_value = now
+            with patch.object(stopping, "wait", side_effect=[False, True]):
+                webui_mcp.mcp_supervise_loop()
+
+        def inline(*, target, args, daemon):
+            return Mock(start=lambda: target(*args))
+
+        opener = Mock()
+        opener.open.side_effect = post
+        with (patch.dict(webui_mcp.MCP_CLIENTS, clear=True),
+              patch.object(webui_mcp, "MCP_MONITOR_STOP", stopping),
+              patch.object(webui_mcp, "load_mcp_servers", return_value=[cfg]),
+              patch.object(webui_mcp, "mcp_update_status") as status,
+              patch.object(webui_server, "mcp_update_status"),
+              patch.object(webui_mcp.threading, "Thread", side_effect=inline),
+              patch.object(webui_mcp.time, "time", return_value=100.0) as clock,
+              patch.object(mcp_client, "build_opener", return_value=opener),
+              patch.object(mcp_client.subprocess, "Popen") as spawn):
+            # WebUI 先启动，服务稍后上线，不需要手动点重连。
+            webui_mcp.mcp_start_all()
+            self.assertEqual(status.call_args.kwargs["state"], "reconnecting")
+            self.assertEqual(sessions, [])
+            online = True
+            tick(100.5)
+            self.assertEqual(status.call_args.kwargs["state"], "connected")
+            self.assertEqual(sessions, ["session-1"])
+            initial = webui_mcp.ensure_mcp_client(cfg)
+            self.assertEqual(initial.session_id, "session-1")
+            tools = catalog.ToolCatalog([cfg], {tool}, [], permissions.agent_meta("s", WORKSPACE), {})
+            chat = chat_context.ChatContext([], [], {tool: initial}, [], "s")
+
+            # 空闲探测遇到断线，首次重连仍失败。其他会话不应绕开重试计时。
+            online = False
+            tick(103)
+            self.assertEqual(status.call_args.kwargs["state"], "reconnecting")
+            self.assertFalse(initial.alive())
+            with self.assertRaisesRegex(mcp_client.MCPError, "offline"):
+                webui_mcp.ensure_mcp_client(cfg)
+            online = True
+            tick(103.4)
+            self.assertEqual(len(sessions), 1)
+            tick(103.5)
+            second = webui_mcp.ensure_mcp_client(cfg)
+            self.assertEqual(second.session_id, "session-2")
+            self.assertEqual(status.call_args.kwargs["tools"][-1]["name"], "session-2")
+            tools.refresh()
+            self.assertIs(tools.clients[sid], second)
+            with patch.object(chat_context, "_default_workspace_dir", return_value=WORKSPACE["path"]):
+                message = chat.execute(llm_tools.ToolRequest("chat", tool, {}, 0))
+            self.assertEqual(json.loads(message.content)["data"]["content"], "session-2")
+
+            # 运行中的调用断线，重连只刷新工具目录，不重发这次调用。
+            online = False
+            with self.assertRaisesRegex(mcp_client.MCPError, "offline"):
+                second.call_tool(tool)
+            online = True
+            tick(104)
+            third = webui_mcp.ensure_mcp_client(cfg)
+            self.assertEqual(third.session_id, "session-3")
+            self.assertEqual(status.call_args.kwargs["state"], "connected")
+            self.assertEqual(status.call_args.kwargs["attempts"], 0)
+            self.assertEqual(status.call_args.kwargs["tools"][-1]["name"], "session-3")
+            self.assertEqual(methods.count("tools/call"), 2)
+
+            # 服务恢复后拒绝旧会话 ID，不等下次空闲探测就能重新握手。
+            expired.add(third.session_id)
+            with self.assertRaisesRegex(mcp_client.MCPError, "404"):
+                third.call_tool(tool)
+            self.assertFalse(third.alive())
+            tick(104.5)
+            fourth = webui_mcp.ensure_mcp_client(cfg)
+            self.assertEqual(fourth.session_id, "session-4")
+            self.assertEqual(status.call_args.kwargs["tools"][-1]["name"], "session-4")
+            self.assertEqual(methods.count("tools/call"), 3)
+
+            handler = object.__new__(webui_server.Handler)
+            handler._json = Mock()
+            handler._mcp_restart({"id": sid})
+            self.assertFalse(fourth.alive())
+            self.assertEqual(handler._json.call_args.args[0]["tools"][-1]["name"], "session-5")
+            webui_mcp.mcp_stop_all()
+            self.assertFalse(webui_mcp._mcp_start_reconnect(sid, cfg))
+            self.assertEqual(len(sessions), 5)
+            spawn.assert_not_called()
+
+    def test_http_shared_handshake_does_not_block_other_servers(self):
+        cfg = dict(mcp_builtin.http_config(), enabled=True)
+        other = dict(cfg, id="other", url="http://example.invalid/mcp")
+        started, resume = Event(), Event()
+
+        def connect(server, timeout):
+            if server == cfg:
+                started.set()
+                if not resume.wait(5):
+                    raise TimeoutError("pending handshake")
+            return Mock()
+
+        with (patch.dict(webui_mcp.MCP_CLIENTS, clear=True),
+              patch.object(webui_mcp, "MCP_MONITOR_STOP", Event()),
+              patch.object(webui_mcp, "load_mcp_servers", return_value=[cfg, other]),
+              patch.object(mcp_client, "client_for", side_effect=connect) as factory,
+              ThreadPoolExecutor(max_workers=3) as pool):
+            first = pool.submit(webui_mcp.ensure_mcp_client, cfg)
+            try:
+                self.assertTrue(started.wait(2))
+                second = pool.submit(webui_mcp.ensure_mcp_client, cfg)
+                available = pool.submit(webui_mcp.ensure_mcp_client, other).result(timeout=2)
+                self.assertIs(available, webui_mcp.mcp_entry(other["id"])["client"])
+            finally:
+                resume.set()
+            self.assertIs(first.result(timeout=2), second.result(timeout=2))
+            self.assertEqual(factory.call_count, 2)
+            webui_mcp.mcp_stop_all()
+
+    def test_http_disable_during_reconnect_discards_late_handshake(self):
+        active = dict(mcp_builtin.http_config(), enabled=True)
+        sid = active["id"]
+        saved = [active]
+        late = Mock()
+
+        def connect(server, timeout):
+            self.assertEqual(webui_mcp.mcp_status_for(saved)[sid]["state"], "connecting")
+            saved[0] = dict(server, enabled=False)
+            webui_mcp.mcp_reconcile()
+            self.assertEqual(webui_mcp.mcp_status_for(saved)[sid]["state"], "disabled")
+            return late
+
+        with (patch.dict(webui_mcp.MCP_CLIENTS, clear=True),
+              patch.object(webui_mcp, "MCP_MONITOR_STOP", Event()),
+              patch.object(webui_mcp, "load_mcp_servers", return_value=saved),
+              patch.object(webui_mcp, "load_mcp_status", return_value={}),
+              patch.object(webui_mcp, "mcp_update_status") as status,
+              patch.object(mcp_client, "client_for", side_effect=connect) as factory):
+            webui_mcp.mcp_reconnect_worker(sid, active)
+            late.close.assert_called_once()
+            late.list_tools.assert_not_called()
+            self.assertEqual(status.call_args.kwargs["state"], "disabled")
+            self.assertIsNone(webui_mcp.mcp_entry(sid))
+            self.assertNotIn(sid, webui_mcp.MCP_RECONNECTING)
+            self.assertFalse(webui_mcp._mcp_start_reconnect(sid))
+            webui_mcp.mcp_reconnect_worker(sid, active)
+            factory.assert_called_once()
+
+    def test_http_shutdown_during_handshake_discards_late_session(self):
+        cfg = dict(mcp_builtin.http_config(), enabled=True)
+        late = Mock()
+
+        def connect(server, timeout):
+            webui_mcp.mcp_stop_all()
+            return late
+
+        with (patch.dict(webui_mcp.MCP_CLIENTS, clear=True),
+              patch.object(webui_mcp, "MCP_MONITOR_STOP", Event()),
+              patch.object(webui_mcp, "load_mcp_servers", return_value=[cfg]),
+              patch.object(webui_mcp, "mcp_update_status") as status,
+              patch.object(mcp_client, "client_for", side_effect=connect)):
+            webui_mcp.mcp_reconnect_worker(cfg["id"], cfg)
+            late.close.assert_called_once()
+            late.list_tools.assert_not_called()
+            status.assert_not_called()
+            self.assertIsNone(webui_mcp.mcp_entry(cfg["id"]))
+            self.assertNotIn(cfg["id"], webui_mcp.MCP_RECONNECTING)
+
+    def test_stale_server_cannot_replace_http_or_relaunch_stdio(self):
+        cfg = dict(mcp_builtin.http_config(), enabled=True)
+        sid = cfg["id"]
+        previous = dict(cfg, url="http://127.0.0.1:9999/mcp")
+        old_stdio = {"id": sid, "name": cfg["name"], "transport": "stdio",
+                     "command": "old-server", "enabled": True}
+        with (patch.dict(webui_mcp.MCP_CLIENTS, clear=True),
+              patch.object(webui_mcp, "MCP_MONITOR_STOP", Event()),
+              patch.object(webui_mcp, "load_mcp_servers", return_value=[cfg]),
+              patch.object(mcp_client, "client_for", return_value=Mock()) as connect,
+              patch.object(webui_mcp, "mcp_update_status") as update):
+            current = webui_mcp.ensure_mcp_client(cfg)
+            for old in (previous, old_stdio):
+                with self.assertRaisesRegex(mcp_client.MCPError, "配置已更改"):
+                    webui_mcp.ensure_mcp_client(old)
+            webui_mcp.mcp_mark_unhealthy(sid, "late response", source=Mock())
+            self.assertIs(webui_mcp.ensure_mcp_client(cfg), current)
+            connect.assert_called_once_with(cfg, timeout=30)
+            current.close.assert_not_called()
+            update.assert_not_called()
+            webui_mcp.mcp_stop_all()
 
     def test_mcp_preview_keeps_the_live_catalog(self):
-        saved = webui_mcp.builtin_mcp_server()
-        draft = dict(saved, managed=False, url="http://example.invalid/mcp")
+        saved = dict(mcp_builtin.http_config(), enabled=True)
+        draft = dict(saved, url="http://example.invalid/mcp")
         preview = Mock(server_name="other")
         preview.list_tools.return_value = [{"name": "dlqq_read_file"}]
         handler = object.__new__(webui_server.Handler)
         handler._json = Mock()
         with (patch.object(webui_server, "find_mcp_server", return_value=saved),
               patch.object(webui_server, "mcp_update_status") as update,
-              patch.object(webui_server, "save_mcp_status") as save,
+              patch.object(webui_mcp, "save_mcp_status") as save,
               patch.object(mcp_client, "client_for", return_value=preview)):
             handler._mcp_test({"server": draft})
         reply, = handler._json.call_args.args
@@ -958,7 +1330,7 @@ class MCPChecks(unittest.TestCase):
         preview.close.assert_called_once()
 
     def test_mcp_reconnect_respects_shutdown_and_config_changes(self):
-        cfg = webui_mcp.builtin_mcp_server()
+        cfg = dict(mcp_builtin.http_config(), enabled=True)
         sid = cfg["id"]
         stopping = Event()
         with (patch.dict(webui_mcp.MCP_CLIENTS, clear=True),
@@ -971,7 +1343,7 @@ class MCPChecks(unittest.TestCase):
                 webui_mcp.mcp_reconnect_worker(sid, cfg)
                 self.assertEqual(webui_mcp.mcp_entry(sid)["next_retry"], 100 + retry)
             start.reset_mock()
-            saved.return_value = dict(cfg, managed=False)
+            saved.return_value = dict(cfg, url="http://example.invalid/mcp")
             webui_mcp.mcp_reconnect_worker(sid, cfg)
             saved.return_value = cfg
             webui_mcp.mcp_stop_all()

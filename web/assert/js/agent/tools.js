@@ -146,7 +146,12 @@ async function loadAgentTools(serverId) {
   const sessionId = CURRENT_AGENT_SESSION;
   const tools = await agentLoadServerTools(serverId);
   // 等待期间可能已切换会话，旧会话的工具列表不能覆盖当前界面。
-  if (sessionId !== CURRENT_AGENT_SESSION || AGENT_TOOL_SERVER !== serverId) return;
+  if (sessionId !== CURRENT_AGENT_SESSION || AGENT_TOOL_SERVER !== serverId ||
+      AGENT_DISABLED_SERVERS.has(serverId)) return;
+  if (!tools) {
+    renderAgentTools();
+    return;
+  }
   AGENT_TOOLS = tools;
   const mcp = state ? agentEnsureMcpState(state) : {};
   const entry = mcp[serverId];
@@ -212,6 +217,7 @@ async function loadAgentConfigs() {
   const servers = r.servers || [];
   AGENT_MODELS = models;
   AGENT_SERVERS = servers;
+  AGENT_DISABLED_SERVERS = new Set(r.disabled_servers || []);
   AGENT_LOCAL_TOOLS = Array.isArray(r.local_tools) ? r.local_tools.slice() : [];
   MCP_STATUS = r.status || MCP_STATUS;
   const oldModel = $('#agentModel').value;
@@ -237,8 +243,13 @@ async function loadAgentConfigs() {
   renderAgentLocalTools();
   updateAgentThinking();
   renderAgentMcpButton();
-  if (AGENT_TOOL_SERVER) await loadAgentTools(AGENT_TOOL_SERVER);
-  else renderAgentTools();
+  if (AGENT_TOOL_SERVER && !AGENT_DISABLED_SERVERS.has(AGENT_TOOL_SERVER)) {
+    await loadAgentTools(AGENT_TOOL_SERVER);
+  } else {
+    AGENT_TOOLS = [];
+    AGENT_SELECTED_TOOLS = new Set();
+    renderAgentTools();
+  }
   renderAgentMcpButton();
   updateAgentContextMeter();
 }

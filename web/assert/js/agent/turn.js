@@ -26,7 +26,7 @@ function agentNewChat(wid) {
   // 新会话只在确实存在上一个 Agent 会话时继承 MCP 总开关；
   // 首次进入 Agent 时隐藏复选框可能还残留旧值，不能拿它决定新会话。
   state.mcpEnabled = prev ? prev.mcpEnabled !== false : true;
-  // 新会话沿用上一会话的服务器开关与工具勾选；没有可继承配置时默认启用第一台服务器。
+  // 新会话沿用上个会话的工具勾选。没有可继承配置时使用全局已启用的服务器。
   state.mcpServers = {};
   state.localTools = prev && Array.isArray(prev.localTools)
     ? prev.localTools.slice() : null;
@@ -41,6 +41,9 @@ function agentNewChat(wid) {
         initialized: !!entry.initialized,
       };
     });
+    for (const server of AGENT_SERVERS) {
+      state.mcpServers[server.id] ??= { enabled: state.mcpEnabled, tools: [], initialized: false };
+    }
     state.mcpInitialized = true;
   }
   const enabledServers = agentMcpEnabledServers(state);

@@ -6,7 +6,7 @@ function agentServerMeta(serverId) {
 function agentEnsureMcpState(state) {
   if (!state) return {};
   if (!state.mcpServers || typeof state.mcpServers !== 'object') state.mcpServers = {};
-  const known = new Set(AGENT_SERVERS.map(s => s.id));
+  const known = new Set([...AGENT_SERVERS.map(s => s.id), ...AGENT_DISABLED_SERVERS]);
   if (known.size) {
     Object.keys(state.mcpServers).forEach(sid => {
       if (!known.has(sid)) delete state.mcpServers[sid];
@@ -23,8 +23,7 @@ function agentEnsureMcpState(state) {
         initialized: true,
       };
     } else {
-      // 新会话默认启用全部已配置服务器；每台服务器的工具首次加载后默认全选。
-      // 之前只启用第一台，用户看到的“默认全开”和实际状态不一致。
+      // 新会话只使用全局已启用的服务器，首次加载工具后默认全选。
       const enabledDefault = state.mcpEnabled !== false;
       AGENT_SERVERS.forEach(server => {
         const cached = agentServerToolNames(server.id);
@@ -55,7 +54,7 @@ function agentMcpEnabledServers(state) {
   const st = state || composerState('agent');
   const mcp = agentEnsureMcpState(st);
   return Object.keys(mcp).filter(sid =>
-    mcp[sid] && mcp[sid].enabled && AGENT_SERVERS.some(s => s.id === sid));
+    mcp[sid]?.enabled && !AGENT_DISABLED_SERVERS.has(sid) && AGENT_SERVERS.some(s => s.id === sid));
 }
 
 function agentServerToolNames(serverId) {
@@ -67,26 +66,34 @@ function agentServerToolNames(serverId) {
 }
 
 async function agentLoadServerTools(serverId) {
-  if (!serverId) return [];
+  if (!serverId || AGENT_DISABLED_SERVERS.has(serverId)) return null;
   let status = MCP_STATUS[serverId];
+  if (status?.state === 'reconnecting' && !status.tools?.length) return null;
   if (!status || !Array.isArray(status.tools) ||
       !status.tools.every(t => t && t.public_name)) {
     try {
       const r = await api('agent/tools?server=' + encodeURIComponent(serverId));
-      status = { ok: !!r.ok, tools: r.tools || [], error: r.error || '' };
-      MCP_STATUS[serverId] = status;
+      if (AGENT_DISABLED_SERVERS.has(serverId)) return null;
+      if (MCP_STATUS[serverId] === status) {
+        MCP_STATUS[serverId] = { ok: !!r.ok, tools: r.tools || [], error: r.error || '' };
+      }
     } catch (e) {
-      status = { ok: false, tools: [], error: e.message };
-      MCP_STATUS[serverId] = status;
+      if (AGENT_DISABLED_SERVERS.has(serverId)) return null;
+      if (MCP_STATUS[serverId] === status) {
+        MCP_STATUS[serverId] = { ok: false, tools: [], error: e.message };
+      }
     }
+    status = MCP_STATUS[serverId];
   }
-  return status.tools || [];
+  // 暂无有效目录和成功获取到空目录含义不同。前者不能清空会话的工具勾选。
+  if (!Array.isArray(status?.tools) || (status.ok === false && !status.tools.length)) return null;
+  return status.tools;
 }
 
 // 确保某台服务器的工具已加载；第一次启用时默认全选，已初始化则按保存的勾选过滤。
 async function agentEnsureServerToolsInState(state, serverId) {
   const tools = await agentLoadServerTools(serverId);
-  if (!state) return tools;
+  if (!state || !tools || AGENT_DISABLED_SERVERS.has(serverId)) return tools || [];
   const mcp = agentEnsureMcpState(state);
   let entry = mcp[serverId];
   if (!entry) {
@@ -166,21 +173,28 @@ async function applyMcpStatusEvent(data) {
   if (!data || !data.server_id) return;
   const sid = data.server_id;
   const old = MCP_STATUS[sid] || {};
-  const oldTools = Array.isArray(old.tools) ? old.tools : null;
+  const oldTools = old.ok !== false && Array.isArray(old.tools) ? old.tools : null;
   const next = Object.assign({}, old);
   ['ok', 'state', 'tools', 'error', 'attempts', 'last_error'].forEach(key => {
     if (key in data) next[key] = data[key];
   });
   MCP_STATUS[sid] = next;
-  if (old.state !== 'connected' && next.state === 'connected' &&
-      (sid === 'dlqq-mcp-stdio' || AGENT_SERVERS.some(s => s.id === sid && s.name === 'dlqq-mcp'))) {
+  if (typeof data.enabled === 'boolean') mcpSyncEnabled(sid, data.enabled);
+  const active = AGENT_SERVERS.some(s => s.id === sid);
+  const enabled = data.enabled ?? (next.state !== 'disabled');
+  if (!enabled) AGENT_DISABLED_SERVERS.add(sid);
+  else if (active) AGENT_DISABLED_SERVERS.delete(sid);
+  if (old.state !== next.state && (next.state === 'connected' || !enabled) &&
+      (sid === 'dlqq-mcp-stdio' || sid === 'dlqq-mcp-http' ||
+       AGENT_SERVERS.some(s => s.id === sid && s.name === 'dlqq-mcp'))) {
     WorkspacePermissions.changed();
   }
-  if (Array.isArray(data.tools)) {
+  // 全局禁用仅暂停使用，不能把空目录同步成用户主动取消的工具选择。
+  if (enabled && next.ok !== false && Array.isArray(data.tools)) {
     syncAgentServerToolState(sid, data.tools, oldTools);
   }
   if (MCP_EDIT_ID === sid) mcpApplyStatus(sid);
-  if (!AGENT_SERVERS.some(s => s.id === sid)) {
+  if (active !== enabled) {
     await loadAgentConfigs();
   }
 }
@@ -313,7 +327,7 @@ function renderAgentMcpServers() {
   const masterOn = $('#agentMcpEnabled') ? $('#agentMcpEnabled').checked : true;
   box.innerHTML = '';
   if (!AGENT_SERVERS.length) {
-    box.innerHTML = '<div class="popempty">没有配置 MCP 服务器</div>';
+    box.innerHTML = '<div class="popempty">没有已启用的 MCP 服务器</div>';
     return;
   }
   AGENT_SERVERS.forEach(server => {

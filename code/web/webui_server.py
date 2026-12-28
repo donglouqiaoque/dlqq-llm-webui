@@ -41,12 +41,12 @@ from storage.webui_sessions import (
     pick_workspace_folder, rename_session, rename_workspace, resolve_attachment,
     save_attachment, save_session, session_history_page,
 )
-from tools import agent_tools, mcp_client, webui_permissions as permissions
+from tools import agent_tools, mcp_builtin, mcp_client, webui_permissions as permissions
 from tools.webui_mcp import (
     _mcp_public_tools, _mcp_signature, _mcp_start_reconnect, _mcp_status_one,
     _normalize_mcp_server, detect_mcp_servers, find_mcp_server, find_mcp_status,
-    load_mcp_servers, load_mcp_status, mcp_update_status, save_mcp_servers,
-    save_mcp_status, start_mcp_client, stop_mcp_client,
+    load_mcp_servers, mcp_status_for, mcp_update_status, save_mcp_servers,
+    set_mcp_enabled, start_mcp_client,
 )
 from training import webui_training
 from web.webui_credits import credits
@@ -682,8 +682,10 @@ class Handler(BaseHTTPRequestHandler):
             latest = latest_versions(info, gpu)
             self._json(latest)
         elif path == "/api/mcp/configs":
-            self._json({"ok": True, "servers": load_mcp_servers(),
-                        "status": load_mcp_status()})
+            servers = load_mcp_servers()
+            self._json({"ok": True, "servers": servers,
+                        "defaults": mcp_builtin.form_defaults(),
+                        "status": mcp_status_for(servers)})
         elif path == "/api/rag/config":
             try:
                 cfg = ragflow_client.load_config()
@@ -722,10 +724,12 @@ class Handler(BaseHTTPRequestHandler):
             self._workspace_permissions((qs.get("workspace_id") or [""])[0],
                                         (qs.get("session_id") or [""])[0])
         elif path == "/api/agent/configs":
+            servers = load_mcp_servers()
             self._json({"ok": True, "models": agent_models(),
-                        "servers": load_mcp_servers(),
+                        "servers": [s for s in servers if mcp_client.is_enabled(s)],
+                        "disabled_servers": [s["id"] for s in servers if not mcp_client.is_enabled(s)],
                         "local_tools": agent_tools.metadata(),
-                        "status": load_mcp_status()})
+                        "status": mcp_status_for(servers)})
         elif path == "/api/qq/config":
             qq_service.QQ.refresh_workspace_names()
             self._json({
@@ -763,12 +767,12 @@ class Handler(BaseHTTPRequestHandler):
             server = find_mcp_server(sid)
             if not server:
                 return self._err(404, "MCP 服务器不存在")
+            if not mcp_client.is_enabled(server):
+                return self._err(409, "MCP 服务器已禁用")
             status = find_mcp_status(sid)
             if not status.get("tools"):
                 status = _mcp_status_one(server)
-                st = load_mcp_status()
-                st[sid] = status
-                save_mcp_status(st)
+                mcp_update_status(sid, **status)
             server_name = str(server.get("name") or sid or "")
             public_tools = []
             for tool in status.get("tools") or []:
@@ -911,10 +915,16 @@ class Handler(BaseHTTPRequestHandler):
                 self._workspace_permissions(body.get("workspace_id"), body.get("session_id"), changes)
             elif path == "/api/mcp/configs":
                 try:
-                    servers = save_mcp_servers(body.get("servers") or [])
+                    servers = save_mcp_servers(body.get("servers"))
                 except ValueError as e:
                     return self._err(400, str(e))
                 self._json({"ok": True, "servers": servers})
+            elif path == "/api/mcp/enabled":
+                try:
+                    server = set_mcp_enabled(body.get("id"), body.get("enabled"))
+                except ValueError as e:
+                    return self._err(400, str(e))
+                self._json({"ok": True, "server": server})
             elif path == "/api/rag/config":
                 try:
                     cfg = ragflow_client.save_config(body)
@@ -1573,6 +1583,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             cfg = _normalize_mcp_server(body.get("server") or {})
             saved = find_mcp_server(cfg["id"])
+            if not mcp_client.is_enabled(cfg) or (saved and not mcp_client.is_enabled(saved)):
+                return self._err(409, "请先启用 MCP 服务器")
             persistent = bool(saved and _mcp_signature(saved) == _mcp_signature(cfg))
             if persistent:
                 client = start_mcp_client(saved)
@@ -1598,9 +1610,10 @@ class Handler(BaseHTTPRequestHandler):
         server = find_mcp_server(sid)
         if not server:
             return self._err(404, "MCP 服务器不存在")
-        stop_mcp_client(sid)
+        if not mcp_client.is_enabled(server):
+            return self._err(409, "请先启用 MCP 服务器")
         try:
-            client = start_mcp_client(server)
+            client = start_mcp_client(server, force=True)
             tools = client.list_tools()
         except Exception as e:
             mcp_update_status(sid, ok=False, state="reconnecting",
@@ -1608,7 +1621,7 @@ class Handler(BaseHTTPRequestHandler):
                               last_error=f"{type(e).__name__}: {e}",
                               error=f"{type(e).__name__}: {e}")
             _mcp_start_reconnect(sid, server)
-            return self._err(502, f"MCP 重启失败：{type(e).__name__}: {e}")
+            return self._err(502, f"MCP 重连失败：{type(e).__name__}: {e}")
         public_tools = _mcp_public_tools(server, tools, client)
         mcp_update_status(sid, ok=True, state="connected", attempts=0,
                           last_error="", error="", tools=public_tools)

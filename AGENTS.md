@@ -125,7 +125,6 @@ script/                 源码构建脚本
   LICENSE  THIRD-PARTY-NOTICES.txt  licenses/   MCP 自有许可和依赖声明，与 JAR 同级
   java/ libs/           内置 MCP 服务器的 Java 运行时和依赖 jar
   dlqq_mcp_server.jar   内置 MCP 服务器
-  mcp-http/             内置 HTTP 服务的本机回环监听组件（编译产物）
   default_workspace/    Agent 默认工作区
   mingw64/              编译 start.exe 用的 MinGW-w64（构建产物）
 .release/               发行包输出（bin / zip / exe / .iss_files，不进版本库）
@@ -193,8 +192,7 @@ code/                   Python 后端源码根
   tools/                工具访问与权限
     agent_tools.py      内置图片读取与 RAGFlow 工具
     mcp_client.py       STDIO / Streamable HTTP、工具定义和调用
-    mcp_builtin.py      内置 HTTP 进程、配置迁移和本机端点
-    DlqqLoopbackProvider.java  内置服务的本机端口绑定
+    mcp_builtin.py      dlqq-mcp 双传输预设、运行目录展开和旧配置识别
     dlqq_results.py     dlqq 工具中文名、原生 JSON 校验和模型输入
     webui_mcp.py        MCP 配置、状态、重连和健康监控
     webui_permissions.py  工作区权限查询、变更和内置工具校验
@@ -337,7 +335,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 - **端口**默认为 `127.0.0.1:49134`，也可通过 `--port` 指定。先判断单例，新实例在创建托盘、
   日志和 Python 进程之前必须用 `SO_EXCLUSIVEADDRUSE` 绑定并监听。端口冲突时显示置顶输入框，
   仅接受 1 到 65535 之间可绑定的端口。禁止自动换端口。取消、关闭或留空回车直接退出。
-  Python 继承已绑定的套接字，禁止释放后重新抢占。直接运行 Python 时先绑定，再升级缓存和启动 MCP。
+  Python 继承已绑定的套接字，禁止释放后重新抢占。直接运行 Python 时先绑定，再升级缓存和连接 MCP。
 - **安全**：控制台只绑 `127.0.0.1`，每次启动生成一次性 token，`/api/*` 全部校验。
 
 ## 四、WebUI 接口约定
@@ -363,10 +361,11 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | GET | `/api/service/configs` | 服务页下拉用：本地配置 + OpenAI 兼容 API + CLI 的对话 / 嵌入模型 |
 | GET | `/api/mcp/configs` | MCP 服务器配置列表（STDIO / HTTP）+ 上次检测结果 |
 | POST | `/api/mcp/configs` | 保存 MCP 服务器配置到 `.cache/config/mcp/servers.json` |
+| POST | `/api/mcp/enabled` | 传入 `id` 和布尔值 `enabled`，只更新指定服务器的全局开关，立即连接或断开 |
 | GET | `/api/mcp/permissions` | 按 `workspace_id`、`session_id` 查询 MCP 资源权限、操作权限和可选等级 |
 | POST | `/api/mcp/permissions` | 同一对 ID，加 `resource_mode`、`operation_mode` 中至少一项。由 MCP 审批，回读后返回实际等级 |
-| POST | `/api/mcp/test` | 连接 MCP 服务器并返回工具列表。`persistent` 为真时才同步已保存服务器的目录 |
-| POST | `/api/mcp/detect` | 启动时/手动检测全部 MCP 服务器，结果写入 `.cache/detection/mcp.json` |
+| POST | `/api/mcp/test` | 测试已启用的服务器，禁用时返回 409。`persistent` 为真时才同步已保存服务器的目录 |
+| POST | `/api/mcp/detect` | 启动和手动检测只检查已启用的 MCP 服务器，结果写入 `.cache/detection/mcp.json` |
 | GET | `/api/openai/configs` | OpenAI 兼容 API 配置 + 模型、工具、思考能力检测结果（不返回 Key） |
 | POST | `/api/openai/configs` | 保存 API 配置到 `.cache/config/api/providers.json`，并立即检测模型 |
 | POST | `/api/openai/detect` | 启动时检测全部已保存 API 的 `/models`，结果写入 `.cache/detection/api.json` |
@@ -385,7 +384,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | GET | `/api/workspaces` | Agent 工作区注册表（路径、标题、默认工作区） |
 | POST | `/api/workspaces` | `action=add` 添加绝对路径工作区；`rename` 改名，默认工作区拒绝改名；`delete` 删除非默认工作区，必须带 `confirm_name` 和 `confirm_path`，分别与工作区标题、绝对路径一致；删除前把该工作区的 Agent 会话迁入默认工作区 |
 | POST | `/api/workspaces/pick` | 弹出本机原生目录选择窗口，返回绝对路径 |
-| POST | `/api/mcp/restart` | 手动重连指定 MCP 服务器并刷新工具列表 |
+| POST | `/api/mcp/restart` | 手动重连已启用的 MCP 服务器并刷新工具列表，禁用时返回 409 |
 | GET | `/api/rag/config` | 读取 RAGFlow 连接配置（不返回 API Key，只返回 `api_key_env` 和 `env_ready`） |
 | POST | `/api/rag/config` | 保存 RAGFlow 地址 / 端口 / API Key 环境变量名 / 超时 / 返回片段数 / 默认知识库 / 检索大模型 / 工作流到 `.cache/config/rag/ragflow.json`（不保存 Key 本身） |
 | POST | `/api/rag/test` | 连接 RAGFlow 并返回 `/api/v1/datasets` 知识库列表；请求体可带草稿配置，API Key 从进程环境变量读取 |
@@ -395,7 +394,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | POST | `/api/rag/logs/clear` | 清空 RAG 检索流程日志 |
 | GET | `/api/rag/probe` | 探测 RAGFlow 环境变量、地址和知识库连通性，返回 `datasets` 名称/ID 列表，更新环境页缓存的 RAGFlow 状态；WebUI 启动和 RAG 页手动检测使用 |
 | POST | `/api/rag/retrieve` | 调用 RAGFlow `/api/v1/retrieval` 测试检索，返回命中片段 |
-| GET | `/api/agent/configs` | Agent 可用的工具模型 + MCP 服务器 + 检测结果 |
+| GET | `/api/agent/configs` | Agent 可用模型、已启用的 MCP 服务器、`disabled_servers` ID 列表和检测结果 |
 | GET | `/api/agent/tools?server=<id>` | 获取某个 MCP 服务器的工具（供 Agent 多选）；每项同时返回原始 `name` 和模型侧 `public_name`（`mcp__<serverName>__<rawName>`） |
 | POST | `/api/agent/chat` | Agent 工具循环，SSE：`meta` / `inject` / `steer` / `compaction` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`；API 和 CLI 模型的 `done.usage`/`done.session_usage` 带本轮和会话累计统计，`compact=true` 时手动压缩；`servers` 为本次启用的多台 MCP 服务器 id 列表（旧前端只传 `server`），`mcp_enabled=false` 时不发送任何服务器和 `tools`；`meta.servers` / `meta.tool_errors` 返回服务器名和加载失败信息；`inject.items` 只在本轮真正追加 AGENTS.md / runtime-context / 时钟快照 / 工具目录变化 / 模型切换，或首次/更新系统提示词、工具定义时发送，描述新增的上下文内容和“首次注入/已更新/新快照/模型切换”标签；`compaction` 表示自动压缩 running/none/error 进度，最终结果仍通过 `inject.items`（`kind=compaction`，带同一 id）显示；`steer` 表示运行中插话消息已注入当前步骤边界 |
 | POST | `/api/agent/inbox` | 运行中 Agent 的插话收件箱：`session_id` + `content`（字符串或 OpenAI content 数组）+ 可选 `ts` / `request_id`；当前轮次仍接受插话时返回 `accepted=true, placement=steering, id=<稳定ID>`，否则 `accepted=false, placement=queue`，由前端转为排队；同一内容同时插话按 id 对账 |
@@ -698,13 +697,16 @@ QQ 接收线程按顺序分发消息，模型轮次在后台按会话独立运�
 QQ 的 `tools` 请求字段使用 MCP 原始工具名。Agent 按服务器投影模型侧名称，再以原名执行。QQ 回合固定注册 `qq_send_reply`，通过临时回复标识、工作区和会话共同绑定发送回调。`qq_send_file` 需要文件回复通道和至少只读的资源权限，限当前 QQ 工作区内的文件。网关事件决定收件人和被回复的消息。普通文件使用类型 4 上传，再以类型 7 回复。同一入站消息的文件和文本回复共享递增序号。达到 5 MiB 时分片，普通文件上限 100 MiB。
 
 **MCP / Agent** 使用 `tools/mcp_client.py` 连接 STDIO（逐行 JSON）或 Streamable HTTP。
-HTTP 按握手结果传递协议版本和 `Mcp-Session-Id`。内置 `dlqq-mcp` 由 `tools/mcp_builtin.py`
-以 `--transport http -json` 启动，工作目录为 `.runtime\default_workspace`。通过
-`DlqqLoopbackProvider.java` 将随包 Java HTTP 服务绑定到 `127.0.0.1` 的系统分配端口，
-只接受本次子进程报告的端口和随机路径。不得探测或复用其他实例，也不得经系统代理或重定向转发
-内置请求。源码环境按需用随包 JDK 编译该组件，发行包由 `make_release_env.ps1` 预编译到
-`.runtime\mcp-http`。更换 JDK 时要核对 `jdk.httpserver`、`--add-exports` 及类加载。
-内置 HTTP 和 STDIO 子进程随 WebUI 启停，外部 HTTP 仅管理连接。监控线程每 0.5 秒检查子进程，
+默认启用 `dlqq-mcp-stdio`，用随包 Java 和 `-json` 启动子进程。`dlqq-mcp-http` 默认禁用。
+全局 `enabled` 控制连接生命周期。禁用后关闭客户端、停止重连、屏蔽旧检测结果和会话快照中的工具。
+对话、Agent、QQ、权限查询只使用全局已启用的服务器。权限查询按 STDIO、HTTP 的顺序选择预设。
+Agent 会话级开关只控制该会话使用哪些工具，暂时全局禁用时保留会话的勾选。
+HTTP 只连接配置的 URL，默认 `http://127.0.0.1:49129/mcp`。启动检测、连接测试、自动或手动重连和退出
+都不得启动、重启或结束 HTTP 服务进程。只有 STDIO 管理子进程。随包 JAR 可以独立使用
+`--transport http --host 127.0.0.1 --port 49129 --path /mcp -json` 运行。保留 JRE 的 `jdk.httpserver` 模块和 MCP 许可材料。
+HTTP 按握手结果传递协议版本和 `Mcp-Session-Id`。默认本机地址直连，禁用代理和重定向。
+每次断线都对原 URL 重新握手，使用新会话并重置重试计时。同一配置的并发请求共享一次握手。
+监控线程每 0.5 秒检查连接状态和 STDIO 子进程，
 每 2 秒通过 `tools/list` 检查空闲 HTTP 连接并同步目录，跳过正在执行工具的连接。断连后即后台重连。
 重试失败按 500ms → 30s 指数退避但不会永久停止。重连成功后立即重新拉取工具列表，并通过
 SSE `mcp-status` 广播给前端，MCP 页和 Agent 工具缓存同时刷新；运行中收到 MCP
@@ -734,9 +736,9 @@ MCP 是多服务器模型：会话里 `mcp_enabled` 是总开关，`mcp_servers`
 `mcp_tools` 按服务器保存工具勾选；前端浮层可同时启用 A、关闭 B，并用「工具来源」下拉
 选择当前编辑哪台服务器的工具。发送时把启用服务器列表 `servers` 和合并后的工具名 `tools` 发给 `/api/agent/chat`，
 后端从各服务器拉取工具并在调用时按工具名路由回对应服务器；多台服务器工具重名时保留
-先启用的那台。总开关关闭或某台服务器关闭时，其工具不发送、不执行，MCP 进程仍保持常驻；
-开启但一个工具都没勾选时同样不发送 `tools`，两种状态分开保存。新会话默认启用全部
-MCP 服务器，每台服务器首次加载工具后默认全选；旧会话只有单个 `server` / `tools`
+先启用的那台。总开关关闭或某台服务器关闭时，其工具不发送、不执行，共享客户端连接保持有效；
+开启但一个工具都没勾选时同样不发送 `tools`，两种状态分开保存。新会话继承上个会话的选择，
+没有可继承的设置时使用所有全局已启用的服务器，首次加载工具后默认全选。旧会话只有单个 `server` / `tools`
 字段时仍自动迁移为一台启用服务器。切换服务器/工具后，只有已经
 发送过用户消息的会话才立即保存；只修改 MCP/模型等设置、还没有实际用户消息的空草稿不落盘，
 也不会出现在会话列表里。新建会话不会在按【＋】时保存空壳，发送第一条用户消息后才落盘；
@@ -827,10 +829,13 @@ tool_calls 和 tool 结果写回 `model_history`，缺失的 tool 结果按 DSH 
 让 DeepSeek 使用自身默认（开启）思考。不能只省略 `reasoning_effort` 来表示关闭。
 工具结果之后只有本地 Ollama/Qwen 会补一条内部续跑 user 提示，避免纯 tool 轮次被判定成
 “no user query found in messages”；OpenAI 兼容 API 不追加重复工具结果的 user 消息，
-以保持 DSH 式的前缀缓存命中。服务器定义保存在 `.cache/config/mcp/servers.json`；启动时检测
-全部服务器并写入 `.cache/detection/mcp.json`。缺少配置时添加内置 HTTP 服务器。
-保留旧 ID `dlqq-mcp-stdio` 以沿用会话关联。只自动升级旧版未改动的内置 STDIO 默认项。
-`managed: false`、其他自定义 STDIO 和外部 HTTP 均保留用户设置。
+以保持 DSH 式的前缀缓存命中。服务器定义保存在 `.cache/config/mcp/servers.json`，
+`version: 2` 用 `servers` 保存两条独立预设和第三方配置。缺少文件时提供两条预设，读取异常时不启动进程。
+旧配置沿用 STDIO 的 ID 和 `dlqq-mcp` 公共名前缀，把旧 HTTP 项移到独立 ID 并保留自定义地址。
+显式禁用或删除的预设不能在重新加载时自动启用。STDIO 拆分参数后再将 `${runtime}` 展开到当前工程。
+HTTP 预设的 `result_format: "json"` 指明期望格式。`/api/mcp/configs` 的 `defaults.http_command`
+只供用户复制，实际输出由服务端 `-json` 开关决定。不得将启动参数当成 HTTP 请求字段。
+复制命令中的 `"-Dfile.encoding=UTF-8"` 须保留引号，防止 PowerShell 将它拆成两个参数。
 每次 `tools/call` 会把会话 ID、Agent ID 和**会话所属工作区**的绝对路径写入 MCP
 `params._meta`，键名分别为 `dsh/sessionId`、`dsh/agentId`、`dsh/workspace`；
 服务端可据此按会话隔离工作区。`mcp_client.MCPClient.call_tool(name, args, meta=...)`

@@ -26,7 +26,7 @@ from qq import qq_client
 from qq.qq_workspaces import QQ_SPACES
 from storage.webui_sessions import load_session, remove_session_files, save_qq_turn
 from tools import agent_tools, dlqq_results, mcp_client, webui_permissions as permissions
-from tools.webui_mcp import ensure_mcp_client, load_mcp_servers
+from tools.webui_mcp import enabled_mcp_servers, ensure_mcp_client
 from web.webui_state import HUB, AGENT_INBOX, AGENT_INBOX_LOCK
 
 QQ_CONFIG_FILE = cache_layout.config("qq_bot.json")
@@ -664,7 +664,7 @@ class QQService:
     def refresh_tools(self):
         servers = []
         tools = []
-        for srv in load_mcp_servers():
+        for srv in enabled_mcp_servers():
             sid = str(srv.get("id") or "")
             if not sid:
                 continue

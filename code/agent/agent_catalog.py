@@ -9,7 +9,7 @@ from qq import qq_service
 from storage.webui_sessions import save_agent_started_calls, save_read_image
 from tools import agent_tools, dlqq_results, mcp_client, webui_openai_tools, webui_permissions as permissions
 from tools.webui_mcp import (
-    _mcp_public_tools, ensure_mcp_client, mcp_entry, mcp_mark_unhealthy, mcp_update_status,
+    _mcp_public_tools, ensure_mcp_client, find_mcp_server, mcp_entry, mcp_mark_unhealthy, mcp_update_status,
 )
 
 
@@ -45,7 +45,7 @@ class ToolCatalog:
 
     def _remote(self, sid, server):
         client = self.clients.get(sid)
-        if client is None:
+        if client is None or not client.alive():
             client = self.clients[sid] = ensure_mcp_client(server)
         current = [t for t in client.list_tools() if isinstance(t, dict) and str(t.get("name") or "").strip()]
         names = {t["name"] for t in current}
@@ -73,6 +73,10 @@ class ToolCatalog:
                 error = f"{server.get('name') or sid}: {exc}"
                 if error not in self.errors:
                     self.errors.append(error)
+                # 主动禁用或替换的服务器不能从旧工具快照恢复。
+                if find_mcp_server(sid) != server:
+                    self.clients.pop(sid, None)
+                    continue
                 # 临时断连只保留该服务器上本轮仍勾选的工具。绝不从快照恢复内置权限。
                 rows = []
                 for name, route in old_routes.items():
@@ -169,8 +173,9 @@ class ToolExecutor:
 
     def _remote_error(self, sid, exc):
         text = f"MCP 工具调用失败：{type(exc).__name__}: {exc}"
-        mcp_mark_unhealthy(sid, text)
-        self.catalog.clients.pop(sid, None)
+        client = self.catalog.clients.pop(sid, None)
+        if client is not None:
+            mcp_mark_unhealthy(sid, text, source=client)
         return text, True
 
     def wait_for_restart(self):

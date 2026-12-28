@@ -898,11 +898,13 @@
 
   <section id="mcp">
     <div class="row">
-      <label>服务器</label>
+      <label for="mcpSelect">服务器</label>
       <select id="mcpSelect" style="min-width:220px"></select>
+      <button type="button" id="btnMcpEnabled" role="switch" aria-checked="false"
+              aria-label="启用 MCP 服务器" disabled>已禁用</button>
       <button id="btnMcpNew">新建</button>
-      <button id="btnMcpDetect">检测全部</button>
-      <button id="btnMcpRestart">重连</button>
+      <button id="btnMcpDetect">检测已启用</button>
+      <button id="btnMcpRestart" disabled>重连</button>
       <button class="primary" id="btnMcpSave">保存</button>
       <button class="danger" id="btnMcpDelete">删除</button>
       <span class="muted" id="mcpState"></span>
@@ -915,14 +917,9 @@
       <div class="envfield">
         <label class="k">传输</label>
         <select id="mcpTransport">
-          <option value="managed" id="mcpManagedOption" hidden>HTTP（内置 · 自动启动）</option>
-          <option value="http">HTTP</option>
           <option value="stdio">STDIO</option>
+          <option value="http">HTTP</option>
         </select>
-      </div>
-      <div class="envfield mcp-managed" style="display:none">
-        <label class="k">运行方式</label>
-        <span class="muted">WebUI 随启动加载内置 JAR，使用本机空闲端口和原生 JSON 输出。退出时自动关闭。</span>
       </div>
       <div class="envfield mcp-stdio" style="display:none">
         <label class="k">命令</label>
@@ -941,11 +938,19 @@
         <label class="k">URL</label>
         <input type="text" id="mcpUrl" placeholder="http://127.0.0.1:49129/mcp">
       </div>
-      <div class="envfield">
-        <button id="btnMcpTest">连接并获取工具</button>
-        <span class="muted" id="mcpTestState">未检测</span>
+      <div class="muted mcp-http">HTTP 服务独立运行。启用后，WebUI 会在每次断线后自动重连，退出时服务继续运行。</div>
+      <div id="mcpHttpPreset" hidden>
+        <span class="muted">在 WebUI 根目录单独运行以下命令，启用 dlqq-mcp 的 JSON 输出。</span>
+        <div class="envfield">
+          <code id="mcpHttpCommand" class="scroll-text"></code>
+          <button type="button" id="btnMcpCopyHttp">复制启动命令</button>
+        </div>
       </div>
-      <div class="muted">自动识别 dlqq-mcp-server 的结构化结果。连接自行启动的服务时，在 JAR 路径后加 -json 可启用可视化。文本和第三方工具结果按原文显示。</div>
+      <div class="envfield">
+        <button id="btnMcpTest" disabled>连接并获取工具</button>
+        <span class="muted" id="mcpTestState" role="status">未检测</span>
+      </div>
+      <div class="muted">dlqq-mcp 使用 <code>-json</code> 返回可视化结果。文本和第三方工具结果按原文显示。</div>
     </div>
     <div class="siglist mcp-tools" id="mcpTools">
       <div class="empty">保存服务器后，点击「连接并获取工具」查看工具列表</div>

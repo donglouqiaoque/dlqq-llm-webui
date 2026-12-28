@@ -10,7 +10,7 @@ from llm.llm_tools import mcp_result, schema_tool
 from qq.qq_workspaces import QQ_SPACES
 from storage import session_store
 from storage.webui_sessions import _session_id, default_workspace, find_workspace, legacy_workspace_id
-from tools import dlqq_results, mcp_client, webui_mcp as mcp
+from tools import dlqq_results, mcp_builtin, mcp_client, webui_mcp as mcp
 from web.webui_state import HUB, SESSION_STORE
 
 
@@ -58,12 +58,13 @@ def agent_meta(sid, workspace):
 def _client(meta):
     if not os.path.isdir(meta["dsh/workspace"]):
         raise ValueError("工作区目录不存在，无法读取权限")
-    servers = mcp.load_mcp_servers()
-    server = next((s for s in servers if s["id"] == mcp.BUILTIN_MCP_ID), None)
+    servers = mcp.enabled_mcp_servers()
+    by_id = {s["id"]: s for s in servers}
+    server = next((by_id[sid] for sid in mcp.BUILTIN_MCP_IDS if sid in by_id), None)
     if not server:
-        server = next((s for s in servers if s["name"] == mcp.BUILTIN_MCP_NAME), None)
+        server = next((s for s in servers if s["name"] == mcp_builtin.SERVER_NAME), None)
     if not server:
-        raise mcp_client.MCPError("找不到提供工作区权限的 dlqq-mcp 服务器")
+        raise mcp_client.MCPError("请在 MCP 页面启用提供工作区权限的 dlqq-mcp 服务器")
     return mcp.ensure_mcp_client(server)
 
 

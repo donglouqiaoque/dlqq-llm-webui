@@ -15,7 +15,7 @@ from providers import ollama_client as ollama, openai_models
 from qq import qq_service
 from storage import webui_sessions as sessions
 from tools import agent_tools, webui_openai_tools, webui_permissions as permissions
-from tools.webui_mcp import find_mcp_server
+from tools.webui_mcp import enabled_mcp_servers
 from web.webui_state import SESSION_STORE
 
 
@@ -40,9 +40,10 @@ class AgentService(WebModelTurn):
         self.mcp_enabled = str(body.get("mcp_enabled", True)).strip().lower() not in ("0", "false", "off", "no", "")
         ids = body.get("servers") if self.mcp_enabled else []
         self.servers = []
-        if isinstance(ids, list):
+        if isinstance(ids, list) and ids:
+            available = {s["id"]: s for s in enabled_mcp_servers()}
             for sid in dict.fromkeys(str(s or "").strip() for s in ids):
-                entry = find_mcp_server(sid) if sid else None
+                entry = available.get(sid)
                 if entry:
                     self.servers.append(entry)
         selected = {str(x) for x in body["tools"]} if isinstance(body.get("tools"), list) else set()

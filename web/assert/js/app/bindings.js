@@ -35,11 +35,21 @@ $('#btnMcpNew').onclick = () => {
   $('#mcpState').textContent = '新配置未保存';
 };
 $('#btnMcpDetect').onclick = detectMcpServers;
-$('#btnMcpRestart').onclick = restartMcpServer;
+$('#btnMcpEnabled').onclick = toggleMcpEnabled;
+$('#btnMcpCopyHttp').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('#mcpHttpCommand').textContent);
+    toast('已复制 HTTP 启动命令');
+  } catch {
+    toast('请选中启动命令并手动复制');
+  }
+};
+$('#btnMcpRestart').onclick = reconnectMcpServer;
 $('#btnMcpSave').onclick = saveMcpConfig;
 $('#btnMcpDelete').onclick = deleteMcpConfig;
 $('#btnMcpTest').onclick = testMcpConfig;
 $('#mcpTransport').addEventListener('change', mcpTransportChanged);
+$('#mcpUrl').addEventListener('input', mcpTransportChanged);
 $('#btnAgentWorkspaceAdd').onclick = addAgentWorkspace;
 $('#btnAgentImportDsh').onclick = () => {
   const input = $('#agentDshFile');

@@ -83,7 +83,7 @@ The WebUI has sixteen tabs.
 | Cache management | see disk usage, preview cleanup, and manage training data, logs, temporary files and detection results |
 | Data migration | copy or move selected categories from a current or 0.1.0 project. Preview conflicts and source cleanup before running |
 | Signature | compute or verify SHA-256 for the standard weight file in every `model\<name>\` |
-| MCP | configure STDIO / HTTP MCP servers and inspect their tool lists |
+| MCP | enable or disable individual servers, configure STDIO / HTTP and inspect tool lists |
 | RAG | configure a RAGFlow address, port and API key environment variable; test the connection and load datasets; use the Workflow tab to control retrieval and the Logs tab to inspect each retrieval flow |
 | Credits | Open separate WebUI and MCP tabs for project licenses, third-party notices, dependency versions and license texts. The WebUI tab also lists design and protocol references. |
 
@@ -907,7 +907,6 @@ script\                 source build scripts (launcher, runtime, release)
   python\               project Python, WebUI and MCP Bluetooth dependencies, WebUI Python license manifest
   LICENSE  THIRD-PARTY-NOTICES.txt  licenses\   MCP server and dependency license materials
   java\ libs\ dlqq_mcp_server.jar   built-in MCP server runtime
-  mcp-http\                         loopback provider for the built-in HTTP server
   default_workspace\    default Agent workspace
 licenses\               bundled third-party license texts and licenses of non-distributed reference implementations
 .release\               release output (bin / zip / exe / .iss_files, not in git)
@@ -1074,17 +1073,30 @@ Embedding models only appear on the Service page, never in Chat / Agent.
 
 ### MCP / Agent (optional)
 
-The **MCP** tab defaults to **HTTP (built-in, automatic startup)**. WebUI runs
-`.runtime\dlqq_mcp_server.jar` with the bundled Java runtime, the working directory
-`.runtime\default_workspace` and `--transport http -json`. Each WebUI instance gets its own
-loopback port and random path. No URL is required. An unchanged legacy built-in STDIO entry
-upgrades automatically. Manually configured servers keep their settings.
+The **MCP** tab includes two independent dlqq-mcp presets for JSON tool results.
 
-For an independently managed server, select regular HTTP and enter its actual URL, for example
-`http://127.0.0.1:49129/mcp`. When starting a separate dlqq server, include `--transport http -json`
-and check its listening interfaces and firewall rules. For STDIO, enter the command, arguments
-and working directory. For example, use `java` with `-Dfile.encoding=UTF-8 -jar "<MCP-SERVER-JAR>" -json`.
-The `-json` switch is specific to dlqq. Follow each third-party server's own instructions.
+| Name | Transport | Default | Connection |
+|---|---|---|---|
+| `dlqq-mcp` | STDIO | Enabled | WebUI runs `dlqq_mcp_server.jar -json` with bundled Java and stops the child when disabled |
+| `dlqq-mcp-http` | HTTP | Disabled | Connects to the external service at `http://127.0.0.1:49129/mcp` and disconnects only the client when disabled |
+
+The switch next to the server selector takes effect immediately for a saved configuration and
+leaves other form edits unsaved. New entries start disabled. Disabled servers receive no probes,
+reconnects, Chat, Agent, QQ or permission requests. Agent retains session tool choices. When
+both presets are enabled, workspace permission queries prefer STDIO. The STDIO placeholder
+`${runtime}` resolves to the current project's `.runtime` directory at startup.
+
+To use HTTP, select `dlqq-mcp-http`. For an existing server, enter its URL, save and enable it.
+To run the bundled server separately at the default address, select **Copy launch command**
+and run the following command in PowerShell from the WebUI root.
+
+```powershell
+.\.runtime\java\bin\java.exe "-Dfile.encoding=UTF-8" -jar .\.runtime\dlqq_mcp_server.jar --transport http --host 127.0.0.1 --port 49129 --path /mcp -json
+```
+
+The server's `-json` startup flag controls JSON output. Clients cannot change a running server's
+output mode. Multiple WebUI instances can share an HTTP server. WebUI never starts, restarts
+or stops it. Follow each third-party server's own instructions.
 
 Chat, Agent and QQ sessions share the same result viewer. WebUI recognizes dlqq JSON using
 the server handshake and the MCP `structuredContent` field. No format switch is needed.
@@ -1099,14 +1111,15 @@ For a JSON web result over 12,000 characters the model receives a shorter JSON o
 `data.truncated`. The full result remains available in the viewer. Agent and QQ retain their
 own permissions and tool selection.
 
-Definitions live in `.cache\config\mcp\servers.json`. Use **Connect and list tools** to test a
-connection. Unsaved settings preview the tool list without replacing the active catalog.
-Startup detection writes `.cache\detection\mcp.json`. **Detect all**
-runs it again. Built-in HTTP and STDIO processes follow the WebUI lifecycle. A configuration
-change restarts the affected connection. External HTTP servers are managed separately.
-WebUI monitors child processes and periodically calls `tools/list` on idle HTTP connections
-to check availability and refresh the catalog. Reconnects use exponential backoff from 500 ms
-up to 30 seconds. A successful reconnect or a `notifications/tools/list_changed` event refreshes
+Definitions live in `.cache\config\mcp\servers.json`. Use **Connect and list tools** to test an
+enabled server. Unsaved settings preview the tool list without replacing the active catalog.
+Startup detection checks enabled servers and writes `.cache\detection\mcp.json`. **Detect enabled**
+runs it again. WebUI monitors STDIO child processes and calls `tools/list` every two seconds
+on idle HTTP connections to check availability and refresh the catalog. If an HTTP server is
+offline at startup or disconnects later, WebUI repeats the handshake at the same URL. Failed
+attempts back off from 500 ms to 30 seconds. Success resets the delay. This works after every
+disconnect. Select **Reconnect** to try immediately.
+A successful reconnect or a `notifications/tools/list_changed` event refreshes
 the MCP tab and Agent tool list. New tools are selected by default and removed tools are dropped.
 During an Agent turn, WebUI injects catalog changes before the next model step and updates the `tools`
 declaration for that step. It never automatically replays a non-idempotent call already dispatched.
@@ -1261,7 +1274,7 @@ Images sent to the bot are downloaded from the message attachments and passed to
 
 If generation fails, the connection drops or the turn stops, the session keeps the content received so far and marks the turn as interrupted or stopped. After a forced WebUI shutdown, reopening the session shows the last saved progress.
 
-QQ discovers tools from the configured MCP servers before each conversation turn. The QQ status shows separate built-in and MCP tool counts. Session tool steps show calls and results, and the QQ log records server connection failures.
+QQ discovers tools from globally enabled MCP servers before each conversation turn. The QQ status shows separate built-in and MCP tool counts. Session tool steps show calls and results, and the QQ log records server connection failures.
 
 Use **＋** on a workspace row to create and activate a session there; the new session uses the model and reasoning level chosen from the **New session default model** button at the top of the QQ tab. The first session of a new workspace also uses that setting. Existing sessions keep their own model. The model selector beside the session title saves your selection for the viewed session. It takes effect on that session’s next message. Switching back restores its saved model.
 
@@ -1283,7 +1296,7 @@ Node.js SDK is neither used at runtime nor distributed; see Credits and
 `licenses\QQBOT-NODEJS-MIT.txt` for the MIT license.
 
 The **Agent** tab lists detected Codex CLI and API models whose tool capability is not explicitly unsupported, plus
-saved MCP servers. Model and thinking level are combined into one composer button. The tool button
+globally enabled MCP servers. Model and thinking level are combined into one composer button. The tool button
 shows `工具 · 146` (the total number of selected tools, including built-in and MCP tools). Opening it
 shows a **full-screen tool list**: built-in RAGFlow tools (`ragflow_list_datasets` lists knowledge
 bases, `ragflow_search` searches chunks, and `ragflow_llm_search` uses the API/CLI model selected on
@@ -1305,10 +1318,10 @@ Each server stores its own enabled state and tool selection; the session JSON ke
 immediately only for a session that has already sent a user message; an empty draft whose only
 change is MCP/model settings is not persisted and does not appear in the session list. When the
 master switch or a specific server is off, that server's `tools` are not
-sent to the model, while MCP processes stay resident and other sessions are unaffected. If two
+sent to the model. Shared connections and other sessions are unaffected. If two
 enabled servers expose the same tool name, the backend keeps the first enabled server to avoid
-ambiguous calls. A new session enables every configured MCP server and selects all tools after each
-server's first tool load. Old sessions that only have the single `server` / `tools` fields are
+ambiguous calls. New sessions inherit the preceding session's choices. Without prior settings, they
+use all globally enabled servers and select all tools on first load. Old sessions with only `server` / `tools` are
 migrated to one enabled server automatically. A new session is not saved as an empty shell; the first actual
 user message creates and persists it, and it then survives a reload, workspace switch, or restart.
 Refreshing while only MCP settings have changed discards that unsaved draft instead of creating an

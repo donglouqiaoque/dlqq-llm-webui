@@ -401,8 +401,6 @@ try {
     # ---- 2. validate inputs -------------------------------
     $JavaHome  = Join-Path $RuntimeDir 'java'
     $JlinkExe  = Join-Path $JavaHome 'bin\jlink.exe'
-    $JavacExe  = Join-Path $JavaHome 'bin\javac.exe'
-    $HttpProvider = Join-Path $ProjectDir 'code\tools\DlqqLoopbackProvider.java'
     $JmodsDir  = Join-Path $JavaHome 'jmods'
     $JarFile   = Join-Path $RuntimeDir 'dlqq_mcp_server.jar'
     $McpLicense = Join-Path $RuntimeDir 'LICENSE'
@@ -421,8 +419,6 @@ try {
         @{ Path = $IconFile;       Name = 'script\compile_start\logo.ico' },
         @{ Path = $IconPng;        Name = 'script\compile_start\logo.png' },
         @{ Path = $JlinkExe;       Name = 'Java jlink.exe' },
-        @{ Path = $JavacExe;       Name = 'Java javac.exe' },
-        @{ Path = $HttpProvider;   Name = 'MCP loopback provider source' },
         @{ Path = $JmodsDir;       Name = 'Java jmods' },
         @{ Path = $JarFile;        Name = 'dlqq_mcp_server.jar' },
         @{ Path = $McpLicense;     Name = '.runtime\LICENSE (MCP server license)' },
@@ -538,11 +534,6 @@ try {
     $BinLibs = Join-Path $BinRuntime 'libs'
     Write-Step "Copying the dependency jars -> $BinLibs"
     Copy-Tree $LibsDir $BinLibs
-    # The release runs a trimmed JRE. Compile the WebUI-owned listener here.
-    $HttpClasses = Join-Path $BinRuntime 'mcp-http'
-    Ensure-Dir $HttpClasses
-    & $JavacExe --add-exports 'jdk.httpserver/sun.net.httpserver=ALL-UNNAMED' -encoding UTF-8 -proc:none -d $HttpClasses $HttpProvider
-    if ($LASTEXITCODE -ne 0) { throw 'Failed to compile the MCP loopback provider.' }
     $libStats = Get-DirStats $BinLibs
     Write-Ok ("Copied {0} jars ({1} MB)." -f $libStats.Count, $libStats.MB)
 

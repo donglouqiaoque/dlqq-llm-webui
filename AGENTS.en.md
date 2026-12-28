@@ -160,7 +160,6 @@ script/                 source build scripts
   LICENSE  THIRD-PARTY-NOTICES.txt  licenses/   MCP and dependency notices beside the JAR
   java/ libs/           Java runtime and dependency jars for the built-in MCP server
   dlqq_mcp_server.jar   built-in MCP server
-  mcp-http/             compiled loopback provider for built-in HTTP
   default_workspace/    default Agent workspace
   mingw64/              MinGW-w64 used to build start.exe (build output)
 .release/               release output (bin / zip / exe / .iss_files, not in git)
@@ -228,8 +227,7 @@ code/                   Python backend source root
   tools/                Tool access and permissions
     agent_tools.py      Built-in image reading and RAGFlow tools
     mcp_client.py       STDIO / Streamable HTTP, tool definitions and calls
-    mcp_builtin.py      built-in HTTP process, config migration and local endpoint
-    DlqqLoopbackProvider.java  loopback binding for the built-in server
+    mcp_builtin.py      dlqq-mcp transport presets, runtime paths and legacy config detection
     dlqq_results.py     Chinese tool names, native JSON validation and model input
     webui_mcp.py        MCP settings, status, reconnects and health checks
     webui_permissions.py  Workspace permission queries, changes and built-in tool checks
@@ -396,7 +394,7 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   log or Python process. Conflicts require an always-on-top input dialog. Accept only a free port
   from 1 through 65535. Never switch automatically. Cancel, close or empty Enter exits.
   Python inherits the listener and must never release and rebind it. Direct Python launches bind
-  before cache upgrades and MCP startup.
+  before cache upgrades and MCP connections.
 - **Security**: the console binds `127.0.0.1` only, generates a one-shot token per start and checks
   it on every `/api/*` call.
 
@@ -424,10 +422,11 @@ moving files. Offline tests compare the first-party asset inventory with the sta
 | GET | `/api/service/configs` | service-page dropdown: local configs + chat / embedding models from OpenAI-compatible APIs and CLI |
 | GET | `/api/mcp/configs` | MCP server definitions (STDIO / HTTP) + last detection result |
 | POST | `/api/mcp/configs` | save MCP server definitions to `.cache/config/mcp/servers.json` |
+| POST | `/api/mcp/enabled` | send `id` and boolean `enabled` to update one global switch and connect or disconnect immediately |
 | GET | `/api/mcp/permissions` | Read MCP resource and operation permissions and available levels for `workspace_id` and `session_id` |
 | POST | `/api/mcp/permissions` | Send the same IDs plus `resource_mode`, `operation_mode` or both. MCP handles approval. Read back and return the effective levels |
-| POST | `/api/mcp/test` | connect and return the tool list. Only refresh the saved server catalog when `persistent` is true |
-| POST | `/api/mcp/detect` | detect all MCP servers at startup/manually; result saved to `.cache/detection/mcp.json` |
+| POST | `/api/mcp/test` | test an enabled server, returning 409 for disabled servers. Only refresh the saved catalog when `persistent` is true |
+| POST | `/api/mcp/detect` | check enabled servers at startup or manually and save results in `.cache/detection/mcp.json` |
 | GET | `/api/openai/configs` | OpenAI-compatible API configs + model/tool/thinking detection results (never returns Keys) |
 | POST | `/api/openai/configs` | save API configs to `.cache/config/api/providers.json` and detect models immediately |
 | POST | `/api/openai/detect` | detect `/models` for every saved API at startup; result saved to `.cache/detection/api.json` |
@@ -446,7 +445,7 @@ moving files. Offline tests compare the first-party asset inventory with the sta
 | GET | `/api/workspaces` | Agent workspace registry (path, title, default workspace) |
 | POST | `/api/workspaces` | `action=add` adds an absolute-path workspace; `rename` rejects the default workspace; `delete` removes a non-default workspace and requires both `confirm_name` (title) and `confirm_path` (absolute path), moving its Agent sessions into the default workspace first |
 | POST | `/api/workspaces/pick` | open the native directory picker and return the absolute path |
-| POST | `/api/mcp/restart` | manually reconnect one MCP server and refresh its tools |
+| POST | `/api/mcp/restart` | reconnect an enabled MCP server and refresh its tools, returning 409 when disabled |
 | GET | `/api/rag/config` | read the RAGFlow connection config (never returns the API key; returns `api_key_env` and `env_ready`) |
 | POST | `/api/rag/config` | save RAGFlow address / port / API key environment variable name / timeout / page size / default datasets / retrieval model / workflow to `.cache/config/rag/ragflow.json` (never the key itself) |
 | POST | `/api/rag/test` | connect to RAGFlow and return the `/api/v1/datasets` list; a draft config is allowed and the API key is read from the process environment |
@@ -456,7 +455,7 @@ moving files. Offline tests compare the first-party asset inventory with the sta
 | POST | `/api/rag/logs/clear` | clear the RAG retrieval flow logs |
 | GET | `/api/rag/probe` | probe the RAGFlow environment variable, address and dataset connectivity, return the `datasets` name/ID list, and refresh the cached RAGFlow status shown on the Environment page; used at WebUI startup and by the RAG tab's manual check |
 | POST | `/api/rag/retrieve` | call RAGFlow `/api/v1/retrieval` for a retrieval test and return matched chunks |
-| GET | `/api/agent/configs` | tool-capable models, MCP servers and detection results for Agent |
+| GET | `/api/agent/configs` | available models, enabled servers, `disabled_servers` IDs and detection results for Agent |
 | GET | `/api/agent/tools?server=<id>` | list a server's tools for Agent multi-select; each item returns the raw `name` and the model-facing `public_name` (`mcp__<serverName>__<rawName>`) |
 | POST | `/api/agent/chat` | Agent tool loop; SSE: `meta` / `inject` / `steer` / `compaction` / `context` / `reasoning` / `tool_pending` / `tool` / `tool_result` / `token` / `done` / `error`; API and CLI model `done.usage` / `done.session_usage` carry turn and session totals; `compact=true` compacts manually; `servers` is the list of enabled MCP server ids (legacy clients send only `server`), `mcp_enabled=false` sends no servers or `tools`; `meta.servers` / `meta.tool_errors` report server names and load failures; `inject.items` is sent only when this turn actually appends AGENTS.md / runtime-context / clock-snapshot / tool-catalog-change / model-switch messages, or when the first/updated system prompt and tool definitions are shown, describing the new context and its “first injection / updated / new snapshot / model switch” tag; `compaction` reports automatic-compaction running/none/error progress, with the final result still delivered through `inject.items` (`kind=compaction`, same id); `steer` reports an interjection delivered at a step boundary |
 | POST | `/api/agent/inbox` | Running-Agent interjection inbox: `session_id` + `content` (string or OpenAI content array) + optional `ts` / `request_id`; returns `accepted=true, placement=steering, id=<stable id>` while the current turn can still accept it, otherwise `accepted=false, placement=queue` so the client queues it; identical messages are reconciled by id |
@@ -826,15 +825,21 @@ Show messages below the reply threshold as ordinary bubbles whether idle or runn
 QQ submits raw MCP tool names in the `tools` request field. Agent assigns model-facing names per server and dispatches calls by their original names. Every QQ turn registers `qq_send_reply` and binds its send callback through a temporary reply key, workspace and session. `qq_send_file` requires a file reply channel and at least read-only resource access. Files must be inside the current QQ workspace. The gateway event determines the recipient and the message being answered. Regular files use upload type 4 and message type 7. File and text replies to the same inbound message share an increasing sequence. Chunking starts at 5 MiB and regular files are limited to 100 MiB.
 
 **MCP / Agent** uses `tools/mcp_client.py` for STDIO (one JSON message per line) and Streamable
-HTTP. HTTP carries the negotiated protocol version and `Mcp-Session-Id`. The built-in `dlqq-mcp`
-runs under `tools/mcp_builtin.py` with `--transport http -json` in `.runtime\default_workspace`.
-`DlqqLoopbackProvider.java` binds the bundled Java HTTP server to an OS-assigned port on
-`127.0.0.1`. Accept only the port and random path reported by this child. Never probe or reuse
-another instance or route built-in calls through proxies or redirects. Source runs compile the
-provider on demand with the bundled JDK. `make_release_env.ps1` precompiles it into
-`.runtime\mcp-http` for releases. Verify `jdk.httpserver`, `--add-exports` and class loading when
-changing the JDK. WebUI manages built-in HTTP and STDIO children, and only the connection for
-external HTTP. The monitor checks children every 0.5 seconds. Every two seconds it calls
+HTTP. Enable `dlqq-mcp-stdio` by default with bundled Java and `-json`. Disable `dlqq-mcp-http` by default.
+The global `enabled` flag controls connections. Disabling a server closes its client, stops retries,
+and excludes tools from cached detection results and old snapshots. Chat, Agent, QQ and permission
+queries use only globally enabled servers. Permission queries prefer STDIO, then HTTP.
+Agent session switches control tool use in that session. Preserve selections while globally disabled.
+HTTP connects only to the configured URL, defaulting to `http://127.0.0.1:49129/mcp`.
+Startup detection, connection tests, automatic and manual reconnects, and shutdown must never
+start, restart or stop the HTTP server. Only STDIO manages child processes. The bundled JAR can
+run independently with `--transport http --host 127.0.0.1 --port 49129 --path /mcp -json`.
+Keep the JRE's `jdk.httpserver` module and MCP notices.
+HTTP carries the negotiated protocol version and `Mcp-Session-Id`. Bypass proxies and reject
+redirects for the default local address. After every disconnect, repeat the handshake at the
+same URL with a fresh session and reset backoff on success. Concurrent requests for the same
+configuration share one handshake. The monitor checks connection state and STDIO children
+every 0.5 seconds. Every two seconds it calls
 `tools/list` on idle HTTP connections to check availability and refresh the catalog, skipping busy
 clients. Disconnects trigger automatic reconnect with exponential backoff from 500 ms to 30 seconds.
 A successful reconnect immediately re-fetches the tool list and broadcasts an SSE
@@ -875,11 +880,11 @@ server id list, and `mcp_tools` stores each server's tool selection. The compose
 enable A while disabling B and uses a “tool source” selector to edit one server's tools at a
 time. Sending passes the enabled `servers` and merged `tools` to `/api/agent/chat`; the
 backend pulls tools from every enabled server and routes each call back to the owning server.
-When two enabled servers expose the same tool name, the first enabled server wins. A new session
-enables every configured MCP server and selects all tools after each server's first tool load; old
+When two enabled servers expose the same tool name, the first enabled server wins. New sessions
+inherit prior choices or use all globally enabled servers and select all tools on first load. Old
 sessions with only the single `server` / `tools` fields are migrated to one enabled server. With the
-master switch or a specific server off, its tools are neither sent nor executed while MCP
-processes stay resident; enabled-but-zero-tools also sends no `tools`, and the two states are
+master switch or a specific server off, its tools are neither sent nor executed. Shared client
+connections stay active. Enabling a server with zero selected tools also sends no `tools`. These states are
 stored separately. Server/tool changes are saved immediately only for a session that has already
 sent a user message; an empty draft whose only change is MCP/model settings is not persisted and
 does not appear in the session list. A new session
@@ -999,11 +1004,15 @@ therefore uses DeepSeek's default (enabled) thinking. Merely omitting `reasoning
 mean `off`. After tool results, only local Ollama/Qwen adds an internal continuation user turn so
 a pure tool turn is not rejected with "no user query found in messages"; OpenAI-compatible APIs
 add no extra user message repeating tool results, preserving DSH-style prefix-cache hits. Server
-definitions live in `.cache/config/mcp/servers.json`; startup detects all
-servers and writes `.cache/detection/mcp.json`. A missing configuration gets the built-in HTTP
-server. Keep ID `dlqq-mcp-stdio` stable for existing sessions. Only an unchanged legacy built-in
-STDIO default upgrades automatically. Respect `managed: false`, other custom STDIO and external
-HTTP settings.
+definitions live in `.cache/config/mcp/servers.json`. Format `version: 2` stores independent presets
+and third-party configurations in `servers`. Offer both presets for a missing file. Do not start
+processes on read errors. Preserve the STDIO ID and `dlqq-mcp` tool prefix. Move a legacy HTTP entry
+to its own ID and retain custom URLs. Never re-enable disabled or deleted presets when reloading.
+Expand `${runtime}` relative to the current project after splitting STDIO arguments.
+HTTP `result_format: "json"` describes the expected format. `defaults.http_command` from
+`/api/mcp/configs` is for copying only. The external server's `-json` flag controls its output.
+Never send launch arguments as HTTP request fields.
+Keep `"-Dfile.encoding=UTF-8"` quoted in the copied command so PowerShell passes it as a single argument.
 Each `tools/call` carries the session id, agent id, and the **session's owning workspace**
 absolute path in `params._meta` under `dsh/sessionId`, `dsh/agentId`, and `dsh/workspace`; an MCP
 server can isolate session workspaces from that path. `mcp_client.MCPClient.call_tool(name, args, meta=...)`

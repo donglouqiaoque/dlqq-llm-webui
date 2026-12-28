@@ -16,9 +16,12 @@ import subprocess
 import threading
 import hashlib
 from collections import deque
+from http.client import HTTPException
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
 
+from core import common
 from tools import mcp_builtin
 
 
@@ -26,13 +29,37 @@ class MCPError(RuntimeError):
     pass
 
 
+def is_enabled(config):
+    # 旧版第三方配置没有开关，继续沿用原先的启用状态。
+    return config.get("enabled", config.get("id") != mcp_builtin.HTTP_ID) is True
+
+
 _process_hook = None
 
 
 def set_process_hook(fn):
-    """WebUI 用它把 MCP 子进程加入自己的 Job Object。"""
+    """WebUI 用它把 STDIO 子进程加入自己的 Job Object。"""
     global _process_hook
     _process_hook = fn
+
+
+def transport_for(config):
+    # 旧 HTTP 配置也可能留有 command。传输方式缺失时，地址优先于命令。
+    if kind := str(config.get("transport") or "").strip().lower():
+        return kind
+    if config.get("url") or config.get("managed") is True:
+        return "http"
+    return "stdio" if config.get("command") else "http"
+
+
+def http_url(config):
+    url = str(config.get("url") or "").strip()
+    if not url:
+        raise ValueError("HTTP 配置缺少 URL")
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname or parts.port == 0:
+        raise ValueError("请填写有效的 HTTP 或 HTTPS 地址")
+    return url
 
 
 def _split_args(value):
@@ -137,11 +164,12 @@ class StdioMCPClient(MCPClient):
         return bool(not self._closed and self.proc and self.proc.poll() is None)
 
     def start(self):
-        command = str(self.config.get("command") or "").strip()
+        root = common.find_root()
+        command = mcp_builtin.expand_runtime(str(self.config.get("command") or "").strip(), root)
         if not command:
             raise MCPError("STDIO 缺少 command")
-        args = _split_args(self.config.get("args"))
-        cwd = str(self.config.get("cwd") or "").strip() or None
+        args = [mcp_builtin.expand_runtime(arg, root) for arg in _split_args(self.config.get("args"))]
+        cwd = mcp_builtin.expand_runtime(str(self.config.get("cwd") or "").strip(), root) or None
         kwargs = {
             "cwd": cwd,
             "stdin": subprocess.PIPE,
@@ -203,12 +231,12 @@ class StdioMCPClient(MCPClient):
             with self._lock:
                 pending = list(self._pending.values())
                 self._pending.clear()
-            for ev, box in pending:
+            for box in pending:
                 box[1] = {"error": {"message": "MCP 进程已退出"}}
-                ev.set()
+                box[0].set()
 
     def _send(self, obj):
-        if not self.proc or self.proc.poll() is not None:
+        if not self.alive():
             tail = "\n".join(self._stderr)[-500:]
             raise MCPError("MCP 进程未运行" + (("：" + tail) if tail else ""))
         raw = json.dumps(obj, ensure_ascii=False)
@@ -228,11 +256,13 @@ class StdioMCPClient(MCPClient):
             payload = {"jsonrpc": "2.0", "id": mid, "method": method}
             if params is not None:
                 payload["params"] = params
-            self._send(payload)
-            if not ev.wait(timeout or self.timeout):
+            try:
+                self._send(payload)
+                if not ev.wait(timeout or self.timeout):
+                    raise MCPError(f"MCP 请求超时：{method}")
+            finally:
                 with self._lock:
                     self._pending.pop(mid, None)
-                raise MCPError(f"MCP 请求超时：{method}")
             obj = box[1] or {}
             if "error" in obj:
                 err = obj.get("error") or {}
@@ -261,27 +291,19 @@ class StdioMCPClient(MCPClient):
 
 class _LocalOnly(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise MCPError("内置 MCP 不允许重定向")
+        raise MCPError("本机 MCP 连接不允许重定向")
 
 
 class HttpMCPClient(MCPClient):
     def __init__(self, config, timeout=20):
         super().__init__(config, timeout)
-        self.proc = None
+        try:
+            self.url = http_url(config)
+        except ValueError as exc:
+            raise MCPError(str(exc)) from exc
         self._open = urlopen
-        self.url = str(config.get("url") or "").strip()
-        if config.get("managed") is True and config.get("id") == mcp_builtin.SERVER_ID:
+        if urlsplit(self.url).hostname in ("127.0.0.1", "localhost", "::1"):
             self._open = build_opener(ProxyHandler({}), _LocalOnly()).open
-            self.proc, self.url = mcp_builtin.start(timeout, _process_hook)
-        if not self.url:
-            raise MCPError("HTTP 缺少 url")
-
-    def alive(self):
-        return super().alive() and (not self.proc or self.proc.poll() is None)
-
-    def close(self):
-        super().close()
-        mcp_builtin.terminate(self.proc)
 
     def check_tools(self, timeout=2):
         # 不阻塞正在等待审批或执行命令的会话。HTTP 独立 GET 通知流未打开时，
@@ -314,9 +336,14 @@ class HttpMCPClient(MCPClient):
                 ctype = (resp.headers.get("Content-Type") or "").lower()
                 raw = resp.read().decode("utf-8", errors="replace")
         except HTTPError as e:
-            body = e.read().decode("utf-8", errors="replace")
-            raise MCPError(f"HTTP {e.code}：{body[:500]}")
-        except (URLError, OSError) as e:
+            if e.code in (404, 410):
+                # 服务器重启后旧会话可能失效。交由监控线程重新握手，不重发工具调用。
+                self.close()
+            with e:
+                body = e.read(2048).decode("utf-8", errors="replace")
+            raise MCPError(f"HTTP {e.code}：{body[:500]}") from e
+        except (URLError, OSError, HTTPException) as e:
+            self.close()
             raise MCPError(f"无法连接 MCP HTTP：{e}")
         if "text/event-stream" in ctype:
             return self._parse_sse(raw)
@@ -386,16 +413,21 @@ class HttpMCPClient(MCPClient):
 
 
 def client_for(config, timeout=20):
-    transport = str(config.get("transport") or ("stdio" if config.get("command") else "http")).lower()
+    if not is_enabled(config):
+        raise MCPError("MCP 服务器已禁用")
+    transport = transport_for(config)
     if transport == "http":
         client = HttpMCPClient(config, timeout=timeout)
-    else:
+    elif transport == "stdio":
         client = StdioMCPClient(config, timeout=timeout)
         client.start()
+    else:
+        raise MCPError("MCP 传输只能是 stdio 或 http")
     try:
         client.initialize()
-        if isinstance(client, HttpMCPClient) and client.proc and client.server_name != mcp_builtin.SERVER_INFO_NAME:
-            raise MCPError("内置 MCP 握手返回了未知的服务器名称")
+        if (isinstance(client, HttpMCPClient) and config.get("id") in (mcp_builtin.SERVER_ID, mcp_builtin.HTTP_ID)
+                and client.url == mcp_builtin.DEFAULT_URL and client.server_name != mcp_builtin.SERVER_INFO_NAME):
+            raise MCPError("默认 MCP 地址上的服务器并非 dlqq-mcp-server，请检查地址")
     except Exception:
         client.close()
         raise

@@ -11,7 +11,7 @@ import uuid
 from llm.llm_tools import mcp_result
 from storage.webui_sessions import _default_workspace_dir, _session_id, load_session
 from tools import dlqq_results
-from tools.webui_mcp import ensure_mcp_client, load_mcp_servers
+from tools.webui_mcp import enabled_mcp_servers, ensure_mcp_client, mcp_entry
 
 
 CHAT_WEB_SEARCH_TOOL = "dlqq_deepseek_web_search"
@@ -43,6 +43,13 @@ class ChatContext:
         client = self.clients.get(name)
         if name not in CHAT_WEB_TOOLS or client is None:
             return call.result(f"{name} 工具不可用：dlqq-mcp 未连接或没有该工具", True)
+        # 工具发现后可能已完成重连。只复用同一配置的新连接，不把请求转到别的地址。
+        if not client.alive():
+            entry = mcp_entry(client.config.get("id"))
+            if entry and entry.get("state") == "connected" and entry.get("config") == client.config:
+                client = entry["client"]
+            else:
+                return call.result(f"{name} 工具不可用：MCP 服务器已禁用或断开", True)
         meta = {"dsh/sessionId": self.session_id, "dsh/agentId": "dlqq-llm-chat",
                 "dsh/workspace": _default_workspace_dir()}
         try:
@@ -54,7 +61,7 @@ class ChatContext:
 
 def _web_tools():
     found = {}
-    for server in load_mcp_servers():
+    for server in enabled_mcp_servers():
         try:
             client = ensure_mcp_client(server)
             tools = client.list_tools()
