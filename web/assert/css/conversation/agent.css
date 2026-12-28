@@ -140,76 +140,11 @@
                          font:12px/1.5 Consolas, monospace; color:#aab4c4;
                          background:#0b1017; border:1px solid #202a38; border-radius:7px; }
   .agent-tool-step .agent-tool-result:empty { display:none; }
-  /* MCP 工具结果按类型展示：文件读取、目录树、搜索命中、diff、JSON、普通文本。 */
-  .agent-tool-result { margin:5px 0 0 23px; min-width:0; }
-  .tool-result-head { display:flex; align-items:center; gap:7px; flex-wrap:wrap;
-                      margin:0 0 6px; color:#8fa3bf; font-size:11px; line-height:1.4; }
-  .tool-result-title { color:#cfe1ff; font:12px Consolas, "Courier New", monospace;
-                       overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
-                       max-width:min(520px, 70%); }
-  .tool-result-meta { color:#66748a; }
-  .tool-result-badge { flex:0 0 auto; border:1px solid #33465e; border-radius:999px;
-                       padding:0 6px; color:#9fb8d8; font-size:10px; line-height:1.6; }
-  .tool-result-badge.add { border-color:#2d5d40; color:#88e0a8; background:#0d1a13; }
-  .tool-result-badge.del { border-color:#5b3036; color:#ffadb4; background:#1a0f12; }
-  .tool-code, .tool-tree, .tool-json, .tool-text {
-    margin:0; padding:8px 10px; max-height:360px; overflow:auto;
-    white-space:pre; word-break:normal; tab-size:4;
-    font:12px/1.55 Consolas, "Courier New", monospace; color:#b9c6d8;
-    background:#0b1017; border:1px solid #202a38; border-radius:7px;
-  }
-  .tool-tree { color:#9fc4e8; }
-  .tool-text { white-space:pre-wrap; word-break:break-word; }
-  .tool-diff { border:1px solid #202a38; border-radius:7px; overflow:hidden;
-               background:#0b1017; }
-  .tool-diff-body { max-height:380px; overflow:auto; padding:4px 0; }
-  .tool-diff-line { display:flex; gap:8px; padding:0 9px; white-space:pre;
-                    font:12px/1.55 Consolas, "Courier New", monospace; color:#9aa8ba; }
-  .tool-diff-line .ln { flex:0 0 46px; text-align:right; color:#4f5e73;
-                        user-select:none; }
-  .tool-diff-line .sign { flex:0 0 10px; text-align:center; color:#66748a; }
-  .tool-diff-line.add { background:rgba(46,160,67,.13); color:#a7f3c0; }
-  .tool-diff-line.del { background:rgba(248,81,73,.12); color:#ffb3b8; }
-  .tool-diff-line.ctx { color:#8b98a9; }
-  .tool-diff-line.hunk { background:#0f1a28; color:#79b8ff; }
-  .tool-diff-line.meta { background:#101722; color:#8fa3bf; padding-top:2px;
-                         padding-bottom:2px; }
-  .tool-search { display:flex; flex-direction:column; gap:6px; max-height:380px; overflow:auto; }
-  .tool-search-hit { border:1px solid #202a38; border-left:3px solid #3a6ea5;
-                     border-radius:6px; background:#0b1017; padding:6px 8px; }
-  .tool-search-path { color:#bcd3f2; font:11px/1.45 Consolas, "Courier New", monospace;
-                      word-break:break-all; }
-  .tool-search-line { color:#f0c674; font:11px/1.45 Consolas, "Courier New", monospace;
-                      margin-top:2px; }
-  .tool-search-context { margin:5px 0 0; padding:5px 7px; max-height:150px; overflow:auto;
-                         white-space:pre; font:11px/1.5 Consolas, "Courier New", monospace;
-                         color:#9fb0c6; background:#080d13; border-radius:5px; }
-  .tool-kv { border:1px solid #202a38; border-radius:7px; overflow:auto;
-             background:#0b1017; max-height:360px; }
-  .tool-kv-row { display:flex; gap:10px; padding:4px 9px; border-top:1px solid #182230;
-                 font:12px/1.5 Consolas, "Courier New", monospace; }
-  .tool-kv-row:first-child { border-top:0; }
-  .tool-kv-key { flex:0 0 140px; color:#8fa3bf; word-break:break-all; }
-  .tool-kv-value { flex:1 1 auto; min-width:0; color:#cfdae8; white-space:pre-wrap;
-                   word-break:break-word; }
-  .tool-result-error { border:1px solid #5a2a30; border-left:3px solid #e38b93;
-                       background:#180d10; border-radius:7px; padding:7px 9px;
-                       color:#ffb6bd; font:12px/1.55 Consolas, "Courier New", monospace;
-                       white-space:pre-wrap; word-break:break-word; max-height:300px;
-                       overflow:auto; }
-  .tool-raw { margin-top:6px; }
-  .tool-raw > summary { color:#66748a; font-size:10px; cursor:pointer; user-select:none; }
-  .tool-raw > summary:hover { color:#91a7c4; }
-  .tool-raw pre { margin:4px 0 0; max-height:220px; overflow:auto; }
   .agent-tool-args-wrap { margin:5px 0 0 23px; }
   .agent-tool-args-wrap > summary { color:#66748a; font-size:10px; cursor:pointer;
                                     user-select:none; }
   .agent-tool-args-wrap > summary:hover { color:#91a7c4; }
   .agent-tool-args-wrap pre { margin:4px 0 0; max-height:220px; overflow:auto; }
-  .tool-empty { color:var(--muted); font-size:11px; }
-  .agent-tool-result pre { margin:0; padding:8px 10px; max-height:380px; }
-  .agent-tool-result .tool-search-context { max-height:150px; padding:5px 7px; }
-  .agent-tool-result .tool-raw pre { margin:4px 0 0; max-height:220px; }
   .agent-image-step { padding:4px 0 4px 23px; }
   .agent-image-step img { display:block; max-width:min(100%, 760px); max-height:520px;
                           object-fit:contain; border:1px solid var(--line);

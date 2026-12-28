@@ -411,6 +411,8 @@ def _context_strip_images(value):
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
+            if key == "_dlqq_tool" and value.get("role") == "tool":
+                continue
             if key == "url" and isinstance(item, str) and item.startswith("data:"):
                 out[key] = "<image>"
             else:
@@ -1046,6 +1048,8 @@ class ContextWindow:
             rows = agent_request_messages(rows, "", self.vision)
         if self.cli:
             clean, images = cli_client._split_cli_images(rows, estimate=True)
+            for row in clean:
+                row.pop("_dlqq_tool", None)  # 计量与 wire_messages 发出的内容一致。
             count = _text_tokens(cli_client.codex_prompt(clean, tools)) + 1200 * len(images)
         elif openai_models.responses(self.api, self.model):
             # 原生检索会把定义移入 tool_search_output，并在同轮重放推理项。

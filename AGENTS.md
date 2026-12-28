@@ -125,6 +125,7 @@ script/                 源码构建脚本
   LICENSE  THIRD-PARTY-NOTICES.txt  licenses/   MCP 自有许可和依赖声明，与 JAR 同级
   java/ libs/           内置 MCP 服务器的 Java 运行时和依赖 jar
   dlqq_mcp_server.jar   内置 MCP 服务器
+  mcp-http/             内置 HTTP 服务的本机回环监听组件（编译产物）
   default_workspace/    Agent 默认工作区
   mingw64/              编译 start.exe 用的 MinGW-w64（构建产物）
 .release/               发行包输出（bin / zip / exe / .iss_files，不进版本库）
@@ -192,6 +193,9 @@ code/                   Python 后端源码根
   tools/                工具访问与权限
     agent_tools.py      内置图片读取与 RAGFlow 工具
     mcp_client.py       STDIO / Streamable HTTP、工具定义和调用
+    mcp_builtin.py      内置 HTTP 进程、配置迁移和本机端点
+    DlqqLoopbackProvider.java  内置服务的本机端口绑定
+    dlqq_results.py     dlqq 工具中文名、原生 JSON 校验和模型输入
     webui_mcp.py        MCP 配置、状态、重连和健康监控
     webui_permissions.py  工作区权限查询、变更和内置工具校验
     webui_openai_tools.py 官方 OpenAI 大工具目录的本地检索
@@ -226,12 +230,14 @@ web/                    前端（被 webui.py 托管，不需要单独服务器�
       providers/        models.js API 与共用模型设置、cli.js CLI 设置与日志、
                         model-picker.js 模型菜单和 thinking.js 思考等级
       tools/            mcp-form.js 与 mcp.js 管理服务器、permissions.js 权限、rag.js 检索
+                        dlqq-results.js 负责 dlqq 结构化工具结果
       training/         training.js 从零训练、finetune.js 微调、logs.js 终端与日志回填
       storage/          cache.js 缓存管理、migration.js 迁移预览与执行
       system/           环境、配置、桥接服务、签名和版权鸣谢
     css/
       base/             布局、控件、弹窗、状态提示和主题覆盖
       conversation/     Markdown、对话、Agent、QQ、输入区与响应式布局
+                        tool-results.css 负责工具卡片的布局和主题
       pages/            训练与微调、模型、桥接、系统、缓存、迁移、RAG 与版权鸣谢
   libs/                 本地第三方前端库：xterm.js / marked / DOMPurify / KaTeX
 properties/train/       四个训练配置（要开源，注释写给外人看）
@@ -359,7 +365,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | POST | `/api/mcp/configs` | 保存 MCP 服务器配置到 `.cache/config/mcp/servers.json` |
 | GET | `/api/mcp/permissions` | 按 `workspace_id`、`session_id` 查询 MCP 资源权限、操作权限和可选等级 |
 | POST | `/api/mcp/permissions` | 同一对 ID，加 `resource_mode`、`operation_mode` 中至少一项。由 MCP 审批，回读后返回实际等级 |
-| POST | `/api/mcp/test` | 连接 MCP 服务器并返回 tools/list |
+| POST | `/api/mcp/test` | 连接 MCP 服务器并返回工具列表。`persistent` 为真时才同步已保存服务器的目录 |
 | POST | `/api/mcp/detect` | 启动时/手动检测全部 MCP 服务器，结果写入 `.cache/detection/mcp.json` |
 | GET | `/api/openai/configs` | OpenAI 兼容 API 配置 + 模型、工具、思考能力检测结果（不返回 Key） |
 | POST | `/api/openai/configs` | 保存 API 配置到 `.cache/config/api/providers.json`，并立即检测模型 |
@@ -590,7 +596,7 @@ API 页点击模型行可手工覆盖上述字段，保存在 `.cache/config/api
 **上下文预算与压缩**
 
 - `ContextWindow` 统一检查对话（含联网工具前后）、Agent 和 QQ 的 API / CLI 请求。按实际发送的消息、前缀、工具和图片估算。Codex 用 `usable_context` 和 `codex_prompt`，Responses 按投影后的 `input`、`tools` 和本轮重放项计数。ASCII 每四个字符约一 token，非 ASCII 每字符约一 token，图片每张约 1200。按模型保存 `token_scale_model` 与 `token_scale`，用实际输入量平滑校准。Codex 从 `turn.completed.usage` 读取总输入、缓存读和输出，缓存读已经包含在输入中。
-- 在可用窗口的 80% 与扣除输出预算和安全余量后的输入预算中取较小值作为阈值。API 为输出最多预留半个窗口，保留小于 1024 的用户设置。`context` 事件返回 `threshold` 和 `limit`。超过阈值先裁剪超过 8192 字符的工具结果，保留开头 4096 和末尾 1024 字符。仍超限时为近期历史预留约 16% 的空间，按完整工具组分段摘要。每段带上前段检查点并独立核算预算。API 摘要沿用对应接口和工具定义，Codex 单独调用同一模型且不挂载宿主工具。摘要调用不得执行工具。
+- 在可用窗口的 80% 与扣除输出预算和安全余量后的输入预算中取较小值作为阈值。API 为输出最多预留半个窗口，保留小于 1024 的用户设置。`context` 事件返回 `threshold` 和 `limit`。超过阈值先裁剪超过 8192 字符的工具结果。普通文本保留开头 4096 和末尾 1024 字符。`model_tool_row` 为原生 JSON 记录保留 `_dlqq_tool` 来源标记，`history_excerpt` 复核工具名后在 5120 字符内按字段裁剪并标记 `data.truncated`。`wire_messages` 不向供应商发送来源标记。仍超限时为近期历史预留约 16% 的空间，按完整工具组分段摘要。每段带上前段检查点并独立核算预算。API 摘要沿用对应接口和工具定义，Codex 单独调用同一模型且不挂载宿主工具。摘要调用不得执行工具。
 - 保留本轮实际用户输入、恢复和运行中注入的插话以及最新待处理工具组。摘要不可用时按完整组裁剪。重注入的工作区、指令和时钟也计入预算。发送前复核，必要内容超限时明确报错。只有上游报告上下文溢出、当前步骤无可见输出且请求确实变短时，才重试该模型步骤一次。禁止重放已执行的工具。
 - 对话页的 `chat_checkpoint` 只保存替换的历史前缀，用模型标识和原消息前缀摘要校验，在合并分页历史后复用。浏览器保存和分页读取不得覆盖或回传此字段。Agent 和 QQ 继续用 `model_history` 及运行时检查点保存压缩结果，界面历史独立保留。三个页面使用同一压缩进度卡片，按 ID 替换为最终结果，展示压缩前后估算量。
 - 系统提示词、上下文注入和共享压缩提示词使用中文。输出语言跟随会话的主要语言。
@@ -691,10 +697,15 @@ QQ 接收线程按顺序分发消息，模型轮次在后台按会话独立运�
 
 QQ 的 `tools` 请求字段使用 MCP 原始工具名。Agent 按服务器投影模型侧名称，再以原名执行。QQ 回合固定注册 `qq_send_reply`，通过临时回复标识、工作区和会话共同绑定发送回调。`qq_send_file` 需要文件回复通道和至少只读的资源权限，限当前 QQ 工作区内的文件。网关事件决定收件人和被回复的消息。普通文件使用类型 4 上传，再以类型 7 回复。同一入站消息的文件和文本回复共享递增序号。达到 5 MiB 时分片，普通文件上限 100 MiB。
 
-**MCP / Agent**：`mcp_client.py` 只用标准库实现 STDIO（一行一个 JSON）和 Streamable HTTP
-（JSON-RPC POST + Mcp-Session-Id）。已配置的 MCP 客户端在 WebUI 启动时创建并常驻，STDIO 进程
-生命周期跟随 WebUI；修改配置时只重启对应服务器，WebUI 退出时统一关闭。后台监控每 0.5 秒检查
-STDIO 进程，HTTP 每 2 秒做一次 ping 健康检查；发现断连立即在后台重连，不等下一次工具调用；
+**MCP / Agent** 使用 `tools/mcp_client.py` 连接 STDIO（逐行 JSON）或 Streamable HTTP。
+HTTP 按握手结果传递协议版本和 `Mcp-Session-Id`。内置 `dlqq-mcp` 由 `tools/mcp_builtin.py`
+以 `--transport http -json` 启动，工作目录为 `.runtime\default_workspace`。通过
+`DlqqLoopbackProvider.java` 将随包 Java HTTP 服务绑定到 `127.0.0.1` 的系统分配端口，
+只接受本次子进程报告的端口和随机路径。不得探测或复用其他实例，也不得经系统代理或重定向转发
+内置请求。源码环境按需用随包 JDK 编译该组件，发行包由 `make_release_env.ps1` 预编译到
+`.runtime\mcp-http`。更换 JDK 时要核对 `jdk.httpserver`、`--add-exports` 及类加载。
+内置 HTTP 和 STDIO 子进程随 WebUI 启停，外部 HTTP 仅管理连接。监控线程每 0.5 秒检查子进程，
+每 2 秒通过 `tools/list` 检查空闲 HTTP 连接并同步目录，跳过正在执行工具的连接。断连后即后台重连。
 重试失败按 500ms → 30s 指数退避但不会永久停止。重连成功后立即重新拉取工具列表，并通过
 SSE `mcp-status` 广播给前端，MCP 页和 Agent 工具缓存同时刷新；运行中收到 MCP
 `notifications/tools/list_changed` 也会立即重拉工具列表。Agent 侧会同步新增/移除的工具，
@@ -794,9 +805,17 @@ tool_calls 和 tool 结果写回 `model_history`，缺失的 tool 结果按 DSH 
 思考行折叠时在“思考”后显示内容的最后一非空行，展开后隐藏该摘要并显示完整思考。
 运行状态文案由回合阶段驱动（连接/等待、思考、生成工具参数、调用工具、生成回答）；
 空闲计时器只在连接/等待阶段显示中性提示，不会把思考或回答误标成“生成工具调用参数”。
-工具结果按 `dlqq-mcp-server` 的返回类型美化：文件读取为行号代码、目录树、搜索结果卡片、
-文本编辑 diff、JSON/键值、命令输出等；每张工具卡片仍保留原始返回。工具参数和结果完整回填
-给模型，不做硬截断；只执行本次勾选的工具，模型返回未勾选或不存在的工具时回填
+对话、Agent 和 QQ 通过 `tools/dlqq_results.py` 识别
+`initialize.serverInfo.name == "dlqq-mcp-server"` 和原始 `dlqq_` 工具名。
+仅对 `structuredContent` 中匹配本次 `tool` 且 `success/code/data` 类型合规的结果启用可视化。
+`llm/llm_tools.py` 将紧凑 JSON 放入 `ToolMessage.content`，完整对象经 `artifact`、
+`tool_result.dlqq_result` 传给界面。对话页的联网结果按 12,000 字符预算保留有效 JSON 和
+`data.truncated` 标记。权限读取优先检查结构化结果的成功状态和 `data`，旧文本权限仅供权限接口使用。
+时间线保存 `dlqq_tool`、`tool_label` 和 `dlqq_result`。`agent/tool-results.js` 延迟展开，
+`tools/dlqq-results.js` 按字段展示文件、搜索、差异、构建、列表和错误，并保留原始 JSON。
+新增工具要对照 Java 的 `JsonToolOutput` 和 `docx/tools_json.md` 同步中文名及离线检查。
+文本、旧文本历史和第三方结果必须使用纯文本节点，不从名称、文本或 JSON 字符串推断卡片类型。
+只执行本次勾选的工具，模型返回未勾选或不存在的工具时回填
 “工具不存在”，不调用 MCP。时间线里的工具标题优先显示中文短名，未知工具回退原始名；这只影响
 显示，不改变模型侧工具名、历史 `step.name` 或工具路由。每条思考、回答和工具调用均显示浏览器所在系统本地时区的
 `YYYY-MM-DD HH:mm:ss.SSS` 时间戳。
@@ -809,9 +828,9 @@ tool_calls 和 tool 结果写回 `model_history`，缺失的 tool 结果按 DSH 
 工具结果之后只有本地 Ollama/Qwen 会补一条内部续跑 user 提示，避免纯 tool 轮次被判定成
 “no user query found in messages”；OpenAI 兼容 API 不追加重复工具结果的 user 消息，
 以保持 DSH 式的前缀缓存命中。服务器定义保存在 `.cache/config/mcp/servers.json`；启动时检测
-全部服务器并写入 `.cache/detection/mcp.json`。配置缺失时仍会自动补上内置 `dlqq-mcp` 服务器
-（STDIO；`.runtime\java\bin\java.exe -Dfile.encoding=UTF-8 -jar .runtime\dlqq_mcp_server.jar`；
-cwd `.runtime\default_workspace`），可在 MCP 页按普通配置修改。
+全部服务器并写入 `.cache/detection/mcp.json`。缺少配置时添加内置 HTTP 服务器。
+保留旧 ID `dlqq-mcp-stdio` 以沿用会话关联。只自动升级旧版未改动的内置 STDIO 默认项。
+`managed: false`、其他自定义 STDIO 和外部 HTTP 均保留用户设置。
 每次 `tools/call` 会把会话 ID、Agent ID 和**会话所属工作区**的绝对路径写入 MCP
 `params._meta`，键名分别为 `dsh/sessionId`、`dsh/agentId`、`dsh/workspace`；
 服务端可据此按会话隔离工作区。`mcp_client.MCPClient.call_tool(name, args, meta=...)`

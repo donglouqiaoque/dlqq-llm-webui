@@ -10,7 +10,7 @@ from llm.llm_tools import mcp_result, schema_tool
 from qq.qq_workspaces import QQ_SPACES
 from storage import session_store
 from storage.webui_sessions import _session_id, default_workspace, find_workspace, legacy_workspace_id
-from tools import mcp_client, webui_mcp as mcp
+from tools import dlqq_results, mcp_client, webui_mcp as mcp
 from web.webui_state import HUB, SESSION_STORE
 
 
@@ -80,16 +80,22 @@ def _call(client, name, args, meta):
         result = tool.invoke(args)
     if not isinstance(result.raw, dict):
         raise mcp_client.MCPError("MCP 权限工具返回格式无效")
+    obj = result.raw.get("structuredContent")
+    if isinstance(obj, dict) and any(k in obj for k in ("tool", "success", "data")):
+        obj = dlqq_results.envelope(result.raw, name)
+        if obj is None:
+            raise mcp_client.MCPError("MCP 权限工具返回的结构化结果无效")
+        if not obj["success"]:
+            raise mcp_client.MCPError(obj.get("message") or obj["code"])
+        return obj["data"], ""
     text = result.text.strip()
     if result.failed or (name == SET_TOOL and "用户拒绝提升权限" in text):
         raise mcp_client.MCPError(text.splitlines()[0] if text else "MCP 权限请求失败")
-    return result.raw, text
+    return (obj, "") if isinstance(obj, dict) else ({}, text)
 
 
-def _parse(result, text, meta):
-    # permission_get 返回“资源权限 (resource_mode): chat”，也接受结构化字段。
-    data = result.get("structuredContent")
-    data = data if isinstance(data, dict) else {}
+def _parse(data, text, meta):
+    # 旧版文本模式只在权限控制路径解析，不参与工具结果的显示。
     fields = {}
     for line in text.splitlines():
         match = re.match(

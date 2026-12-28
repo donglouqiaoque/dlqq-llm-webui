@@ -4,6 +4,7 @@ function agentVisibleTools() {
   if (!q) return AGENT_TOOLS;
   return AGENT_TOOLS.filter(t =>
     (t.name || '').toLowerCase().includes(q) ||
+    (t.tool_label || '').toLowerCase().includes(q) ||
     (t.public_name || '').toLowerCase().includes(q) ||
     (t.description || '').toLowerCase().includes(q));
 }
@@ -93,7 +94,7 @@ function renderAgentTools() {
         updateAgentToolCount();
       };
       row.appendChild(cb);
-      row.appendChild(el('span', '', t.public_name || t.name || ''));
+      row.appendChild(el('span', '', t.tool_label || t.public_name || t.name || ''));
       row.title = (t.description || '') +
         (t.name && t.public_name && t.public_name !== t.name
           ? '\nMCP 工具：' + t.name : '');

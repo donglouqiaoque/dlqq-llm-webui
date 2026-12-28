@@ -10,6 +10,7 @@ from langgraph.runtime import Runtime
 
 from llm.llm_models import ApiChatModel, CliChatModel, complete
 from llm.turn_checkpoint import invoke_subgraph
+from tools import dlqq_results
 from agent.webui_agent import (
     ContextWindow, _compaction_snapshots, _context_safety, _message_content_text, context_tokens,
     openai_send_output_budget,
@@ -21,7 +22,7 @@ def _prune_surface_tool_results(messages, threshold=8192,
     """按 DSH compaction-tool-result-pruner 的 head/middle/tail 策略裁剪工具结果。
 
     只在上下文压力已经超过阈值时调用；返回新的消息列表，不修改调用方原列表。
-    预览、代码和 diff 的开头 4096 字 + 结尾 1024 字保留，中间替换为固定标记。
+    纯文本保留开头 4096 字和结尾 1024 字，原生 dlqq JSON 在同一字符预算内按字段裁剪。
     ``stats`` 可选，用于记录裁剪项数/字符数，供压缩卡片和日志排查。
     """
     changed = False
@@ -37,7 +38,9 @@ def _prune_surface_tool_results(messages, threshold=8192,
         if not isinstance(text, str) or len(text) <= threshold:
             out.append(msg)
             continue
-        shorter = text[:head_chars] + "\n\n[... tool result middle pruned ...]\n\n" + text[-tail_chars:]
+        shorter = dlqq_results.history_excerpt(msg.get("_dlqq_tool"), text, head_chars, tail_chars)
+        if shorter is None:
+            shorter = text[:head_chars] + "\n\n[... tool result middle pruned ...]\n\n" + text[-tail_chars:]
         if isinstance(content, list):
             media = [p for p in content if isinstance(p, dict) and p.get("type") != "text"]
             value = [{"type": "text", "text": shorter}, *media]

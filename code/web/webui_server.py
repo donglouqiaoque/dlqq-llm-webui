@@ -780,6 +780,7 @@ class Handler(BaseHTTPRequestHandler):
                     "public_name": mcp_client.public_tool_name(
                         server_name, raw_name),
                     "description": tool.get("description") or "",
+                    **{key: tool[key] for key in ("dlqq_tool", "tool_label") if key in tool},
                 })
             self._json({"ok": bool(status.get("ok")),
                         "tools": public_tools,
@@ -1574,7 +1575,8 @@ class Handler(BaseHTTPRequestHandler):
             saved = find_mcp_server(cfg["id"])
             persistent = bool(saved and _mcp_signature(saved) == _mcp_signature(cfg))
             if persistent:
-                tools = start_mcp_client(saved).list_tools()
+                client = start_mcp_client(saved)
+                tools = client.list_tools()
             else:
                 client = mcp_client.client_for(cfg)
                 try:
@@ -1583,18 +1585,13 @@ class Handler(BaseHTTPRequestHandler):
                     client.close()
         except Exception as e:
             return self._err(502, f"MCP 连接失败：{type(e).__name__}: {e}")
-        status = load_mcp_status()
-        public_tools = _mcp_public_tools(cfg, tools)
-        status[cfg["id"]] = {
-            "ok": True,
-            "tools": public_tools,
-            "error": "",
-        }
-        save_mcp_status(status)
+        public_tools = _mcp_public_tools(cfg, tools, client)
+        # 测试未保存的地址或传输只预览工具，不覆盖正在使用的目录和来源标记。
         if persistent:
             mcp_update_status(cfg["id"], ok=True, state="connected",
                               tools=public_tools, error="")
-        self._json({"ok": True, "server": cfg["name"], "tools": public_tools})
+        self._json({"ok": True, "server": cfg["name"], "tools": public_tools,
+                    "persistent": persistent})
 
     def _mcp_restart(self, body):
         sid = str(body.get("id") or "").strip()
@@ -1612,7 +1609,7 @@ class Handler(BaseHTTPRequestHandler):
                               error=f"{type(e).__name__}: {e}")
             _mcp_start_reconnect(sid, server)
             return self._err(502, f"MCP 重启失败：{type(e).__name__}: {e}")
-        public_tools = _mcp_public_tools(server, tools)
+        public_tools = _mcp_public_tools(server, tools, client)
         mcp_update_status(sid, ok=True, state="connected", attempts=0,
                           last_error="", error="", tools=public_tools)
         self._json({"ok": True, "state": "connected", "tools": public_tools})

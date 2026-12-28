@@ -10,6 +10,7 @@ import uuid
 
 from llm.llm_tools import mcp_result
 from storage.webui_sessions import _default_workspace_dir, _session_id, load_session
+from tools import dlqq_results
 from tools.webui_mcp import ensure_mcp_client, load_mcp_servers
 
 
@@ -34,18 +35,21 @@ class ChatContext:
     items: list
     session_id: str
 
-    def execute(self, name, arguments, index):
+    def tool_info(self, name):
+        return dlqq_results.describe(self.clients.get(name), name)
+
+    def execute(self, call):
+        name = call.name
         client = self.clients.get(name)
         if name not in CHAT_WEB_TOOLS or client is None:
-            return f"{name} 工具不可用：dlqq-mcp 未连接或没有该工具", True
+            return call.result(f"{name} 工具不可用：dlqq-mcp 未连接或没有该工具", True)
         meta = {"dsh/sessionId": self.session_id, "dsh/agentId": "dlqq-llm-chat",
                 "dsh/workspace": _default_workspace_dir()}
         try:
-            result = mcp_result(client, name, arguments, meta)
+            result = mcp_result(client, name, call.args, meta)
         except Exception as exc:
-            return f"MCP 工具调用失败：{type(exc).__name__}: {exc}", True
-        text = result.text.strip()[:CHAT_WEB_SEARCH_MAX_CHARS]
-        return text or ("联网工具调用失败" if result.failed else "（工具没有返回内容）"), result.failed
+            return call.result(f"MCP 工具调用失败：{type(exc).__name__}: {exc}", True)
+        return result.message(call, CHAT_WEB_SEARCH_MAX_CHARS)
 
 
 def _web_tools():

@@ -9,7 +9,7 @@ from langchain_core.tools import StructuredTool
 from langgraph.prebuilt import ToolNode
 
 from llm.llm_messages import ToolRequest, TurnStopped
-from tools import mcp_client
+from tools import dlqq_results, mcp_client
 
 
 class SchemaTool(StructuredTool):
@@ -31,12 +31,37 @@ class MCPResult:
     raw: object
     text: str
     failed: bool
+    structured: dict | None = None
+
+    def message(self, call, limit=None):
+        """模型只收到 content；完整结果经 ToolMessage.artifact 交给时间线。"""
+        text = self.text
+        if limit and len(text) > limit:
+            text = dlqq_results.web_excerpt(self.structured, limit) if self.structured else text[:limit]
+        message = call.result(text, self.failed)
+        if self.structured is not None:
+            message.artifact = {"dlqq_result": self.structured}
+        else:
+            message.artifact = self.text
+        return message
 
 
 def mcp_result(client, name, arguments, meta):
     """MCP 的原始名称、客户端和工作区来自运行时绑定，模型只能提供 arguments。"""
     raw = client.call_tool(name, arguments, meta=meta)
+    if dlqq_results.describe(client, name):
+        structured = dlqq_results.envelope(raw, name)
+        if structured is not None:
+            return MCPResult(raw, dlqq_results.compact(structured), not structured["success"], structured)
     return MCPResult(raw, mcp_client.tool_result_text(raw), isinstance(raw, dict) and bool(raw.get("isError")))
+
+
+def model_tool_row(result):
+    """模型历史仅额外标记已验证的结构化结果，供压缩使用。wire_messages 不发送该标记。"""
+    row = {"role": "tool", "tool_call_id": result.tool_call_id, "content": result.content}
+    if isinstance(result.artifact, dict) and "dlqq_result" in result.artifact:
+        row["_dlqq_tool"] = result.artifact["dlqq_result"]["tool"]
+    return row
 
 
 class ToolBatch(AgentMiddleware):
@@ -70,9 +95,14 @@ class ToolBatch(AgentMiddleware):
             result = handler(request)
         if not isinstance(result, ToolMessage) or result.tool_call_id != call.id:
             raise ValueError("工具结果与调用 ID 不匹配")
-        text = result.artifact if isinstance(result.artifact, str) else result.text
-        self.emit("tool_result", {"name": call.name, "text": text, "index": call.index,
-                                  "is_error": result.status == "error"})
+        data = {"name": call.name, "index": call.index, "is_error": result.status == "error"}
+        if isinstance(result.artifact, dict) and "dlqq_result" in result.artifact:
+            data.update(text="", dlqq_result=result.artifact["dlqq_result"])
+        else:
+            data["text"] = result.artifact if isinstance(result.artifact, str) else result.text
+            if isinstance(result.artifact, dict) and result.artifact.get("image_preview"):
+                data["image_preview"] = result.artifact["image_preview"]
+        self.emit("tool_result", data)
         return result
 
     def run_one(self, call):

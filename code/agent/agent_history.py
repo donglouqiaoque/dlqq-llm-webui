@@ -7,6 +7,7 @@ import json
 import time
 
 from agent import webui_agent as agent
+from llm.llm_tools import model_tool_row
 from storage import webui_sessions as sessions
 
 
@@ -216,7 +217,7 @@ class AgentHistory:
         self.messages.append(row)
 
     def record_result(self, result):
-        self.messages.append({"role": "tool", "tool_call_id": result.tool_call_id, "content": result.content})
+        self.messages.append(model_tool_row(result))
         if not self.window:
             self.results.append((result.name, result.text))
 

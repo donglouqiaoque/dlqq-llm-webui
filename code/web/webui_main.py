@@ -20,7 +20,7 @@ from http.server import ThreadingHTTPServer
 from core import cache_layout, common
 from qq import qq_service
 from storage import webui_cache
-from tools.webui_mcp import load_ollama_url, mcp_monitor_start, mcp_start_all
+from tools.webui_mcp import load_ollama_url, mcp_monitor_start, mcp_start_all, mcp_stop_all
 from web import webui_runtime
 from web.webui_runtime import stop_all
 from web.webui_server import Handler
@@ -318,6 +318,7 @@ def main():
             qq_service.QQ.stop()
         except Exception:
             pass
+        mcp_stop_all()
         stop_all()
         print("[退出] 子进程已清理")
         if _RESTARTING:

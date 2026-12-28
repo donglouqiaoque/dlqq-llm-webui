@@ -11,6 +11,7 @@ from chat.chat_context import build_context
 from llm.agent_workflow import run_turn
 from llm.context_workflow import compact_request
 from llm.llm_models import _is_context_overflow_text
+from llm.llm_tools import model_tool_row
 from llm.turn_checkpoint import TurnSaver
 from storage.webui_sessions import _session_id, load_session, merge_session_history
 
@@ -110,10 +111,10 @@ class ChatService(WebModelTurn):
         self.messages.append(row)
 
     def execute(self, call):
-        return call.result(*self.injection.execute(call.name, call.args, call.index))
+        return self.injection.execute(call)
 
     def record_result(self, result):
-        self.messages.append({"role": "tool", "tool_call_id": result.tool_call_id, "content": result.content})
+        self.messages.append(model_tool_row(result))
 
     def run(self):
         if self.injection.items:

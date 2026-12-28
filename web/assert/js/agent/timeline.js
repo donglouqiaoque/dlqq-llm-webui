@@ -1,4 +1,4 @@
-function agentToolCard(name, args, out, status, index) {
+function agentToolCard(name, args, out, status, index, info) {
   const details = el('details', 'agent-step agent-tool-step');
   details.dataset.ts = nowStamp();
   details.open = false;
@@ -7,6 +7,8 @@ function agentToolCard(name, args, out, status, index) {
   const statusEl = el('span', 'agent-step-status', status || '');
   summary.appendChild(el('span', 'agent-step-icon', '🔧'));
   summary.appendChild(label);
+  const summaryText = el('span', 'agent-tool-summary');
+  summary.appendChild(summaryText);
   summary.appendChild(statusEl);
   summary.appendChild(el('span', 'agent-step-time', details.dataset.ts));
   const argsBox = el('details', 'agent-tool-args-wrap');
@@ -18,17 +20,19 @@ function agentToolCard(name, args, out, status, index) {
   details.appendChild(argsBox);
   details.appendChild(result);
   out.flow.appendChild(details);
-  const card = { details, summary, label, statusEl, pre, result, index };
-  agentSetToolArgs(card, name, args);
+  const card = { details, summary, label, summaryText, statusEl, pre, result, index };
+  agentSetToolArgs(card, name, args, info);
   return card;
 }
 
-function agentSetToolArgs(card, name, args) {
+function agentSetToolArgs(card, name, args, info = {}) {
   card.name = card.details.dataset.tool = name || '';
   card.args = card.details._args = args || {};
+  card.details._toolInfo = info.dlqq_tool ?
+    { dlqq_tool: info.dlqq_tool, tool_label: info.tool_label } : {};
   const hint = agentToolArgHint(card.name, card.args);
-  card.label.textContent = '调用工具 · ' + agentToolLabel(card.name) + (hint ? ' · ' + hint : '');
-  card.label.title = hint || card.name;
+  card.label.textContent = '调用工具 · ' + agentToolLabel(card.name, info) + (hint ? ' · ' + hint : '');
+  card.label.title = [card.name, hint].filter(Boolean).join('\n');
   card.pre.textContent = JSON.stringify(card.args, null, 2);
 }
 
@@ -37,6 +41,37 @@ function agentToolStatus(card, status) {
   card.statusEl.className = 'agent-step-status' +
     (status === '完成' ? ' ok' : status === '失败' ? ' err' : '');
   if (card.details) card.details.dataset.status = status || '';
+}
+
+function agentFinishToolCard(card, data, status) {
+  const failed = !!(data.is_error ?? data.isError);
+  card.done = true;
+  card.details.dataset.isError = failed ? '1' : '0';
+  card.details.classList.toggle('err', failed);
+  agentToolStatus(card, status || (failed ? '失败' : '完成'));
+  renderAgentToolResult(card, data);
+  const obj = card.details._toolResult.dlqq_result;
+  if (obj) card.summaryText.textContent = DlqqResults.summary(obj);
+}
+
+// 对话和 Agent 使用相同的 SSE 事件。参数分片与结果按调用下标配对，完成后可复用下标。
+function agentToolEvent(out, cards, event, data) {
+  const pending = event === 'tool_pending';
+  const status = pending ? '准备中…' : '执行中…';
+  let card = agentFindToolCard(cards, data);
+  if (!card) {
+    card = agentToolCard(data.name, data.arguments, out, status, data.index, data);
+    cards.push(card);
+  } else {
+    if (card.index == null) card.index = data.index;
+    const info = card.details._toolInfo;
+    if (event === 'tool' || (data.name && data.name !== card.name) || (data.dlqq_tool && !info.dlqq_tool)) {
+      agentSetToolArgs(card, data.name || card.name, data.arguments ?? card.args,
+        data.dlqq_tool ? data : info);
+    }
+  }
+  if (event === 'tool_result') agentFinishToolCard(card, data);
+  else agentToolStatus(card, status);
 }
 
 // 上下文注入行：顶部显示本轮 Agent 请求注入的系统提示词、工具、AGENTS.md、工作区、时间等。
@@ -293,11 +328,10 @@ function agentCollectSteps(out) {
         .map(item => item.textContent || '').join('\n\n');
       if (text) steps.push({ type: 'think', text, ts: node.dataset.ts || '' });
     } else if (node.classList.contains('agent-tool-step')) {
-      const result = node.querySelector('.agent-tool-result');
       steps.push({
         type: 'tool', name: node.dataset.tool || '',
         args: node._args || {},
-        text: result ? (result.dataset.raw || '') : '',
+        ...node._toolInfo, ...node._toolResult,
         isError: node.dataset.isError === '1',
         status: node.dataset.status ||
           (node.classList.contains('err') ? '失败' : '完成'),
@@ -344,19 +378,17 @@ function agentRenderToolStep(out, step) {
   const status = step.status || (step.isError ? '失败' : '完成');
   let card = cards?.get(id);
   if (!card) {
-    card = agentToolCard(name, step.args, out, status, 0);
+    card = agentToolCard(name, step.args, out, status, 0, step);
     cards?.set(id, card);
     card.details.dataset.ts = step.ts || card.details.dataset.ts;
     card.summary.querySelector('.agent-step-time').textContent = step.ts || '';
   } else {
     if (card.done) return;
-    agentSetToolArgs(card, name, step.args);
+    agentSetToolArgs(card, name, step.args, step);
   }
-  card.done = step.text != null || !['准备中…', '调用中'].includes(status);
-  card.details.dataset.isError = step.isError ? '1' : '0';
-  if (card.done) renderAgentToolResult(card, name, step.text || '', !!step.isError);
-  card.details.classList.toggle('err', !!step.isError);
-  agentToolStatus(card, status);
+  if (step.dlqq_result || step.text != null || !['准备中…', '调用中', '执行中…'].includes(status)) {
+    agentFinishToolCard(card, step, status);
+  } else agentToolStatus(card, status);
 }
 
 function agentRenderSavedSteps(out, steps) {
@@ -424,8 +456,8 @@ function agentRenderSavedTurn(m, index, container) {
 
 function agentFindToolCard(cards, data) {
   if (data.index !== undefined && data.index !== null) {
-    const byIndex = cards.find(c => c.index === data.index && !c.done);
-    if (byIndex) return byIndex;
+    return cards.find(c => c.index === data.index && !c.done) ||
+      cards.find(c => c.index == null && c.name === data.name && !c.done);
   }
   return [...cards].reverse().find(c => c.name === data.name && !c.done);
 }

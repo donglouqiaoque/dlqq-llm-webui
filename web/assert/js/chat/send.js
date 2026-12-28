@@ -146,35 +146,9 @@ async function send() {
           agentThinkText(think).textContent += data.text || '';
           agentUpdateThinkPreview(think);
           chatScrollIf(stick);
-        } else if (ev[1] === 'tool') {
-          flushAgentAnswers(out);
-          let card = agentFindToolCard(cards, data);
-          if (!card) {
-            card = agentToolCard(data.name, data.arguments || {}, out,
-                                 '执行中…', data.index);
-            cards.push(card);
-          } else {
-            card.name = data.name || card.name;
-            card.args = data.arguments || {};
-            card.details._args = card.args;
-            card.pre.textContent = JSON.stringify(card.args, null, 2);
-          }
-          agentToolStatus(card, '执行中…');
-          chatScrollIf(stick);
-        } else if (ev[1] === 'tool_result') {
-          const card = agentFindToolCard(cards, data);
-          if (card) {
-            card.done = true;
-            card.details.dataset.isError = data.is_error ? '1' : '0';
-            renderAgentToolResult(card, data.name || card.name,
-                                  data.text, data.is_error);
-            if (data.is_error) {
-              card.details.classList.add('err');
-              agentToolStatus(card, '失败');
-            } else {
-              agentToolStatus(card, '完成');
-            }
-          }
+        } else if (['tool_pending', 'tool', 'tool_result'].includes(ev[1])) {
+          if (ev[1] !== 'tool_result') flushAgentAnswers(out);
+          agentToolEvent(out, cards, ev[1], data);
           chatScrollIf(stick);
         } else if (ev[1] === 'token') {
           if (!data.text) {

@@ -47,6 +47,9 @@ def java(runtime, release):
               "The JRE license must match the original java.base license")
     modules = set(info["MODULES"].split())
     check("java.base" in modules, "Missing java.base")
+    check("jdk.httpserver" in modules, "Missing HTTP server module")
+    if release:
+        check((runtime / "mcp-http/DlqqLoopbackProvider.class").is_file(), "Missing MCP loopback provider")
     for module in modules:
         for filename in ("LICENSE", "ADDITIONAL_LICENSE_INFO", "ASSEMBLY_EXCEPTION"):
             read(jre / "legal" / module / filename)
@@ -58,6 +61,9 @@ def java(runtime, release):
     check(manifest["Implementation-Title"] == "dlqq-mcp-server", "Unexpected MCP server jar")
     with ZipFile(jar) as archive:
         check(archive.testzip() is None, "MCP server jar failed its integrity check")
+        for cls in ("protocol/JsonToolOutput", "transport/HttpTransport"):
+            check(f"com/donglouqiaoque/dlqqmcpserver/mcp/{cls}.class" in archive.namelist(),
+                  f"Missing {cls} in MCP jar")
         policy = next(n for n in archive.namelist() if n.endswith("tool_policy.txt"))
         check(b"dlqq_workspace_permission_get" in archive.read(policy), "Missing workspace permission query")
     expected = set(manifest["Class-Path"].split())

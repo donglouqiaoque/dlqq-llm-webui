@@ -20,6 +20,12 @@ class WebModelTurn(TurnMiddleware):
         self.qq_turn = None
         self.usage = None
 
+    def progress(self, event, data):
+        if event in ("tool_pending", "tool", "tool_result"):
+            source = self.catalog if self.agent_mode else self.injection
+            data = {**data, **source.tool_info(data["name"])}
+        super().progress(event, data)
+
     def cancelled(self):
         return self.cancel.is_set()
 

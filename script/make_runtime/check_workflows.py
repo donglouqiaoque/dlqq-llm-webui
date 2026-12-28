@@ -31,11 +31,11 @@ from PIL import Image
 
 from agent import agent_catalog as catalog, agent_history, agent_model, agent_service, webui_agent as agent
 from bridge import bridge_chain
-from chat import chat_service
+from chat import chat_context, chat_service
 from core import common
 from finetuning import finetune, finetune_data as ft_data, finetune_engine as ft_engine
 from finetuning import finetune_sources as ft_src, webui_finetune as ft_web
-from llm import context_workflow as compression, llm_models
+from llm import context_workflow as compression, llm_models, llm_tools
 from llm.agent_workflow import TurnMiddleware, character_stream, run_turn
 from llm.llm_messages import ModelReply, TurnStopped, as_messages, wire_messages
 from llm.turn_checkpoint import TurnSaver
@@ -44,7 +44,8 @@ from providers import cli_client, openai_responses
 from qq import qq_client, qq_service as qq
 from rag import ragflow_client
 from storage import webui_migration as migration, webui_sessions as sessions
-from tools import agent_tools, webui_openai_tools as search, webui_permissions as permissions
+from tools import (agent_tools, dlqq_results, mcp_builtin, mcp_client, webui_mcp,
+                   webui_openai_tools as search, webui_permissions as permissions)
 from training import train, training_checkpoint as checkpoint, training_records as records, webui_training as training_web
 from web import webui_runtime, webui_server, webui_state
 
@@ -433,18 +434,35 @@ class WorkflowChecks(unittest.TestCase):
                 llm_models._open_api({}, {}, None, cancel, self.emit)
 
     def test_chat_web_batch_and_invalid_arguments(self):
-        calls = [function(arguments="{"), function(uid="b"), function("other", "c")]
-        tools = [{"type": "function", "function": {"name": "lookup"}}]
-        context = Mock(items=[], prefix=[], tools=tools)
-        context.execute.return_value = ("result", False)
+        name = chat_context.CHAT_WEB_FETCH_TOOL
+        calls = [function(name, arguments="{"), function(name, "b"), function("other", "c")]
+        tools = [{"type": "function", "function": {"name": name}}]
+        client = Mock(server_name=mcp_builtin.SERVER_INFO_NAME)
+        obj = {"tool": name, "success": True, "code": "SUCCESS",
+               "data": {"url": "https://example.invalid", "title": "example", "content": '中文\n"\\' * 6000,
+                        "truncated": False, "untrusted": True}}
+        client.call_tool.return_value = {"content": [], "isError": False, "structuredContent": obj}
+        context = chat_context.ChatContext([], tools, {name: client}, [], "session")
         with (patch.object(chat_service, "build_context", return_value=context),
               patch.object(agent_model.ollama, "is_chat_model", return_value=True)):
             turn = chat_service.ChatService("ollama/mock", {"messages": [{"role": "user", "content": "question"}]},
                                             True, self.emit)
         turn.chat_model = OfflineModel(model="demo", outputs=[{"content": "checking", "tool_calls": calls},
                                                               {"content": "done"}])
-        turn.run()
-        context.execute.assert_called_once_with("lookup", {}, 1)
+        with patch.object(chat_context, "_default_workspace_dir", return_value=WORKSPACE["path"]):
+            turn.run()
+        client.call_tool.assert_called_once_with(name, {}, meta={
+            "dsh/agentId": "dlqq-llm-chat", "dsh/sessionId": "session", "dsh/workspace": WORKSPACE["path"]})
+        tool_result, = [d for e, d in self.events if e == "tool_result" and not d["is_error"]]
+        self.assertEqual(tool_result["index"], 1)
+        self.assertEqual(tool_result["dlqq_result"], obj)
+        self.assertEqual(tool_result["tool_label"], "读取网页")
+        self.assertFalse(obj["data"]["truncated"])
+        reply = turn.messages[-2]["content"]
+        self.assertLessEqual(len(reply), chat_context.CHAT_WEB_SEARCH_MAX_CHARS)
+        self.assertTrue(json.loads(reply)["data"]["truncated"])
+        self.assertTrue(json.loads(reply)["data"]["untrusted"])
+        self.assertIn("中文", reply)
         self.assertEqual(turn.current_tools, [])
         self.assertEqual([m["tool_call_id"] for m in turn.messages[-3:]], ["a", "b", "c"])
         self.assertEqual([d["is_error"] for e, d in self.events if e == "tool_result"], [True, False, True])
@@ -827,6 +845,302 @@ class WorkflowChecks(unittest.TestCase):
             "2.15.0+cu128-cp313-cp313-win_amd64", "2.11.0+cu128-cp314-cp314-linux_x86_64"])
         self.assertEqual(webui_runtime._torch_channel_wheel(html, "cu128", {Tag("cp314", "cp314", "win_amd64")}),
                          ("2.10.0", "2.10.0+cu128"))
+
+
+class MCPChecks(unittest.TestCase):
+    @staticmethod
+    def response(name, data, *, code="SUCCESS"):
+        obj = {"tool": name, "success": code == "SUCCESS", "code": code, "data": data}
+        if not obj["success"]:
+            obj["message"] = "无法完成"
+        return {"content": [], "isError": not obj["success"], "structuredContent": obj}
+
+    def test_builtin_http_and_saved_overrides(self):
+        cfg = webui_mcp.builtin_mcp_server()
+        self.assertEqual(cfg["transport"], "http")
+        self.assertTrue(cfg["managed"])
+        self.assertEqual(cfg["args"].split(), ["--transport", "http", "-json"])
+        self.assertEqual(webui_mcp._normalize_mcp_server(cfg), cfg)
+        previous = {"name": cfg["name"], "id": cfg["id"], "transport": "stdio",
+                    "args": "-Dfile.encoding=UTF-8 -jar previous/.runtime/dlqq_mcp_server.jar",
+                    "command": "previous/.runtime/java/bin/java.exe", "cwd": "previous/.runtime/default_workspace"}
+        for saved, managed in [(previous, True), (dict(previous, managed=False), False),
+                               (dict(previous, args=previous["args"] + " -json"), False),
+                               (dict(previous, name="renamed"), False)]:
+            with patch("builtins.open", mock_open(read_data=json.dumps([saved]))):
+                server, = webui_mcp.load_mcp_servers()
+            self.assertEqual(server["managed"], managed)
+            self.assertEqual(server["transport"], "http" if managed else "stdio")
+        external = webui_mcp._normalize_mcp_server(dict(cfg, managed=False, url="http://example.invalid/mcp"))
+        with patch.object(mcp_builtin, "start") as start:
+            client = mcp_client.HttpMCPClient(external)
+            client.close()
+            start.assert_not_called()
+        self.assertEqual(client.url, external["url"])
+        self.assertNotIn("managed", webui_mcp._normalize_mcp_server(dict(cfg, id="third", url=client.url)))
+
+    def test_builtin_process_uses_reported_port_and_owns_only_its_child(self):
+        proc = Mock()
+        proc.poll.return_value = None
+        proc.stdout = StringIO("other log\n[HTTP] MCP server is running: http://localhost:49129/mcp/other\n"
+                               "[HTTP] MCP server is running: http://localhost:51888/mcp/test-key\n")
+        hook = Mock()
+        with (patch.object(mcp_builtin, "_classes", return_value=ROOT / "classes"),
+              patch.object(Path, "mkdir"), patch.object(mcp_builtin.secrets, "token_urlsafe", return_value="test-key"),
+              patch.object(mcp_builtin.subprocess, "Popen", return_value=proc) as start):
+            child, url = mcp_builtin.start(1, hook)
+            self.assertEqual(url, "http://127.0.0.1:51888/mcp/test-key")
+            self.assertIs(child, proc)
+            hook.assert_called_once_with(proc)
+            command = start.call_args.args[0]
+            self.assertIn("-Dcom.sun.net.httpserver.HttpServerProvider=DlqqLoopbackProvider", command)
+            self.assertEqual(command[-5:], ["--transport", "http", "-json", "--path", "/mcp/test-key"])
+            proc.stdout = StringIO("startup failed\n")
+            with self.assertRaisesRegex(OSError, "启动失败"):
+                mcp_builtin.start(1, hook)
+            proc.terminate.assert_called_once()
+
+    def test_http_handshake_headers_session_workspace_and_close(self):
+        cfg = webui_mcp.builtin_mcp_server()
+        proc = Mock()
+        proc.poll.return_value = None
+        name = "dlqq_read_file"
+        answer = self.response(name, {"content": "原文"})
+        requests = []
+
+        def post(request, timeout):
+            rpc = json.loads(request.data)
+            requests.append(rpc)
+            if rpc["method"] == "initialize":
+                data = {"serverInfo": {"name": "dlqq-mcp-server"}, "protocolVersion": "2025-11-25"}
+            else:
+                self.assertEqual(request.get_header("Mcp-session-id"), "mock-session")
+                self.assertEqual(request.get_header("Mcp-protocol-version"), "2025-11-25")
+                data = {"tools": [{"name": name}]} if rpc["method"] == "tools/list" else answer
+            reply = BytesIO(json.dumps({"id": rpc["id"], "result": data}).encode() if "id" in rpc else b"")
+            reply.headers = {"Content-Type": "application/json", "Mcp-Session-Id": "mock-session"}
+            return reply
+
+        opener = Mock()
+        opener.open.side_effect = post
+        with (patch.object(mcp_builtin, "start", return_value=(proc, "http://127.0.0.1:12345/mcp/test")),
+              patch.object(mcp_client, "build_opener", return_value=opener) as factory):
+            client = mcp_client.client_for(cfg)
+            self.assertEqual(factory.call_args.args[0].proxies, {})
+            self.assertEqual(client.check_tools(), [{"name": name}])
+            meta = permissions.agent_meta("session", WORKSPACE)
+            result = llm_tools.mcp_result(client, name, {"file_path": "readme.txt"}, meta)
+            self.assertEqual(result.structured, answer["structuredContent"])
+            self.assertEqual([r["method"] for r in requests],
+                             ["initialize", "notifications/initialized", "tools/list", "tools/call"])
+            self.assertEqual(requests[-1]["params"]["_meta"], meta)
+            client.close()
+            self.assertFalse(client.alive())
+            proc.terminate.assert_called_once()
+
+    def test_mcp_preview_keeps_the_live_catalog(self):
+        saved = webui_mcp.builtin_mcp_server()
+        draft = dict(saved, managed=False, url="http://example.invalid/mcp")
+        preview = Mock(server_name="other")
+        preview.list_tools.return_value = [{"name": "dlqq_read_file"}]
+        handler = object.__new__(webui_server.Handler)
+        handler._json = Mock()
+        with (patch.object(webui_server, "find_mcp_server", return_value=saved),
+              patch.object(webui_server, "mcp_update_status") as update,
+              patch.object(webui_server, "save_mcp_status") as save,
+              patch.object(mcp_client, "client_for", return_value=preview)):
+            handler._mcp_test({"server": draft})
+        reply, = handler._json.call_args.args
+        self.assertFalse(reply["persistent"])
+        self.assertNotIn("dlqq_tool", reply["tools"][0])
+        update.assert_not_called()
+        save.assert_not_called()
+        preview.close.assert_called_once()
+
+    def test_mcp_reconnect_respects_shutdown_and_config_changes(self):
+        cfg = webui_mcp.builtin_mcp_server()
+        sid = cfg["id"]
+        stopping = Event()
+        with (patch.dict(webui_mcp.MCP_CLIENTS, clear=True),
+              patch.object(webui_mcp, "MCP_MONITOR_STOP", stopping),
+              patch.object(webui_mcp, "find_mcp_server", return_value=cfg) as saved,
+              patch.object(webui_mcp, "mcp_update_status"),
+              patch.object(webui_mcp.time, "time", return_value=100.0),
+              patch.object(mcp_client, "client_for", side_effect=OSError("offline")) as start):
+            for retry in [0.5, 1, 2, 4, 8, 16, 30, 30]:
+                webui_mcp.mcp_reconnect_worker(sid, cfg)
+                self.assertEqual(webui_mcp.mcp_entry(sid)["next_retry"], 100 + retry)
+            start.reset_mock()
+            saved.return_value = dict(cfg, managed=False)
+            webui_mcp.mcp_reconnect_worker(sid, cfg)
+            saved.return_value = cfg
+            webui_mcp.mcp_stop_all()
+            webui_mcp.mcp_reconnect_worker(sid, cfg)
+            self.assertFalse(webui_mcp._mcp_start_reconnect(sid, cfg))
+            self.assertIsNone(webui_mcp.mcp_entry(sid))
+            self.assertNotIn(sid, webui_mcp.MCP_RECONNECTING)
+            start.assert_not_called()
+
+    def test_native_agent_and_qq_share_the_same_result(self):
+        raw = "dlqq_replace_lines_in_file"
+        server = {"name": "custom-alias", "id": "custom"}
+        client = Mock(server_name="dlqq-mcp-server")
+        client.list_tools.return_value = [{"name": raw, "inputSchema": {"type": "object"}}]
+        failed = self.response(raw, {"applied": False, "actual": "\t-原文\n"}, code="FAILURE")
+        done = self.response(raw, {"applied": True, "changes": [{"type": "added", "text": "+追加", "new_line": 1}]})
+        client.call_tool.side_effect = [failed, done]
+        meta = permissions.agent_meta("session", WORKSPACE)
+        events = []
+        service = agent_service.AgentService(lambda event, data: events.append((event, data)))
+        turn = service.qq_turn = qq.QQTurn(WORKSPACE["id"], "session")
+        with (patch.object(catalog, "ensure_mcp_client", return_value=client),
+              patch.object(catalog, "mcp_entry", return_value=None), patch.object(catalog, "save_agent_started_calls"),
+              patch.object(qq, "save_qq_turn") as save, patch.object(qq.HUB, "push") as push):
+            c = service.catalog = catalog.ToolCatalog([server], {raw}, [], meta, {})
+            name, = c.routes
+            self.assertEqual(name, mcp_client.public_tool_name(server["name"], raw))
+            self.assertNotIn("tool_label", json.dumps(c.tools))
+            executor = catalog.ToolExecutor(c, sid="session", workspace=WORKSPACE, vision=False,
+                                            qq_key="", cancel=Event())
+            graph = OfflineTurn("MCP", [{"tool_calls": [function(name, "a")]},
+                                        {"tool_calls": [function(name, "b")]}, {"content": "done"}], service.progress)
+            graph.build_request = lambda step: ([{"role": "user", "content": "test"}, *graph.rows], c.tools, {})
+            graph.execute = executor.execute
+            self.assertEqual(run_turn(graph).text, "done")
+            expected = [failed["structuredContent"], done["structuredContent"]]
+            self.assertEqual([json.loads(r["content"]) for r in graph.rows if r["role"] == "tool"], expected)
+            updates = [c.args[1]["tool"] for c in push.call_args_list if "tool" in c.args[1]]
+            self.assertEqual([s["dlqq_result"] for s in updates if "dlqq_result" in s], expected)
+            steps = [s for s in save.call_args.args[1]["steps"] if s["type"] == "tool"]
+        events = [(e, data) for e, data in events if e.startswith("tool")]
+        self.assertEqual([s["status"] for s in steps], ["失败", "完成"])
+        self.assertNotEqual(steps[0]["tool_id"], steps[1]["tool_id"])
+        self.assertEqual([s["dlqq_result"] for s in steps], expected)
+        self.assertEqual(len(events), 6)
+        for event, data in events:
+            self.assertEqual(data["tool_label"], "替换行")
+            if event == "tool_result":
+                self.assertEqual(data["text"], "")
+
+    def test_mcp_visualization_requires_origin_and_native_result(self):
+        name = "dlqq_read_file"
+        real = Mock(server_name="dlqq-mcp-server")
+        other = Mock(server_name="third-party")
+        native = self.response(name, {"content": "  abc\r\n"})
+        encoded = json.dumps(native["structuredContent"])
+        for text in (encoded, "  \n  \t1: hello\r\n", "", "+add\n-old\n", "<b>text</b>"):
+            real.call_tool.return_value = {"content": [{"type": "text", "text": text}]}
+            result = llm_tools.mcp_result(real, name, {}, {})
+            self.assertIsNone(result.structured)
+            self.assertEqual(result.text, text)
+        other.call_tool.return_value = native
+        self.assertIsNone(llm_tools.mcp_result(other, name, {}, {}).structured)
+        self.assertNotIn("tool_label", webui_mcp._mcp_public_tools(
+            {"name": "dlqq-mcp"}, [{"name": name}], other)[0])
+        for result in (dict(native, isError=True), dict(native, isError=0), self.response(name, []),
+                       dict(native, structuredContent=dict(native["structuredContent"], code="FAILURE")),
+                       self.response("dlqq_delete_file", {}), dict(native, structuredContent=encoded)):
+            real.call_tool.return_value = result
+            self.assertIsNone(llm_tools.mcp_result(real, name, {}, {}).structured)
+        self.assertEqual(len(dlqq_results.TOOL_LABELS), 145)
+        for raw, title in dlqq_results.TOOL_LABELS.items():
+            self.assertRegex(title, r"[\u4e00-\u9fff]")
+            self.assertEqual(dlqq_results.describe(real, raw)["tool_label"], title)
+
+    def test_permission_envelope_and_denial(self):
+        client = Mock(server_name="dlqq-mcp-server")
+        meta = permissions.agent_meta("s1", WORKSPACE)
+        modes = {"resource_mode": "chat", "operation_mode": "readonly"}
+        client.call_tool.return_value = self.response(permissions.GET_TOOL, modes)
+        self.assertEqual(permissions._read(client, meta), modes)
+        with patch.object(permissions, "_client", return_value=client):
+            self.assertIn("chat", permissions.local_denial(meta))
+        client.call_tool.return_value = self.response(permissions.SET_TOOL, modes, code="DENIED")
+        with self.assertRaisesRegex(mcp_client.MCPError, "无法完成"):
+            permissions._call(client, permissions.SET_TOOL, {"resource_mode": "full"}, meta)
+        client.call_tool.return_value = self.response(permissions.GET_TOOL, dict(modes, workspace="other"))
+        with self.assertRaisesRegex(mcp_client.MCPError, "工作区"):
+            permissions._read(client, meta)
+        client.call_tool.return_value = dict(self.response(permissions.GET_TOOL, modes), isError=True)
+        with self.assertRaises(mcp_client.MCPError):
+            permissions._read(client, meta)
+        client.call_tool.return_value = {"content": [{"type": "text", "text":
+            "资源权限 (resource_mode): chat\n操作权限 (operation_mode): readonly"}]}
+        self.assertEqual(permissions._read(client, meta), modes)
+
+    def test_search_budget_preserves_complete_json(self):
+        name = "dlqq_deepseek_web_search"
+        rows = [{"title": "标题", "url": "https://example.invalid", "summary": "关键词", "content": "原文" * 10000}]
+        source = self.response(name, {"query": "搜索", "untrusted": True, "results": rows})["structuredContent"]
+        excerpt = json.loads(dlqq_results.web_excerpt(source, 12000))
+        self.assertEqual(excerpt["data"]["results"][0]["summary"], "关键词")
+        self.assertTrue(excerpt["data"]["truncated"])
+        self.assertIn("content", rows[0])
+        self.assertTrue(excerpt["data"]["results"][0]["content"].startswith("原文"))
+        self.assertEqual(len(rows[0]["content"]), 20000)
+        rows.append({"title": "另一条", "content": '字符\n"\\' * 3000})
+        excerpt = dlqq_results.web_excerpt(source, 12000)
+        self.assertLessEqual(len(excerpt), 12000)
+        first, second = json.loads(excerpt)["data"]["results"]
+        self.assertEqual(len(first["content"]), len(second["content"]))
+        self.assertTrue(second["content"].startswith('字符\n"\\'))
+        rows[0]["summary"] = "内容过长" * 5000
+        excerpt = dlqq_results.web_excerpt(source, 12000)
+        self.assertLessEqual(len(excerpt), 12000)
+        self.assertTrue(json.loads(excerpt)["data"]["results"][0]["summary"].startswith("内容过长"))
+        source["data"]["results"] = {"unexpected": "x" * 50000}
+        self.assertTrue(json.loads(dlqq_results.web_excerpt(source, 12000))["data"]["truncated"])
+
+    def test_json_pruning_survives_history_without_leaking_metadata(self):
+        name = "dlqq_read_file"
+        original = {"file_path": "a.txt", "start_line": 1, "content": '开头\n' + '"\\中文' * 5000 + '\n结尾'}
+        native = self.response(name, original)
+        client = Mock(server_name=mcp_builtin.SERVER_INFO_NAME)
+        client.call_tool.return_value = native
+        call = llm_tools.ToolRequest("uid", "mcp__alias__dlqq_read_file", {}, 0)
+        result = llm_tools.mcp_result(client, name, {}, {}).message(call)
+        row = llm_tools.model_tool_row(result)
+        saved, = sessions._strip_ui_messages([row])
+        self.assertEqual(saved, row)
+        self.assertNotIn("dlqq_result", saved)
+        smaller, = compression._prune_surface_tool_results([saved])
+        self.assertLessEqual(len(smaller["content"]), 5120)
+        reduced = json.loads(smaller["content"])["data"]
+        self.assertTrue(reduced["truncated"])
+        self.assertEqual(reduced["file_path"], "a.txt")
+        self.assertTrue(reduced["content"].startswith("开头"))
+        self.assertTrue(reduced["content"].endswith("结尾"))
+        self.assertEqual(json.loads(row["content"])["data"], original)
+        wire = wire_messages(as_messages([smaller]))
+        self.assertEqual(wire, [{"role": "tool", "tool_call_id": "uid", "content": smaller["content"]}])
+        self.assertEqual(agent.context_tokens([smaller]), agent.context_tokens(wire))
+        window = agent.ContextWindow(None, MODEL, cli_info=INFO)
+        self.assertEqual(window.measure([smaller]), window.measure(wire))
+        self.assertIn("_dlqq_tool", smaller)
+        unmarked = dict(row)
+        del unmarked["_dlqq_tool"]
+        plain, = compression._prune_surface_tool_results([unmarked])
+        self.assertEqual(plain["content"], row["content"][:4096] +
+                         "\n\n[... tool result middle pruned ...]\n\n" + row["content"][-1024:])
+        self.assertIsNone(dlqq_results.history_excerpt(name, "broken", 4096, 1024))
+        self.assertIsNone(dlqq_results.history_excerpt("dlqq_other", row["content"], 4096, 1024))
+
+    def test_json_pruning_preserves_whole_rows_and_permission_errors(self):
+        name = "dlqq_list_dir_tree"
+        entries = [{"type": "file", "name": f"{i}.txt", "size": i} for i in range(500)]
+        obj = self.response(name, {"entries": entries, "dir_count": 0, "file_count": len(entries)},
+                            code="DENIED")["structuredContent"]
+        text = dlqq_results.history_excerpt(name, dlqq_results.compact(obj), 4096, 1024)
+        self.assertLessEqual(len(text), 5120)
+        compacted = json.loads(text)
+        self.assertFalse(compacted["success"])
+        self.assertEqual(compacted["code"], "DENIED")
+        self.assertEqual(compacted["message"], obj["message"])
+        data = compacted["data"]
+        self.assertTrue(data["truncated"])
+        self.assertTrue(0 < len(data["entries"]) < len(entries))
+        self.assertEqual(data["entries"], entries[:len(data["entries"])])
+        self.assertEqual(data["file_count"], len(entries))
 
 
 class ScratchChecks(unittest.TestCase):

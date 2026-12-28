@@ -620,6 +620,9 @@ def _strip_ui_messages(messages):
         if not isinstance(msg, dict):
             continue
         item = {"role": msg.get("role"), "content": msg.get("content")}
+        # 模型历史只保留格式来源，完整的可视化对象属于会话时间线。
+        if item["role"] == "tool" and isinstance(msg.get("_dlqq_tool"), str):
+            item["_dlqq_tool"] = msg["_dlqq_tool"]
         for key in ("tool_calls", "tool_call_id", "name", "reasoning_content"):
             if key in msg:
                 item[key] = msg[key]

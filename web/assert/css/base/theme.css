@@ -430,59 +430,13 @@ html[data-theme="light"] #toast {
   box-shadow:0 12px 30px rgba(15,23,42,.16);
 }
 
-/* Agent 工具结果：浅色代码卡片 */
 html[data-theme="light"] .agent-tool-step pre,
 html[data-theme="light"] .agent-tool-args-wrap pre,
-html[data-theme="light"] .agent-inject-body,
-html[data-theme="light"] .tool-code,
-html[data-theme="light"] .tool-tree,
-html[data-theme="light"] .tool-json,
-html[data-theme="light"] .tool-text,
-html[data-theme="light"] .tool-diff,
-html[data-theme="light"] .tool-kv,
-html[data-theme="light"] .tool-search-hit,
-html[data-theme="light"] .tool-search-context {
+html[data-theme="light"] .agent-inject-body {
   background:#f3f6fa; border-color:#d8e1eb; color:#334155;
 }
-html[data-theme="light"] .tool-result-head { color:#647286; }
-html[data-theme="light"] .tool-result-title { color:#1e293b; }
-html[data-theme="light"] .tool-result-meta,
-html[data-theme="light"] .tool-diff-line .ln,
-html[data-theme="light"] .tool-diff-line .sign,
-html[data-theme="light"] .tool-kv-key,
-html[data-theme="light"] .tool-raw > summary,
 html[data-theme="light"] .agent-tool-args-wrap > summary,
 html[data-theme="light"] .agent-step-time { color:#647286; }
-html[data-theme="light"] .tool-kv-value,
-html[data-theme="light"] .tool-tree,
-html[data-theme="light"] .tool-search-path { color:#334155; }
-html[data-theme="light"] .tool-diff-line { color:#475569; }
-html[data-theme="light"] .tool-diff-line.ctx { color:#647286; }
-html[data-theme="light"] .tool-diff-line.hunk {
-  background:#e8f0ff; color:#1d4ed8;
-}
-html[data-theme="light"] .tool-diff-line.meta {
-  background:#eef3f9; color:#647286;
-}
-html[data-theme="light"] .tool-diff-line.add {
-  background:#e9f9ee; color:#166534;
-}
-html[data-theme="light"] .tool-diff-line.del {
-  background:#fef2f2; color:#b91c1c;
-}
-html[data-theme="light"] .tool-search-line { color:#8a5a00; }
-html[data-theme="light"] .tool-result-error {
-  background:#fef2f2; border-color:#fecaca; color:#b91c1c;
-}
-html[data-theme="light"] .tool-result-badge {
-  border-color:#cbd5e1; color:#475569;
-}
-html[data-theme="light"] .tool-result-badge.add {
-  border-color:#86c89b; color:#166534; background:#e9f9ee;
-}
-html[data-theme="light"] .tool-result-badge.del {
-  border-color:#fca5a5; color:#b91c1c; background:#fef2f2;
-}
 
 @media (max-width:760px) {
   header { flex-wrap:wrap; row-gap:6px; }

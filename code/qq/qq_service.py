@@ -25,7 +25,7 @@ from core import cache_layout
 from qq import qq_client
 from qq.qq_workspaces import QQ_SPACES
 from storage.webui_sessions import load_session, remove_session_files, save_qq_turn
-from tools import agent_tools, mcp_client, webui_permissions as permissions
+from tools import agent_tools, dlqq_results, mcp_client, webui_permissions as permissions
 from tools.webui_mcp import ensure_mcp_client, load_mcp_servers
 from web.webui_state import HUB, AGENT_INBOX, AGENT_INBOX_LOCK
 
@@ -431,6 +431,9 @@ class QQTurn:
                     self.steps.append(tool)
                 elif event == "tool_pending":
                     return
+                for key in ("dlqq_tool", "tool_label", "dlqq_result", "image_preview"):
+                    if key in data:
+                        tool[key] = data[key]
                 if event == "tool_result":
                     self.tools.pop(index)
                     failed = bool(data.get("is_error"))
@@ -1606,22 +1609,25 @@ class QQService:
                 name = str(data.get("name") or "")
                 args = data.get("arguments") or {}
                 if show.get("tools"):
-                    send(self._tool_message(name, args))
+                    send(self._tool_message(data.get("tool_label") or name, args))
                 if name:
                     self.log("tool", f"调用工具：{name}")
             elif event == "tool_result":
                 name = str(data.get("name") or "")
                 is_error = bool(data.get("is_error"))
                 text_value = str(data.get("text") or "")
-                if name == agent_tools.READ_IMAGE:
-                    text_value = text_value.split("\n/session-media/", 1)[0]
+                obj = data.get("dlqq_result")
+                if obj is not None:
+                    text_value = obj.get("message") or obj["code"]
+                    if obj["data"]:
+                        text_value = ("" if obj["success"] else text_value + "\n") + dlqq_results.compact(obj["data"])
                 if name:
                     if is_error:
                         self.log("warn", f"工具失败：{name} · {text_value[:400]}")
                     else:
                         self.log("tool", f"工具完成：{name}")
                 if show.get("tools") and (not is_error or show.get("tools_error")):
-                    send(self._tool_message(name, {}, text_value, is_error))
+                    send(self._tool_message(data.get("tool_label") or name, {}, text_value, is_error))
             elif event == "inject" and show.get("inject"):
                 items = data.get("items") or []
                 chunks = []

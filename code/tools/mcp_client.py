@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-r"""Agent 和 QQ 共用的 MCP 客户端（STDIO / Streamable HTTP）
+r"""对话、Agent 和 QQ 共用的 MCP 客户端（STDIO / Streamable HTTP）
 ========================================
 只依赖标准库，负责：
   1. 连接用户配置的 MCP 服务器；
@@ -17,7 +17,9 @@ import threading
 import hashlib
 from collections import deque
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
+
+from tools import mcp_builtin
 
 
 class MCPError(RuntimeError):
@@ -57,6 +59,8 @@ class MCPClient:
         self._notifications = deque(maxlen=100)
         self._closed = False
         self.session_id = ""
+        self.server_name = ""
+        self.protocol_version = ""
 
     def alive(self):
         return not self._closed
@@ -78,6 +82,9 @@ class MCPClient:
             "capabilities": {},
             "clientInfo": {"name": "dlqq-llm-webui", "version": "1.0"},
         })
+        info = result.get("serverInfo")
+        self.server_name = str(info.get("name") or "") if isinstance(info, dict) else ""
+        self.protocol_version = str(result.get("protocolVersion") or "")
         self._notify("notifications/initialized")
         return result
 
@@ -252,14 +259,43 @@ class StdioMCPClient(MCPClient):
                 pass
 
 
+class _LocalOnly(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise MCPError("内置 MCP 不允许重定向")
+
+
 class HttpMCPClient(MCPClient):
     def __init__(self, config, timeout=20):
         super().__init__(config, timeout)
+        self.proc = None
+        self._open = urlopen
         self.url = str(config.get("url") or "").strip()
+        if config.get("managed") is True and config.get("id") == mcp_builtin.SERVER_ID:
+            self._open = build_opener(ProxyHandler({}), _LocalOnly()).open
+            self.proc, self.url = mcp_builtin.start(timeout, _process_hook)
         if not self.url:
             raise MCPError("HTTP 缺少 url")
 
+    def alive(self):
+        return super().alive() and (not self.proc or self.proc.poll() is None)
+
+    def close(self):
+        super().close()
+        mcp_builtin.terminate(self.proc)
+
+    def check_tools(self, timeout=2):
+        # 不阻塞正在等待审批或执行命令的会话。HTTP 独立 GET 通知流未打开时，
+        # 复用健康检查的 tools/list 结果，同步服务器上启用、禁用的工具。
+        if not self._request_lock.acquire(blocking=False):
+            return None
+        try:
+            return self._request("tools/list", {}, timeout=timeout).get("tools") or []
+        finally:
+            self._request_lock.release()
+
     def _post(self, payload, timeout=None):
+        if not self.alive():
+            raise MCPError("MCP HTTP 连接已关闭")
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers = {
             "Content-Type": "application/json; charset=utf-8",
@@ -267,9 +303,11 @@ class HttpMCPClient(MCPClient):
         }
         if self.session_id:
             headers["Mcp-Session-Id"] = self.session_id
+        if self.protocol_version:
+            headers["MCP-Protocol-Version"] = self.protocol_version
         req = Request(self.url, data=data, headers=headers, method="POST")
         try:
-            with urlopen(req, timeout=timeout or self.timeout) as resp:
+            with self._open(req, timeout=timeout or self.timeout) as resp:
                 sid = resp.headers.get("Mcp-Session-Id")
                 if sid:
                     self.session_id = sid
@@ -348,7 +386,7 @@ class HttpMCPClient(MCPClient):
 
 
 def client_for(config, timeout=20):
-    transport = str((config or {}).get("transport") or "stdio").lower()
+    transport = str(config.get("transport") or ("stdio" if config.get("command") else "http")).lower()
     if transport == "http":
         client = HttpMCPClient(config, timeout=timeout)
     else:
@@ -356,6 +394,8 @@ def client_for(config, timeout=20):
         client.start()
     try:
         client.initialize()
+        if isinstance(client, HttpMCPClient) and client.proc and client.server_name != mcp_builtin.SERVER_INFO_NAME:
+            raise MCPError("内置 MCP 握手返回了未知的服务器名称")
     except Exception:
         client.close()
         raise
@@ -417,8 +457,8 @@ def tool_result_text(result):
     for item in result.get("content") or []:
         if not isinstance(item, dict):
             continue
-        if item.get("text"):
-            parts.append(str(item["text"]))
+        if isinstance(item.get("text"), str):
+            parts.append(item["text"])
         elif item.get("type") == "resource" and item.get("resource"):
             parts.append(json.dumps(item["resource"], ensure_ascii=False))
     if not parts and result.get("structuredContent") is not None:

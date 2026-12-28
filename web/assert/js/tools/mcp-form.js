@@ -1,8 +1,11 @@
 /* ---------------- MCP 配置 ---------------- */
 function mcpTransportChanged() {
-  const http = $('#mcpTransport').value === 'http';
-  document.querySelectorAll('.mcp-stdio').forEach(x => x.style.display = http ? 'none' : 'flex');
-  document.querySelectorAll('.mcp-http').forEach(x => x.style.display = http ? 'flex' : 'none');
+  const selected = $('#mcpTransport').value;
+  for (const kind of ['http', 'stdio', 'managed']) {
+    document.querySelectorAll('.mcp-' + kind).forEach(row => {
+      row.style.display = selected === kind ? 'flex' : 'none';
+    });
+  }
 }
 
 function mcpReadForm() {
@@ -10,7 +13,8 @@ function mcpReadForm() {
   return {
     id: MCP_EDIT_ID,
     name: $('#mcpName').value.trim(),
-    transport,
+    transport: transport === 'managed' ? 'http' : transport,
+    managed: transport === 'managed',
     command: $('#mcpCommand').value.trim(),
     args: $('#mcpArgs').value.trim(),
     cwd: $('#mcpCwd').value.trim(),

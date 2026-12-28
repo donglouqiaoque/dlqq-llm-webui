@@ -7,7 +7,7 @@ from llm.llm_messages import ToolRequest, TurnStopped
 from llm.llm_tools import mcp_result
 from qq import qq_service
 from storage.webui_sessions import save_agent_started_calls, save_read_image
-from tools import agent_tools, mcp_client, webui_openai_tools, webui_permissions as permissions
+from tools import agent_tools, dlqq_results, mcp_client, webui_openai_tools, webui_permissions as permissions
 from tools.webui_mcp import (
     _mcp_public_tools, ensure_mcp_client, mcp_entry, mcp_mark_unhealthy, mcp_update_status,
 )
@@ -37,6 +37,12 @@ class ToolCatalog:
     def routes(self):
         return self.snapshot["routes"]
 
+    def tool_info(self, name):
+        route = self.routes.get(name)
+        if not route:
+            return {}
+        return dlqq_results.describe(self.clients.get(route["server_id"]), route["raw_name"])
+
     def _remote(self, sid, server):
         client = self.clients.get(sid)
         if client is None:
@@ -48,7 +54,7 @@ class ToolCatalog:
             # 已知的未勾选工具保持关闭，只自动勾选运行中新出现的工具。
             selected.update(names - self.known[sid])
             mcp_update_status(sid, ok=True, state="connected", error="",
-                              tools=_mcp_public_tools(server, current))
+                              tools=_mcp_public_tools(server, current, client))
         selected.intersection_update(names)
         self.known[sid] = names
         chosen = [t for t in current if t["name"] in selected]
@@ -151,15 +157,15 @@ class ToolExecutor:
             if not client or not client.alive() or (entry and entry.get("state") in ("reconnecting", "failed")):
                 client = self.catalog.clients[sid] = ensure_mcp_client(server)
         except Exception as exc:
-            return self._remote_error(sid, exc)
+            return call.result(*self._remote_error(sid, exc))
         self._start(call)
         try:
             result = mcp_result(client, raw, call.args, self.catalog.meta)
             if not result.failed and raw == permissions.SET_TOOL:
                 permissions.notify_change(self.workspace["id"], self.sid)
-            return result.text, result.failed
+            return result.message(call)
         except Exception as exc:
-            return self._remote_error(sid, exc)
+            return call.result(*self._remote_error(sid, exc))
 
     def _remote_error(self, sid, exc):
         text = f"MCP 工具调用失败：{type(exc).__name__}: {exc}"
@@ -202,14 +208,15 @@ class ToolExecutor:
                 text, failed, image_ref, preview = self._local(call)
             else:
                 raw, server = route["raw_name"], catalog.servers[sid]
-                text, failed = self._remote(call, server, raw)
+                result = self._remote(call, server, raw)
                 if (raw.startswith(("dlqq_build_", "dlqq_rebuild_")) or
                         raw in ("dlqq_erase_download", "dlqq_chip_download", "dlqq_chip_erase")):
                     self.reconnect = server
+                return result
         if image_ref:
             result = call.result([{"type": "text", "text": text},
                                   {"type": "image_url", "image_url": {"url": image_ref}}], failed)
             if preview:
-                result.artifact = text + "\n" + preview
+                result.artifact = {"image_preview": preview}
             return result
         return call.result(text, failed)

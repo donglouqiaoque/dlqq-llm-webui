@@ -907,6 +907,7 @@ script\                 source build scripts (launcher, runtime, release)
   python\               project Python, WebUI and MCP Bluetooth dependencies, WebUI Python license manifest
   LICENSE  THIRD-PARTY-NOTICES.txt  licenses\   MCP server and dependency license materials
   java\ libs\ dlqq_mcp_server.jar   built-in MCP server runtime
+  mcp-http\                         loopback provider for the built-in HTTP server
   default_workspace\    default Agent workspace
 licenses\               bundled third-party license texts and licenses of non-distributed reference implementations
 .release\               release output (bin / zip / exe / .iss_files, not in git)
@@ -1073,43 +1074,42 @@ Embedding models only appear on the Service page, never in Chat / Agent.
 
 ### MCP / Agent (optional)
 
-The **MCP** tab stores multiple MCP server definitions and supports two transports:
+The **MCP** tab defaults to **HTTP (built-in, automatic startup)**. WebUI runs
+`.runtime\dlqq_mcp_server.jar` with the bundled Java runtime, the working directory
+`.runtime\default_workspace` and `--transport http -json`. Each WebUI instance gets its own
+loopback port and random path. No URL is required. An unchanged legacy built-in STDIO entry
+upgrades automatically. Manually configured servers keep their settings.
 
-```text
-STDIO: command + args + cwd
-HTTP : http://127.0.0.1:<port>/mcp
-```
+For an independently managed server, select regular HTTP and enter its actual URL, for example
+`http://127.0.0.1:49129/mcp`. When starting a separate dlqq server, include `--transport http -json`
+and check its listening interfaces and firewall rules. For STDIO, enter the command, arguments
+and working directory. For example, use `java` with `-Dfile.encoding=UTF-8 -jar "<MCP-SERVER-JAR>" -json`.
+The `-json` switch is specific to dlqq. Follow each third-party server's own instructions.
 
-STDIO example:
+Chat, Agent and QQ sessions share the same result viewer. WebUI recognizes dlqq JSON using
+the server handshake and the MCP `structuredContent` field. No format switch is needed.
+All 145 current tools have Chinese titles. Expand a call to see numbered file lines, directory
+trees, search matches, edits, build steps, logs, device lists, permissions or error details.
+You can also view and copy the original JSON. Plain dlqq text, text in older sessions and
+third-party output stay literal, even when the text looks like JSON.
 
-```text
-java -Dfile.encoding=UTF-8 -jar <MCP-SERVER-JAR>
-```
+The model receives compact JSON with the original field names, status codes, types and structure.
+Labels and layout are for display only. Chat continues to offer only web search and fetch.
+For a JSON web result over 12,000 characters the model receives a shorter JSON object marked with
+`data.truncated`. The full result remains available in the viewer. Agent and QQ retain their
+own permissions and tool selection.
 
-HTTP example:
-
-```text
-http://127.0.0.1:<port>/mcp
-```
-
-Definitions are stored in `.cache\config\mcp\servers.json`. Even before that file exists, the first start
-includes a built-in `dlqq-mcp` server: STDIO transport, command `.runtime\java\bin\java.exe`, args
-`-Dfile.encoding=UTF-8 -jar <project>\.runtime\dlqq_mcp_server.jar`, and working directory
-`<project>\.runtime\default_workspace`; it can be viewed or edited in the MCP tab like any other
-server. After saving, press **Connect and list tools** to verify the connection and inspect tool
-names. The WebUI also detects saved MCP servers at
-startup and stores the result in `.cache\detection\mcp.json`; **Detect all** in the MCP tab re-runs it.
-Configured STDIO MCP processes start with the WebUI and stay resident instead of exiting after each
-conversation; a config change restarts that process, and WebUI exit closes them all.
-MCP connections recover automatically: after a STDIO process exit or a failed HTTP ping, the
-WebUI reconnects in the background immediately instead of waiting for the next tool call. Retries
-use a 500 ms → 30 s exponential backoff but never stop permanently. A successful reconnect
-immediately re-fetches the tool list; the MCP tab and Agent tool list refresh together, and a
-running server's `notifications/tools/list_changed` also triggers an immediate refresh. New tools
-are selected by default, and removed tools are dropped from the selection. While an Agent turn is
-running, a tool-catalog change is injected before the next model step and the `tools` declaration for
-that step is updated immediately; it never waits for the next user turn. Non-idempotent tool calls
-that were already dispatched are never replayed automatically.
+Definitions live in `.cache\config\mcp\servers.json`. Use **Connect and list tools** to test a
+connection. Unsaved settings preview the tool list without replacing the active catalog.
+Startup detection writes `.cache\detection\mcp.json`. **Detect all**
+runs it again. Built-in HTTP and STDIO processes follow the WebUI lifecycle. A configuration
+change restarts the affected connection. External HTTP servers are managed separately.
+WebUI monitors child processes and periodically calls `tools/list` on idle HTTP connections
+to check availability and refresh the catalog. Reconnects use exponential backoff from 500 ms
+up to 30 seconds. A successful reconnect or a `notifications/tools/list_changed` event refreshes
+the MCP tab and Agent tool list. New tools are selected by default and removed tools are dropped.
+During an Agent turn, WebUI injects catalog changes before the next model step and updates the `tools`
+declaration for that step. It never automatically replays a non-idempotent call already dispatched.
 
 ### Connect RAGFlow (optional)
 
@@ -1384,16 +1384,11 @@ in the session's UI timeline, so they remain available after a refresh or when r
 session; these fields are display-only, are not written into `model_history`, and never change the
 context sent to the model. Reasoning / tool call / answer rows
 follow in the model's actual output order. As soon as the tool name is known, the row shows
-"preparing / calling"; it changes to "done" or "failed" after execution. Known tools show a Chinese
-short label in the timeline, and unknown tools fall back to the raw name; this is display-only and
-does not change model-facing tool names or routing. Arguments and results
-are sent back to the model in full, with no hard truncation.
-Tool results from `dlqq-mcp-server` are rendered by type: file reads as line-numbered code,
-directory listings as trees, text searches as file/line/context cards, text edits as add/delete
-diffs, JSON and key-value returns as structured content, and command/build output as monospace
-text; each tool card still exposes the original raw return. Only tools selected for this request
-are executed; if the model calls an unselected or unknown tool, the result is "tool does not
-exist" and MCP is not called. With a thinking level selected, reasoning and tool calls are
+"preparing / calling" and then "done" or "failed". Expand a row to view the arguments and
+result, including after reopening a saved session. Chinese labels leave model-facing names and
+routing unchanged. See [MCP / Agent (optional)](#mcp--agent-optional) for the result formats.
+Only selected tools run. An unselected or unknown tool returns "tool does not exist" without
+calling MCP. With a thinking level selected, reasoning and tool calls are
 interleaved above the answer in their actual order; a collapsed thinking row shows the last
 non-empty line of its content after "Reasoning", and expanding it hides that preview and shows the full
 reasoning. The first thinking option, `Default`, sends no thinking parameter; only `off` explicitly
@@ -1594,7 +1589,7 @@ and the context limit. Ollama chat requests use a 600-second timeout while other
 WebUI checks input size before each Codex CLI or API model request, including the request after a web tool returns its results. Click the context ring to inspect the latest request’s usable window, output budget, compaction threshold and input budget.
 
 - The input budget subtracts output space and a safety margin from the usable window. API models reserve at most half of the window for output and respect manual output budgets below 1024 tokens.
-- If the estimate exceeds 80% of the window or the input budget, WebUI first shortens tool results over 8192 characters to their first 4096 and last 1024 characters. If needed, it summarizes older messages in batches, targeting about 16% of the window after output reservation for recent history.
+- If the estimate exceeds 80% of the window or the input budget, WebUI first shortens tool results over 8192 characters. Plain text keeps the first 4096 and last 1024 characters. For native dlqq JSON, WebUI shortens individual fields or lists, retains valid JSON and status codes, and sets `data.truncated`. The viewer keeps the original result. If needed, it summarizes older messages in batches, targeting about 16% of the window after output reservation for recent history.
 - Estimates include system instructions, tool definitions, images, the Codex prompt wrapper and items replayed during OpenAI Responses tool turns. Initial estimates use about one token per Chinese character and 1200 per image. Reported input usage calibrates later estimates for the same model. Cached tokens count toward total input once.
 - Compaction keeps the current question, delivered steering and the tool results awaiting processing. If a summary is unavailable, trimming preserves complete tool call and result groups. If required content still exceeds the budget, WebUI asks you to shorten the input or select fewer tools. After a provider overflow, WebUI retries the model step once only if it has produced no visible output and compaction reduced the request. The retry never repeats executed tools.
 - The timeline keeps the full conversation. Chat stores the compacted prefix separately and reuses it only when the model and the original history prefix match. Agent and QQ save the result in model history. Idle Agent sessions also support `/compact` for API and CLI models.

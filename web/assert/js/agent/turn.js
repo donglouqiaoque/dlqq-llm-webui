@@ -521,52 +521,14 @@ async function agentSend(options) {
           agentThinkText(think).textContent += data.text || '';
           agentUpdateThinkPreview(think);
           agentScrollIf(stick);
-        } else if (ev[1] === 'tool_pending') {
-          flushAgentAnswers(out);
-          setTurnPhase('tool_args', `准备调用 ${data.name || '工具'}…`);
-          let card = agentFindToolCard(cards, data);
-          if (!card) {
-            card = agentToolCard(data.name, {}, out, '准备中…', data.index);
-            cards.push(card);
-          } else {
-            agentToolStatus(card, '准备中…');
-          }
-          agentScrollIf(stick);
-        } else if (ev[1] === 'tool') {
-          flushAgentAnswers(out);
-          setTurnPhase('tool_running', `正在调用 ${data.name || '工具'}…`);
-          let card = agentFindToolCard(cards, data);
-          if (!card) {
-            card = agentToolCard(data.name, data.arguments, out, '执行中…', data.index);
-            cards.push(card);
-          } else {
-            card.name = data.name || card.name;
-            card.args = data.arguments || {};
-            card.details._args = card.args;
-            const hint = agentToolArgHint(card.name, card.args);
-            card.label.textContent = '调用工具 · ' + agentToolLabel(card.name) +
-              (hint ? ' · ' + hint : '');
-            card.pre.textContent = JSON.stringify(card.args, null, 2);
-            agentToolStatus(card, '执行中…');
-          }
-          agentScrollIf(stick);
-        } else if (ev[1] === 'tool_result') {
-          const card = agentFindToolCard(cards, data);
-          if (card) {
-            card.done = true;
-            card.details.dataset.isError = data.is_error ? '1' : '0';
-            renderAgentToolResult(card, data.name || card.name,
-              data.text, data.is_error);
-            if (data.is_error) {
-              card.details.classList.add('err');
-              agentToolStatus(card, '失败');
-            } else {
-              agentToolStatus(card, '完成');
-            }
-          }
-          setTurnPhase('waiting', data.is_error
-            ? `${data.name} 调用失败，继续生成…`
-            : `${data.name} 已完成，继续生成…`);
+        } else if (['tool_pending', 'tool', 'tool_result'].includes(ev[1])) {
+          const event = ev[1];
+          if (event !== 'tool_result') flushAgentAnswers(out);
+          const tool = agentToolLabel(data.name, data);
+          if (event === 'tool_pending') setTurnPhase('tool_args', '准备调用 ' + tool + '…');
+          else if (event === 'tool') setTurnPhase('tool_running', '正在调用 ' + tool + '…');
+          else setTurnPhase('waiting', tool + (data.is_error ? ' 调用失败，继续生成…' : ' 已完成，继续生成…'));
+          agentToolEvent(out, cards, event, data);
           agentScrollIf(stick);
         } else if (ev[1] === 'token') {
           if (!data.text) {

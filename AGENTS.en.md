@@ -160,6 +160,7 @@ script/                 source build scripts
   LICENSE  THIRD-PARTY-NOTICES.txt  licenses/   MCP and dependency notices beside the JAR
   java/ libs/           Java runtime and dependency jars for the built-in MCP server
   dlqq_mcp_server.jar   built-in MCP server
+  mcp-http/             compiled loopback provider for built-in HTTP
   default_workspace/    default Agent workspace
   mingw64/              MinGW-w64 used to build start.exe (build output)
 .release/               release output (bin / zip / exe / .iss_files, not in git)
@@ -227,6 +228,9 @@ code/                   Python backend source root
   tools/                Tool access and permissions
     agent_tools.py      Built-in image reading and RAGFlow tools
     mcp_client.py       STDIO / Streamable HTTP, tool definitions and calls
+    mcp_builtin.py      built-in HTTP process, config migration and local endpoint
+    DlqqLoopbackProvider.java  loopback binding for the built-in server
+    dlqq_results.py     Chinese tool names, native JSON validation and model input
     webui_mcp.py        MCP settings, status, reconnects and health checks
     webui_permissions.py  Workspace permission queries, changes and built-in tool checks
     webui_openai_tools.py Local search over large catalogs for official OpenAI models
@@ -262,12 +266,14 @@ web/                    frontend, served by webui.py (no separate web server)
       providers/        models.js API and shared model settings, cli.js CLI settings and logs,
                         model-picker.js model menus and thinking.js reasoning levels
       tools/            mcp-form.js and mcp.js servers, permissions.js permissions, rag.js retrieval
+                        dlqq-results.js renders structured dlqq results
       training/         training.js training from scratch, finetune.js fine-tuning, logs.js log replay
       storage/          cache.js cache management, migration.js migration preview and execution
       system/           environment, configuration, bridge, signatures and credits
     css/
       base/             layout, controls, dialogs, status messages and theme overrides
       conversation/     Markdown, Chat, Agent, QQ, composer and responsive layouts
+                        tool-results.css controls tool card layout and themes
       pages/            training, fine-tuning, models, bridge, system, cache, migration, RAG and credits
   libs/                 bundled third-party libraries: xterm.js / marked / DOMPurify / KaTeX
 properties/train/       four training configs (open source, commented for users)
@@ -420,7 +426,7 @@ moving files. Offline tests compare the first-party asset inventory with the sta
 | POST | `/api/mcp/configs` | save MCP server definitions to `.cache/config/mcp/servers.json` |
 | GET | `/api/mcp/permissions` | Read MCP resource and operation permissions and available levels for `workspace_id` and `session_id` |
 | POST | `/api/mcp/permissions` | Send the same IDs plus `resource_mode`, `operation_mode` or both. MCP handles approval. Read back and return the effective levels |
-| POST | `/api/mcp/test` | connect to an MCP server and return `tools/list` |
+| POST | `/api/mcp/test` | connect and return the tool list. Only refresh the saved server catalog when `persistent` is true |
 | POST | `/api/mcp/detect` | detect all MCP servers at startup/manually; result saved to `.cache/detection/mcp.json` |
 | GET | `/api/openai/configs` | OpenAI-compatible API configs + model/tool/thinking detection results (never returns Keys) |
 | POST | `/api/openai/configs` | save API configs to `.cache/config/api/providers.json` and detect models immediately |
@@ -688,7 +694,7 @@ read from `/models` fields such as `context_length`, `context_window` and `max_m
 **Context budgets and compaction**
 
 - Use `ContextWindow` for API and CLI requests in Chat (including both sides of web tool calls), Agent and QQ. Count the messages, prefix, tools and images sent on the wire. Codex uses `usable_context` and `codex_prompt`. Responses counts projected `input`, `tools` and replayed items. Start at about one token per four ASCII characters, one per non-ASCII character and 1200 per image. Save `token_scale_model` and `token_scale` for the active model and smooth the estimate using reported input. Codex reports total input, cache reads and output in `turn.completed.usage`. Total input already includes cache reads.
-- Trigger at the smaller of 80% of the usable window and the input budget after output reservation and a safety margin. Reserve at most half of the API window for output and respect settings below 1024. Report `threshold` and `limit` in the `context` event. First shorten tool results over 8192 characters to the first 4096 and last 1024. If necessary, target about 16% for recent history and summarize older tool groups in batches. Budget each batch with the previous checkpoint. API summaries use the matching endpoint and tool definitions. Codex uses a separate invocation of the same model without host tools. Never execute tools during summarization.
+- Trigger at the smaller of 80% of the usable window and the input budget after output reservation and a safety margin. Reserve at most half of the API window for output and respect settings below 1024. Report `threshold` and `limit` in the `context` event. First shorten tool results over 8192 characters. Keep the first 4096 and last 1024 for plain text. `model_tool_row` retains the internal `_dlqq_tool` marker for native JSON. `history_excerpt` rechecks the tool name, shortens individual fields within 5120 characters and sets `data.truncated`. `wire_messages` excludes the marker from provider requests. If necessary, target about 16% for recent history and summarize older tool groups in batches. Budget each batch with the previous checkpoint. API summaries use the matching endpoint and tool definitions. Codex uses a separate invocation of the same model without host tools. Never execute tools during summarization.
 - Preserve the current request, recovered and live steering, and the latest pending tool group. If a summary is unavailable, trim by whole groups. Include refreshed workspace, instruction and clock snapshots in the final preflight check. Fail clearly when required content cannot fit. Retry a model step once only after a provider context overflow, before any visible output, and only with a smaller request. Never replay completed tools.
 - Chat stores only the replaced prefix in `chat_checkpoint`. Validate the model and original prefix digest after merging paginated history. Browser saves must preserve this field and history reads must omit it. Agent and QQ keep compacted messages in `model_history` and runtime checkpoints. Preserve the separate UI history. All three views update the same progress card by ID with estimates before and after compaction.
 - System, context and shared compaction prompts use Chinese. Follow the conversation’s main language for output. Compaction summaries use Chinese section headings by default (primary request and
@@ -819,13 +825,19 @@ Show messages below the reply threshold as ordinary bubbles whether idle or runn
 
 QQ submits raw MCP tool names in the `tools` request field. Agent assigns model-facing names per server and dispatches calls by their original names. Every QQ turn registers `qq_send_reply` and binds its send callback through a temporary reply key, workspace and session. `qq_send_file` requires a file reply channel and at least read-only resource access. Files must be inside the current QQ workspace. The gateway event determines the recipient and the message being answered. Regular files use upload type 4 and message type 7. File and text replies to the same inbound message share an increasing sequence. Chunking starts at 5 MiB and regular files are limited to 100 MiB.
 
-**MCP / Agent**: `mcp_client.py` uses only the standard library and supports STDIO (one JSON per
-line) and Streamable HTTP (JSON-RPC POST + Mcp-Session-Id). Configured MCP clients are created at
-WebUI startup and stay resident; a STDIO process lives as long as the WebUI, is restarted only when
-its config changes, and is closed when the WebUI exits. A background monitor checks STDIO every
-0.5 seconds and HTTP with a 2-second `ping`; a disconnect starts a background reconnect immediately,
-without waiting for the next tool call. Retries use a 500 ms → 30 s exponential backoff but never
-stop permanently. A successful reconnect immediately re-fetches the tool list and broadcasts an SSE
+**MCP / Agent** uses `tools/mcp_client.py` for STDIO (one JSON message per line) and Streamable
+HTTP. HTTP carries the negotiated protocol version and `Mcp-Session-Id`. The built-in `dlqq-mcp`
+runs under `tools/mcp_builtin.py` with `--transport http -json` in `.runtime\default_workspace`.
+`DlqqLoopbackProvider.java` binds the bundled Java HTTP server to an OS-assigned port on
+`127.0.0.1`. Accept only the port and random path reported by this child. Never probe or reuse
+another instance or route built-in calls through proxies or redirects. Source runs compile the
+provider on demand with the bundled JDK. `make_release_env.ps1` precompiles it into
+`.runtime\mcp-http` for releases. Verify `jdk.httpserver`, `--add-exports` and class loading when
+changing the JDK. WebUI manages built-in HTTP and STDIO children, and only the connection for
+external HTTP. The monitor checks children every 0.5 seconds. Every two seconds it calls
+`tools/list` on idle HTTP connections to check availability and refresh the catalog, skipping busy
+clients. Disconnects trigger automatic reconnect with exponential backoff from 500 ms to 30 seconds.
+A successful reconnect immediately re-fetches the tool list and broadcasts an SSE
 `mcp-status` event; the MCP tab and Agent tool cache refresh together. A running server's
 `notifications/tools/list_changed` also triggers an immediate tool-list refresh. Removed tools are
 dropped and new tools are selected by default. Each request compares the actual tool catalog with
@@ -958,11 +970,20 @@ collapsed “Context compacted” card (with a trimming note when no summary is 
 steering message immediately renders a right-aligned bubble, marked injected when the step boundary
 claims it. Expanding a row shows the appended content, tagged “first injection / updated / new
 snapshot”. `inject` is display-only and not written into session history.
-Tool results from `dlqq-mcp-server` are rendered by type: file reads as line-numbered code,
-directory trees, search-result cards, text-edit diffs, JSON/key-value, and command output; each
-tool card still keeps the raw return. Tool arguments and results are sent back to the model in
-full without hard truncation; only tools selected for this request are executed, and an unselected
-or unknown tool returns "tool does not exist" without calling MCP. Timeline tool titles prefer a
+Chat, Agent and QQ use `tools/dlqq_results.py` to check the initialize response for
+`serverInfo.name == "dlqq-mcp-server"` and the original `dlqq_` tool name. Only native
+`structuredContent` with a matching `tool` and valid `success/code/data` types is eligible.
+`llm/llm_tools.py` places compact JSON in `ToolMessage.content` and sends the full object to
+the UI via `artifact` and `tool_result.dlqq_result`. Chat web tools keep JSON valid within a
+12,000-character budget and flag shortened results with `data.truncated`. Permission checks
+inspect the success status and `data` first. Only the permission adapter handles legacy text permissions.
+Timeline steps retain `dlqq_tool`, `tool_label` and `dlqq_result`. `agent/tool-results.js` defers
+rendering until expansion. `tools/dlqq-results.js` uses typed fields for files, search, diffs, builds,
+lists and errors and exposes the raw JSON. For new tools, check the Java `JsonToolOutput` and
+`docx/tools_json.md`, then update Chinese labels and offline checks. Use text nodes for plain text,
+older text history and third-party results. Never infer a result card from a name or a JSON-looking string.
+Only selected tools run. An unselected or unknown tool returns "tool does not exist" without
+calling MCP. Timeline tool titles prefer a
 Chinese short label and fall back to the raw name for unknown tools; this is display-only and does
 not change model-facing tool names, history `step.name`, or routing. Every reasoning row, answer, and
 tool call shows a `YYYY-MM-DD HH:mm:ss.SSS` timestamp in the browser's local system time zone.
@@ -979,10 +1000,10 @@ mean `off`. After tool results, only local Ollama/Qwen adds an internal continua
 a pure tool turn is not rejected with "no user query found in messages"; OpenAI-compatible APIs
 add no extra user message repeating tool results, preserving DSH-style prefix-cache hits. Server
 definitions live in `.cache/config/mcp/servers.json`; startup detects all
-servers and writes `.cache/detection/mcp.json`. When that config is missing, the built-in `dlqq-mcp`
-server is added automatically (STDIO; `.runtime\java\bin\java.exe -Dfile.encoding=UTF-8 -jar
-.runtime\dlqq_mcp_server.jar`; cwd `.runtime\default_workspace`) and behaves like a normal editable
-entry in the MCP tab.
+servers and writes `.cache/detection/mcp.json`. A missing configuration gets the built-in HTTP
+server. Keep ID `dlqq-mcp-stdio` stable for existing sessions. Only an unchanged legacy built-in
+STDIO default upgrades automatically. Respect `managed: false`, other custom STDIO and external
+HTTP settings.
 Each `tools/call` carries the session id, agent id, and the **session's owning workspace**
 absolute path in `params._meta` under `dsh/sessionId`, `dsh/agentId`, and `dsh/workspace`; an MCP
 server can isolate session workspaces from that path. `mcp_client.MCPClient.call_tool(name, args, meta=...)`

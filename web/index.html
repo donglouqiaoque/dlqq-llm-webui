@@ -31,6 +31,7 @@
 <link rel="stylesheet" href="/assert/css/conversation/qq.css">
 <link rel="stylesheet" href="/assert/css/pages/bridge.css">
 <link rel="stylesheet" href="/assert/css/conversation/agent.css">
+<link rel="stylesheet" href="/assert/css/conversation/tool-results.css">
 <link rel="stylesheet" href="/assert/css/pages/providers.css">
 <link rel="stylesheet" href="/assert/css/pages/system.css">
 <link rel="stylesheet" href="/assert/css/base/dialogs.css">
@@ -914,20 +915,25 @@
       <div class="envfield">
         <label class="k">传输</label>
         <select id="mcpTransport">
-          <option value="stdio">STDIO</option>
+          <option value="managed" id="mcpManagedOption" hidden>HTTP（内置 · 自动启动）</option>
           <option value="http">HTTP</option>
+          <option value="stdio">STDIO</option>
         </select>
       </div>
-      <div class="envfield mcp-stdio">
+      <div class="envfield mcp-managed" style="display:none">
+        <label class="k">运行方式</label>
+        <span class="muted">WebUI 随启动加载内置 JAR，使用本机空闲端口和原生 JSON 输出。退出时自动关闭。</span>
+      </div>
+      <div class="envfield mcp-stdio" style="display:none">
         <label class="k">命令</label>
         <input type="text" id="mcpCommand" placeholder="java.exe 的完整路径">
       </div>
-      <div class="envfield mcp-stdio">
+      <div class="envfield mcp-stdio" style="display:none">
         <label class="k">参数</label>
         <input type="text" id="mcpArgs"
-               placeholder="-Dfile.encoding=UTF-8 -jar &quot;...\dlqq_mcp_server.jar&quot;">
+               placeholder="-Dfile.encoding=UTF-8 -jar &quot;...\dlqq_mcp_server.jar&quot; -json">
       </div>
-      <div class="envfield mcp-stdio">
+      <div class="envfield mcp-stdio" style="display:none">
         <label class="k">工作目录</label>
         <input type="text" id="mcpCwd" placeholder="可选，例如项目目录">
       </div>
@@ -939,6 +945,7 @@
         <button id="btnMcpTest">连接并获取工具</button>
         <span class="muted" id="mcpTestState">未检测</span>
       </div>
+      <div class="muted">自动识别 dlqq-mcp-server 的结构化结果。连接自行启动的服务时，在 JAR 路径后加 -json 可启用可视化。文本和第三方工具结果按原文显示。</div>
     </div>
     <div class="siglist mcp-tools" id="mcpTools">
       <div class="empty">保存服务器后，点击「连接并获取工具」查看工具列表</div>
@@ -1629,6 +1636,7 @@ SOFTWARE.</pre>
 <script src="/assert/js/tools/mcp.js"></script>
 <script src="/assert/js/providers/models.js"></script>
 <script src="/assert/js/agent/messages.js"></script>
+<script src="/assert/js/tools/dlqq-results.js"></script>
 <script src="/assert/js/agent/tool-results.js"></script>
 <script src="/assert/js/providers/cli.js"></script>
 

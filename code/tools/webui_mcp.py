@@ -2,12 +2,11 @@
 r"""WebUI 的 MCP 配置、状态、重连与健康监控。"""
 import atexit
 import json
-import os
 import threading
 import time
 
 from providers import ollama_client as ollama
-from tools import mcp_client
+from tools import dlqq_results, mcp_builtin, mcp_client
 from web.webui_state import (
     HUB, MCP_CONFIG_FILE, MCP_LOCK, MCP_STATUS_FILE, MCP_STATUS_LOCK, OLLAMA_URL_FILE,
     ROOT, ensure_cache_dir,
@@ -24,23 +23,13 @@ MCP_MONITOR_STOP = threading.Event()
 MCP_MONITOR_THREAD = None
 MCP_RECONNECTING = set()
 
-# 随包内置的 dlqq-mcp-server：固定 STDIO，使用 .runtime 里的 Java 和 JAR。
-BUILTIN_MCP_ID = "dlqq-mcp-stdio"
-BUILTIN_MCP_NAME = "dlqq-mcp"
+BUILTIN_MCP_ID = mcp_builtin.SERVER_ID
+BUILTIN_MCP_NAME = mcp_builtin.SERVER_NAME
 
 
 def builtin_mcp_server():
     """返回内置 MCP 服务器配置；路径全部从工程根动态生成。"""
-    runtime = os.path.join(ROOT, ".runtime")
-    return {
-        "id": BUILTIN_MCP_ID,
-        "name": BUILTIN_MCP_NAME,
-        "transport": "stdio",
-        "command": os.path.join(runtime, "java", "bin", "java.exe"),
-        "args": "-Dfile.encoding=UTF-8 -jar " +
-                os.path.join(runtime, "dlqq_mcp_server.jar"),
-        "cwd": os.path.join(runtime, "default_workspace"),
-    }
+    return mcp_builtin.config(ROOT)
 
 
 def _ensure_builtin_mcp(servers):
@@ -69,13 +58,17 @@ def _normalize_mcp_server(item, fallback_id=""):
     name = str(item.get("name") or "").strip()
     if not name:
         raise ValueError("MCP 配置缺少名称")
-    transport = str(item.get("transport") or "stdio").lower()
+    transport = str(item.get("transport") or ("stdio" if item.get("command") else "http")).lower()
     if transport not in ("stdio", "http"):
         raise ValueError("MCP 传输只能是 stdio 或 http")
     server_id = str(item.get("id") or fallback_id or "").strip()
     if not server_id:
         server_id = "mcp-" + str(int(time.time() * 1000))
     out = {"id": server_id, "name": name, "transport": transport}
+    if server_id == BUILTIN_MCP_ID:
+        if transport == "http" and item.get("managed") is True:
+            return mcp_builtin.config(ROOT, name)
+        out["managed"] = False
     if transport == "stdio":
         command = str(item.get("command") or "").strip()
         if not command:
@@ -101,6 +94,8 @@ def load_mcp_servers():
     out = []
     for i, item in enumerate(servers if isinstance(servers, list) else []):
         try:
+            if isinstance(item, dict) and mcp_builtin.old_default(item):
+                item = builtin_mcp_server()
             out.append(_normalize_mcp_server(item, f"mcp-{i + 1}"))
         except ValueError:
             continue
@@ -139,8 +134,10 @@ def start_mcp_client(server, force=False):
     sid = server["id"]
     sig = _mcp_signature(server)
     with MCP_CLIENTS_LOCK:
+        if MCP_MONITOR_STOP.is_set():
+            raise mcp_client.MCPError("WebUI 正在退出")
         entry = MCP_CLIENTS.get(sid)
-        if (not force and entry and entry["signature"] == sig and
+        if (not force and entry and entry.get("signature") == sig and
                 entry["client"].alive()):
             entry["state"] = "connected"
             return entry["client"]
@@ -195,7 +192,7 @@ def _mcp_start_reconnect(sid, server=None):
     if not server:
         return False
     with MCP_CLIENTS_LOCK:
-        if sid in MCP_RECONNECTING:
+        if MCP_MONITOR_STOP.is_set() or sid in MCP_RECONNECTING:
             return False
         MCP_RECONNECTING.add(sid)
     threading.Thread(target=mcp_reconnect_worker,
@@ -205,6 +202,8 @@ def _mcp_start_reconnect(sid, server=None):
 
 def mcp_mark_unhealthy(sid, error=""):
     with MCP_CLIENTS_LOCK:
+        if MCP_MONITOR_STOP.is_set():
+            return
         entry = MCP_CLIENTS.get(sid)
         if not entry:
             entry = {"attempts": 0}
@@ -226,37 +225,35 @@ def mcp_reconnect_worker(sid, server, claimed=False):
         if sid in MCP_RECONNECTING and not claimed:
             return
         MCP_RECONNECTING.add(sid)
+        attempts = int((MCP_CLIENTS.get(sid) or {}).get("attempts") or 0)
+    client = None
     try:
-        client = start_mcp_client(server, force=True)
+        # 线程排队期间可能已切换为外部服务、删除配置或退出，不能再启动旧的 JVM。
         with MCP_CLIENTS_LOCK:
-            entry = MCP_CLIENTS.get(sid)
-            if entry:
-                entry["state"] = "connected"
-                entry["attempts"] = 0
-                entry["next_retry"] = 0.0
-                entry["last_error"] = ""
-                entry["last_health"] = time.time()
-        mcp_update_status(sid, state="connected", attempts=0,
-                          last_error="")
-        try:
-            tools = client.list_tools()
-            mcp_update_status(sid, ok=True, tools=_mcp_public_tools(
-                server, tools), error="")
-        except Exception as e:
-            mcp_mark_unhealthy(sid, f"刷新工具列表失败：{type(e).__name__}: {e}")
+            if MCP_MONITOR_STOP.is_set() or find_mcp_server(sid) != server:
+                return
+            client = start_mcp_client(server, force=True)
+        tools = _mcp_public_tools(server, client.list_tools(), client)
+        if (mcp_entry(sid) or {}).get("client") is client:
+            mcp_update_status(sid, ok=True, state="connected", attempts=0,
+                              last_error="", tools=tools, error="")
     except Exception as e:
         with MCP_CLIENTS_LOCK:
+            if MCP_MONITOR_STOP.is_set():
+                return
             entry = MCP_CLIENTS.get(sid)
+            if (entry or {}).get("client") is not client:
+                return
             if not entry:
-                entry = {"attempts": 0}
+                entry = {}
                 MCP_CLIENTS[sid] = entry
-            attempts = int(entry.get("attempts") or 0) + 1
+            attempts += 1
             entry["attempts"] = attempts
             entry["last_error"] = f"{type(e).__name__}: {e}"
             # 不永久进入 failed：MCP 可能稍后恢复，保持自动重连，最大退避 30 秒。
             entry["state"] = "reconnecting"
             entry["next_retry"] = time.time() + min(
-                MCP_RECONNECT_MAX, MCP_RECONNECT_BASE * (2 ** min(attempts, 6)))
+                MCP_RECONNECT_MAX, MCP_RECONNECT_BASE * (2 ** min(attempts - 1, 6)))
         mcp_update_status(sid, ok=False,
                           state=entry.get("state") or "reconnecting",
                           attempts=entry.get("attempts") or 0,
@@ -296,21 +293,25 @@ def mcp_supervise_loop():
                         tools = client.list_tools()
                         mcp_update_status(
                             sid, ok=True, state="connected",
-                            tools=_mcp_public_tools(server, tools), error="")
+                            tools=_mcp_public_tools(server, tools, client), error="")
                     except Exception as e:
                         mcp_mark_unhealthy(
                             sid, f"刷新工具列表失败：{type(e).__name__}: {e}")
-            # HTTP 没有进程句柄，靠主动 ping 发现断连；间隔保持很短，
-            # 满足“断连后立即重连”，而不是等下一次工具调用。
-            if healthy and state == "connected" and client.__class__.__name__ == "HttpMCPClient":
+            if healthy and state == "connected" and isinstance(client, mcp_client.HttpMCPClient):
                 now = time.time()
                 if now - float(entry.get("last_health") or 0) >= MCP_HEALTH_INTERVAL:
                     try:
-                        client.ping(timeout=2)
+                        tools = client.check_tools(timeout=2)
                         entry["last_health"] = now
+                        if tools is not None and mcp_entry(sid) is entry:
+                            public = _mcp_public_tools(server, tools, client)
+                            if public != entry.get("http_tools"):
+                                entry["http_tools"] = public
+                                mcp_update_status(sid, ok=True, tools=public, error="")
                     except Exception as e:
-                        healthy = False
-                        mcp_mark_unhealthy(sid, f"{type(e).__name__}: {e}")
+                        if mcp_entry(sid) is entry:
+                            mcp_mark_unhealthy(sid, f"{type(e).__name__}: {e}")
+                        continue
             if not healthy:
                 if state not in ("reconnecting", "disconnected", "failed"):
                     mcp_mark_unhealthy(sid, "MCP 连接已断开")
@@ -332,6 +333,7 @@ def mcp_monitor_start():
 
 
 def mcp_start_all():
+    MCP_MONITOR_STOP.clear()
     for server in load_mcp_servers():
         try:
             start_mcp_client(server)
@@ -345,7 +347,7 @@ def mcp_reconcile():
     with MCP_CLIENTS_LOCK:
         stale = [sid for sid, entry in MCP_CLIENTS.items()
                  if sid not in keep or
-                 entry["signature"] != _mcp_signature(keep[sid])]
+                 entry.get("signature") != _mcp_signature(keep[sid])]
     for sid in stale:
         stop_mcp_client(sid)
     for server in servers:
@@ -396,7 +398,7 @@ def save_mcp_status(status):
         pass
 
 
-def _mcp_public_tools(server, tools):
+def _mcp_public_tools(server, tools, client):
     """MCP 状态里的工具统一附带模型侧稳定公共名（mcp__server__raw）。"""
     server_name = str((server or {}).get("name") or
                       (server or {}).get("id") or "")
@@ -411,6 +413,7 @@ def _mcp_public_tools(server, tools):
             "name": raw_name,
             "public_name": mcp_client.public_tool_name(server_name, raw_name),
             "description": tool.get("description") or "",
+            **dlqq_results.describe(client, raw_name),
         })
     return out
 
@@ -420,7 +423,7 @@ def _mcp_status_one(server, timeout=20):
         client = start_mcp_client(server)
         tools = client.list_tools()
         return {"ok": True, "state": "connected",
-                "tools": _mcp_public_tools(server, tools), "error": ""}
+                "tools": _mcp_public_tools(server, tools, client), "error": ""}
     except Exception as e:
         return {"ok": False, "tools": [], "error": f"{type(e).__name__}: {e}"}
 

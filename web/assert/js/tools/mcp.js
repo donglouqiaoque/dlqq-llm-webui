@@ -1,9 +1,12 @@
 function mcpFillForm(item) {
   MCP_EDIT_ID = item ? (item.id || '') : '';
   $('#mcpName').value = item ? (item.name || '') : '';
-  $('#mcpTransport').value = item && item.transport === 'http' ? 'http' : 'stdio';
+  const builtin = item && typeof item.managed === 'boolean';
+  $('#mcpManagedOption').hidden = !builtin;
+  $('#mcpManagedOption').disabled = !builtin;
+  $('#mcpTransport').value = item?.managed ? 'managed' : (item?.transport || 'http');
   $('#mcpCommand').value = item ? (item.command || '') : '';
-  $('#mcpArgs').value = item ? (item.args || '') : '';
+  $('#mcpArgs').value = item?.stdio_args || item?.args || '';
   $('#mcpCwd').value = item ? (item.cwd || '') : '';
   $('#mcpUrl').value = item ? (item.url || '') : '';
   mcpTransportChanged();
@@ -19,7 +22,9 @@ function mcpRenderTools(tools) {
   }
   tools.forEach(t => {
     const row = el('div', 'sigrow');
-    row.appendChild(el('div', 'name', t.name || ''));
+    const name = el('div', 'name', t.tool_label || t.name || '');
+    if (t.tool_label) name.appendChild(el('div', 'muted', t.name));
+    row.appendChild(name);
     row.appendChild(el('div', 'muted', t.description || ''));
     box.appendChild(row);
   });
@@ -31,8 +36,7 @@ async function loadMcpConfigs(preferredId) {
   MCP_STATUS = r.status || {};
   const sel = $('#mcpSelect');
   const old = preferredId !== undefined ? preferredId : sel.value;
-  sel.innerHTML = '<option value="">（新配置）</option>' + MCP_SERVERS.map(s =>
-    `<option value="${s.id}">${s.name}</option>`).join('');
+  sel.replaceChildren(new Option('（新配置）', ''), ...MCP_SERVERS.map(s => new Option(s.name, s.id)));
   const pick = MCP_SERVERS.some(s => s.id === old) ? old
     : (MCP_SERVERS[0] ? MCP_SERVERS[0].id : '');
   sel.value = pick;
@@ -77,7 +81,7 @@ async function saveMcpConfig() {
   const item = mcpReadForm();
   if (!item.name) return toast('请填写 MCP 名称');
   if (item.transport === 'stdio' && !item.command) return toast('请填写 STDIO 命令');
-  if (item.transport === 'http' && !item.url) return toast('请填写 HTTP URL');
+  if (item.transport === 'http' && !item.managed && !item.url) return toast('请填写 HTTP URL');
   const list = MCP_SERVERS.slice();
   const idx = MCP_EDIT_ID ? list.findIndex(x => x.id === MCP_EDIT_ID) : -1;
   if (idx >= 0) list[idx] = item;
@@ -110,7 +114,7 @@ async function testMcpConfig() {
   const item = mcpReadForm();
   if (!item.name) return toast('请填写 MCP 名称');
   if (item.transport === 'stdio' && !item.command) return toast('请填写 STDIO 命令');
-  if (item.transport === 'http' && !item.url) return toast('请填写 HTTP URL');
+  if (item.transport === 'http' && !item.managed && !item.url) return toast('请填写 HTTP URL');
   const btn = $('#btnMcpTest');
   btn.disabled = true;
   $('#mcpTestState').textContent = '连接中…';
@@ -119,6 +123,11 @@ async function testMcpConfig() {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ server: item }),
     });
+    if (MCP_EDIT_ID !== item.id) return;
+    if (JSON.stringify(mcpReadForm()) !== JSON.stringify(item)) {
+      $('#mcpTestState').textContent = '配置已更改，请重新连接';
+      return;
+    }
     if (!r.ok) {
       $('#mcpTestState').textContent = '失败：' + (r.error || '未知错误');
       return;
@@ -126,7 +135,7 @@ async function testMcpConfig() {
     MCP_TOOLS = r.tools || [];
     mcpRenderTools(MCP_TOOLS);
     $('#mcpTestState').textContent = `已连接 · ${MCP_TOOLS.length} 个工具`;
-    if (MCP_EDIT_ID) {
+    if (r.persistent && MCP_EDIT_ID) {
       const oldTools = (MCP_STATUS[MCP_EDIT_ID] || {}).tools;
       MCP_STATUS[MCP_EDIT_ID] = { ok: true, state: 'connected',
                                   tools: MCP_TOOLS, error: '' };
@@ -134,7 +143,7 @@ async function testMcpConfig() {
       await loadAgentConfigs();
     }
   } catch (e) {
-    $('#mcpTestState').textContent = '失败：' + e.message;
+    if (MCP_EDIT_ID === item.id) $('#mcpTestState').textContent = '失败：' + e.message;
   } finally {
     btn.disabled = false;
   }
