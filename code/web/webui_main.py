@@ -24,7 +24,9 @@ from tools.webui_mcp import load_ollama_url, mcp_monitor_start, mcp_start_all, m
 from web import webui_runtime
 from web.webui_runtime import stop_all
 from web.webui_server import Handler
-from web.webui_state import LOG_DIR, ROOT, SESSION_STORE, STATE, WEBUI_SCRIPT, ensure_cache_dir
+from web.webui_state import (
+    DEFAULT_WORKSPACE_DIR, LOG_DIR, ROOT, SESSION_STORE, STATE, WEBUI_SCRIPT, ensure_cache_dir,
+)
 
 RESTART_EXIT_CODE = 75
 _RESTART_STATE_FILE = cache_layout.path("runtime/restart-state.json")
@@ -287,6 +289,8 @@ def main():
             webui_cache.manage(startup=True)
     except (OSError, ValueError) as exc:
         print(f"[缓存] 已跳过本次自动清理：{exc}", flush=True)
+    # 内置 STDIO 在浏览器加载工作区注册表之前就需要有效的工作目录。
+    os.makedirs(DEFAULT_WORKSPACE_DIR, exist_ok=True)
     mcp_start_all()
     mcp_monitor_start()
 

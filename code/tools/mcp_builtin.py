@@ -1,5 +1,5 @@
 """dlqq-mcp 的两套连接预设。只有 STDIO 由 WebUI 启动。"""
-from pathlib import Path
+from core import common
 
 
 # 旧会话和工具快照继续使用原有的 STDIO ID 和公共工具名前缀。
@@ -11,10 +11,14 @@ DEFAULT_URL = "http://127.0.0.1:49129/mcp"
 RUNTIME = "${runtime}"
 
 
+def java_command():
+    return RUNTIME + ("/java/bin/java.exe" if common.runtime_platform() == "win" else "/java/bin/java")
+
+
 def stdio_config():
     return {
         "id": SERVER_ID, "name": SERVER_NAME, "transport": "stdio", "enabled": True,
-        "command": RUNTIME + "/java/bin/java.exe",
+        "command": java_command(),
         "args": f'-Dfile.encoding=UTF-8 -jar "{RUNTIME}/dlqq_mcp_server.jar" -json',
         "cwd": RUNTIME + "/default_workspace",
     }
@@ -28,18 +32,26 @@ def http_config():
 def form_defaults():
     """HTTP 输出格式只能由独立服务的启动参数控制，命令仅供用户复制。"""
     stdio = stdio_config()
+    runtime = "./" + common.runtime_dir(".").as_posix()
+    java = stdio["command"].replace(RUNTIME, runtime)
+    jar = runtime + "/dlqq_mcp_server.jar"
+    if common.runtime_platform() == "win":
+        java, jar = java.replace("/", "\\"), jar.replace("/", "\\")
     return {
         **stdio, "http_id": HTTP_ID, "url": DEFAULT_URL,
-        "http_command": (r'.\.runtime\java\bin\java.exe "-Dfile.encoding=UTF-8" -jar '
-                         r".\.runtime\dlqq_mcp_server.jar --transport http --host 127.0.0.1 "
-                         r"--port 49129 --path /mcp -json"),
+        "http_command": (f'{java} "-Dfile.encoding=UTF-8" -jar {jar} '
+                         "--transport http --host 127.0.0.1 --port 49129 --path /mcp -json"),
     }
 
 
 def expand_runtime(value, root):
     """拆分参数后再展开，避免含空格的安装路径被拆成多个参数。"""
+    if value == RUNTIME:
+        return str(common.runtime_dir(root))
+    if value == RUNTIME + "/default_workspace":
+        return str(common.runtime_workspace(root, "default_workspace"))
     if value.startswith(RUNTIME + "/"):
-        return str(Path(root) / ".runtime" / value[len(RUNTIME) + 1:])
+        return str(common.runtime_dir(root) / value[len(RUNTIME) + 1:])
     return value
 
 

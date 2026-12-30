@@ -11,7 +11,7 @@ import tempfile
 import threading
 import uuid
 
-from core import cache_layout
+from core import cache_layout, common
 from web.webui_state import ROOT
 
 CHAT_KINDS = {"group": "群聊", "c2c": "私聊", "channel": "频道"}
@@ -150,7 +150,7 @@ class QQWorkspaces:
             try:
                 self.state = json.loads(self.file.read_text(encoding="utf-8"))
             except FileNotFoundError:
-                self.state = {"root": str(Path(ROOT, ".runtime", "qqbot").resolve()),
+                self.state = {"root": str(common.runtime_workspace(ROOT, "qqbot").resolve()),
                               "workspaces": {}}
         return self.state
 

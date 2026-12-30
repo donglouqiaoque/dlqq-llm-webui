@@ -3,7 +3,7 @@ setlocal EnableExtensions
 chcp 65001 >nul
 
 REM ============================================================
-REM compile_start_exe.bat - build .runtime\start.exe
+REM compile_start_exe.bat - build .runtime\win\start.exe
 REM
 REM Compiles script\compile_start\start.c with the bundled MinGW gcc and
 REM embeds the tray icon and port selection dialog via windres.
@@ -15,11 +15,11 @@ REM   -ai (ai, --ai and /ai are also accepted) selects AI/automation
 REM       mode: skips the final pause and passes -s (strip symbols).
 REM
 REM Output:
-REM   .runtime\start.exe
+REM   .runtime\win\start.exe
 REM
 REM Toolchain:
-REM   gcc / windres : .runtime\mingw64\bin   (self-contained runtime)
-REM   .env\bin\mingw64 is a read-only sample used only to bootstrap .runtime.
+REM   gcc / windres : .runtime\win\mingw64\bin   (self-contained runtime)
+REM   .env\bin\mingw64 is a read-only sample used only to bootstrap .runtime\win.
 REM
 REM RULE: this file must stay ASCII-only.
 REM ============================================================
@@ -30,7 +30,7 @@ for %%I in ("%HERE%\..\..") do set "PROJECT_DIR=%%~fI"
 
 set "SCRIPT_DIR=%HERE%"
 set "ENV_BIN=%PROJECT_DIR%\.env\bin"
-set "RUNTIME_DIR=%PROJECT_DIR%\.runtime"
+set "RUNTIME_DIR=%PROJECT_DIR%\.runtime\win"
 set "MINGW_BIN=%RUNTIME_DIR%\mingw64\bin"
 set "SRC=%SCRIPT_DIR%\start.c"
 set "RC=%SCRIPT_DIR%\start.rc"
@@ -141,7 +141,7 @@ if not exist "%OUT%" (
     exit /b 1
 )
 
-REM The WebUI serves /logo.ico from .runtime\logo.ico; keep the runtime copy
+REM The WebUI serves /logo.ico from .runtime\win\logo.ico; keep the runtime copy
 REM next to the compiled launcher even when the original logo was deleted.
 copy /y "%ICON%" "%RUNTIME_DIR%\logo.ico" >nul
 if errorlevel 1 (
@@ -175,7 +175,7 @@ exit /b 0
 REM ------------------------------------------------------------
 REM bootstrap_mingw
 REM   Copies MinGW-w64 from the read-only sample .env\bin into
-REM   .runtime when the runtime copy is missing. .env is only a
+REM   .runtime\win when the runtime copy is missing. .env is only a
 REM   template and is never modified.
 REM   Returns 0 on success, 1 when the sample is absent or the copy fails.
 REM ------------------------------------------------------------
@@ -185,7 +185,7 @@ set "SRC=%ENV_BIN%\mingw64"
 set "DST=%RUNTIME_DIR%\mingw64"
 
 if not exist "%SRC%\" (
-    echo [ERROR] MinGW-w64 is missing from .runtime and the sample is absent.
+    echo [ERROR] MinGW-w64 is missing from .runtime\win and the sample is absent.
     echo [ERROR] Expected the read-only sample at: "%SRC%"
     echo [ERROR] Restore .env\bin\mingw64 (or .env\zip) and retry.
     endlocal & exit /b 1
@@ -195,7 +195,7 @@ echo [INFO] Bootstrapping MinGW-w64: "%SRC%" -^> "%DST%"
 if not exist "%DST%\" mkdir "%DST%" >nul 2>&1
 robocopy "%SRC%" "%DST%" /E /NFL /NDL /NJH /NJS /NP /R:1 /W:1 >nul
 if errorlevel 8 (
-    echo [ERROR] Failed to copy MinGW-w64 into .runtime.
+    echo [ERROR] Failed to copy MinGW-w64 into .runtime\win.
     endlocal & exit /b 1
 )
 echo [INFO] Bootstrapped MinGW-w64.

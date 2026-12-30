@@ -14,10 +14,10 @@
  * Layout it accepts:
  *   release root:   <root>\start.exe
  *                   <root>\code\webui.py
- *                   <root>\.runtime\python\python.exe
- *   development:    <project>\.runtime\start.exe
+ *                   <root>\.runtime\win\python\python.exe
+ *   development:    <project>\.runtime\win\start.exe
  *                   <project>\code\webui.py
- *                   <project>\.runtime\python\python.exe
+ *                   <project>\.runtime\win\python\python.exe
  *
  * The Python child inherits the bound listener and the reopen event. The
  * launcher keeps both handles through a backend restart (exit code 75).
@@ -161,7 +161,7 @@ static void append_arg(wchar_t *cmd, size_t cmd_chars, const wchar_t *arg)
 
 static int resolve_layout(void)
 {
-    wchar_t script[MAX_PATH * 2];
+    static const wchar_t development_dir[] = L"\\.runtime\\win";
     wchar_t log_name[128];
     wchar_t *slash;
     wcscpy(g_root, g_self);
@@ -172,28 +172,18 @@ static int resolve_layout(void)
     }
     *slash = L'\0';
 
-    /* Source development build: <project>\.runtime\start.exe. */
-    path_join(script, MAX_PATH * 2, g_root, L"code\\webui.py");
-    if (!is_file(script)) {
-        wchar_t parent[MAX_PATH * 2];
-        wchar_t parent_script[MAX_PATH * 2];
-        wcsncpy(parent, g_root, MAX_PATH * 2 - 1);
-        parent[MAX_PATH * 2 - 1] = L'\0';
-        slash = wcsrchr(parent, L'\\');
-        if (slash != NULL) {
-            *slash = L'\0';
-            path_join(parent_script, MAX_PATH * 2, parent,
-                      L"code\\webui.py");
-            if (is_file(parent_script)) {
-                wcsncpy(g_root, parent, MAX_PATH * 2 - 1);
-                g_root[MAX_PATH * 2 - 1] = L'\0';
-            }
-        }
+    /* A release starts beside code\. Only strip the exact development suffix. */
+    path_join(g_script, ARRAYSIZE(g_script), g_root, L"code\\webui.py");
+    size_t length = wcslen(g_root);
+    size_t suffix = ARRAYSIZE(development_dir) - 1;
+    if (!is_file(g_script) && length > suffix &&
+        _wcsicmp(g_root + length - suffix, development_dir) == 0) {
+        g_root[length - suffix] = L'\0';
+        path_join(g_script, ARRAYSIZE(g_script), g_root, L"code\\webui.py");
     }
 
-    path_join(g_script, MAX_PATH * 2, g_root, L"code\\webui.py");
     path_join(g_python, MAX_PATH * 2, g_root,
-              L".runtime\\python\\python.exe");
+              L".runtime\\win\\python\\python.exe");
     swprintf(log_name, ARRAYSIZE(log_name),
              L".cache\\logs\\launcher\\launcher-%ls.log", g_file_id);
     if (wcslen(g_root) + 1 + wcslen(log_name) >= ARRAYSIZE(g_log)) {
@@ -208,7 +198,7 @@ static int resolve_layout(void)
     }
     if (!is_file(g_python)) {
         show_error(L"Bundled Python runtime not found: "
-                   L".runtime\\python\\python.exe");
+                   L".runtime\\win\\python\\python.exe");
         return 0;
     }
     return 1;

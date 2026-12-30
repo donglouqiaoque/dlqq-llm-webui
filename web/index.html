@@ -923,7 +923,7 @@
       </div>
       <div class="envfield mcp-stdio" style="display:none">
         <label class="k">命令</label>
-        <input type="text" id="mcpCommand" placeholder="java.exe 的完整路径">
+        <input type="text" id="mcpCommand" placeholder="Java 可执行文件的完整路径">
       </div>
       <div class="envfield mcp-stdio" style="display:none">
         <label class="k">参数</label>
@@ -1284,14 +1284,17 @@ SOFTWARE.</pre>
       </tbody>
     </table>
 
-    <h3 style="margin:18px 0 8px;font-size:15px">Python 运行时与随包依赖</h3>
+    <h3 style="margin:18px 0 8px;font-size:15px">Python 解释器与当前平台的依赖清单</h3>
     <table class="licenses">
       <thead><tr><th>组件</th><th>版本</th><th>许可证</th><th>本地许可证/版权</th></tr></thead>
       <tbody>
-        <tr><td>CPython</td><td>3.14.10</td><td>PSF-2.0</td>
-            <td>Copyright (c) 2001 Python Software Foundation. All Rights Reserved.
-              <code>.runtime\python\LICENSE.txt</code></td></tr>
-        <tr><td>CPython 内置原生库包括 OpenSSL 3.5.9、libffi、SQLite 3.50.4、
+        <tr><td>CPython（Windows 随包）</td><td>3.14.10</td><td>PSF-2.0</td>
+            <td>Copyright (c) 2001 Python Software Foundation; All Rights Reserved
+              <code>.runtime/win/python/LICENSE.txt</code></td></tr>
+        <tr><td>CPython（Linux 本地开发，单独安装）</td><td>3.14.10</td><td>PSF-2.0</td>
+            <td>Copyright (c) 2001 Python Software Foundation; All Rights Reserved
+              <code>.runtime/linux/python/lib/python3.14/LICENSE.txt</code></td></tr>
+        <tr><td>Windows 随包 CPython 内置原生库包括 OpenSSL 3.5.9、libffi、SQLite 3.50.4、
             zlib 1.3.1.zlib-ng、expat 2.9.0、mpdecimal 4.0.0、bzip2 1.0.8、liblzma/XZ、zstd 1.5.7、Unicode 16.0、
             Windows CRT</td><td>随 CPython</td><td>各自许可证</td>
             <td><code>licenses\PYTHON-BUNDLED-LIBS.txt</code>；Unicode 见
@@ -1299,10 +1302,10 @@ SOFTWARE.</pre>
       </tbody>
     </table>
     <p class="muted" style="margin:12px 0 8px">
-      LangChain、LangGraph、Pillow、websockets 和 WebUI 运行库的版本从本机随包清单读取。
+      LangChain、LangGraph、Pillow、websockets 等 WebUI 运行库的版本从当前平台的 <code>licenses/packages.json</code> 读取。
       <span class="credit-count"></span>
-      文件路径相对于 <code>.runtime\python\</code>，完整声明见
-      <code>licenses\THIRD-PARTY-NOTICES.txt</code>。
+      文件路径相对于 <code><span class="credit-runtime">.runtime/win</span>/python/</code>，完整声明见
+      <code>licenses/THIRD-PARTY-NOTICES.txt</code>。
     </p>
     <table class="licenses" style="overflow-wrap:anywhere">
       <thead><tr><th>Python 包</th><th>版本</th><th>许可证</th><th>版权与文件</th></tr></thead>
@@ -1353,7 +1356,7 @@ SOFTWARE.</pre>
       <strong>dlqq-mcp-server <span id="creditMcpVersion"></span></strong>
       <p>服务器及其依赖的许可证和版权声明由
         <a href="https://github.com/donglouqiaoque/dlqq-mcp-server-java-server" target="_blank" rel="noopener noreferrer">MCP 服务器项目</a>
-        单独管理。以下原文来自 <code>dlqq_mcp_server.jar</code> 所在的 <code>.runtime\</code> 目录。</p>
+        单独管理。以下原文来自 <code>dlqq_mcp_server.jar</code> 所在的 <code class="credit-runtime">.runtime/win</code> 目录。</p>
       <div class="credit-docs"></div>
       <div class="credit-status muted" role="status"></div>
     </div>

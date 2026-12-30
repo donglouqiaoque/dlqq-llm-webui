@@ -3,10 +3,10 @@ r"""本地 WebUI 服务入口
 ================================================================
 一个进程同时提供：静态页面（web\）、JSON API、SSE 事件流，并管理所有子进程。
 
-启动（一般由 .runtime\start.exe 调用）：
-    .runtime\python\python.exe code\webui.py              # 默认 49134，端口被占用会提示输入
-    .runtime\python\python.exe code\webui.py --port 8080  # 指定端口
-    .runtime\python\python.exe code\webui.py --no-browser # 不开浏览器
+Windows 启动（开发目录中由 .runtime\win\start.exe 调用）：
+    .runtime\win\python\python.exe code\webui.py              # 默认 49134，端口被占用会提示输入
+    .runtime\win\python\python.exe code\webui.py --port 8080  # 指定端口
+    .runtime\win\python\python.exe code\webui.py --no-browser # 不开浏览器
 
 web/ 管理 HTTP 服务和共享状态，具体页面和工作流放在各自的业务包中。
 """

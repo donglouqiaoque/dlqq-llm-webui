@@ -89,15 +89,16 @@ CLI 子进程通过 `code/providers/cli_logs.py` 建立独立的内存日志。�
 21. **git 提交信息只写本次改动本身**：不得加入“未执行 git add / commit / push”
     “提交信息由用户提交”、验证或测试结论、工具执行过程等与改动无关的说明文字；
     提交信息只描述代码、配置和文档的实际变化。
-22. **第三方版本与许可证声明必须跟着实际文件走**：修改 `.runtime/python`、`web/libs/`、
+22. **第三方版本与许可证声明必须跟着实际文件走**：修改 `.runtime/<平台>/python`、`web/libs/`、
     `THIRD-PARTY-NOTICES.txt` 或任何随包第三方组件的版本时，必须同时核对并更新版本号、
     许可证标识（如 MIT / Apache-2.0 / MPL-2.0 / OFL-1.1 / PSF-2.0）、本地许可证文件路径和
     版权声明，并同步 `web/index.html` 的「版权鸣谢」表与 README / AGENTS 中的相关说明。
-    Python 版本以 `.runtime/python/VERSION.txt` 和 `python --version` 为准，
+    Python 版本以 `.runtime/<平台>/python/VERSION.txt` 和对应解释器的 `python --version` 为准，
     前端版本以 bundle header 或官方包元数据为准，版权文字以随包 LICENSE 原文为准；
     禁止凭记忆写版本，禁止保留过期版本号或错误版权。训练依赖由用户安装且不随包分发，
     不写入随包声明。WebUI 根目录只列自己的依赖，并在版权声明中指明 MCP 由服务器项目单独管理，
-    附仓库和 `.runtime/LICENSE`、`.runtime/THIRD-PARTY-NOTICES.txt`、`.runtime/licenses/` 的位置。
+    附仓库及同平台 JAR 旁的许可路径。Windows 包为 `.runtime/win/LICENSE`、
+    `.runtime/win/THIRD-PARTY-NOTICES.txt` 和 `.runtime/win/licenses/`。
     `.runtime` 保持忽略。版权鸣谢页的 WebUI、MCP 选项卡按组件分别读取。
 23. **解决不了先问用户，不要自行硬做**：遇到平台限制、缺少凭据/权限、需要用户操作服务器或
     仓库，或连续两次尝试仍无法验证结果时，必须立即停下来说明：当前结论、卡在哪里、可选方案、
@@ -113,20 +114,23 @@ CLI 子进程通过 `code/providers/cli_logs.py` 建立独立的内存日志。�
 ```
 除 script\ 的源码构建脚本和 .runtime\ 的构建产物外，其余都在 code\ 与 web\ 里。
 script/                 源码构建脚本
-  compile_start/        compile_start_exe.bat / start.c / start.rc / resource.h / logo.ico / logo.png：编译 .runtime\start.exe
+  compile_start/        compile_start_exe.bat / start.c / start.rc / resource.h / logo.ico / logo.png：编译 .runtime\win\start.exe
   make_runtime/         Python 重建、版本约束、许可生成、离线流程测试
   make_release/         运行时和许可预检、发行脚本与安装模板
 .env/                   只读上游环境样本（bin\python、bin\java、bin\mingw64、zip）
 .runtime/               本地运行时与构建产物（不进版本库）
-  start.exe             双击托盘入口：固定用 .runtime\python\python.exe 运行 code\webui.py
-  logo.ico              可执行文件/托盘图标
-  logo.png              高分辨率站点图标（/logo.png），compile_start 从脚本目录复制
-  python/               项目 Python、随包依赖和 WebUI 的 Python 许可清单
-  LICENSE  THIRD-PARTY-NOTICES.txt  licenses/   MCP 自有许可和依赖声明，与 JAR 同级
-  java/ libs/           内置 MCP 服务器的 Java 运行时和依赖 jar
-  dlqq_mcp_server.jar   内置 MCP 服务器
-  default_workspace/    Agent 默认工作区
-  mingw64/              编译 start.exe 用的 MinGW-w64（构建产物）
+  win/                  Windows 运行时
+    start.exe           开发版托盘入口，用 python\python.exe 运行 code\webui.py
+    logo.ico logo.png   托盘和站点图标，compile_start 从脚本目录复制
+    python/             项目 Python、随包依赖和 WebUI 的 Python 许可清单
+    LICENSE  THIRD-PARTY-NOTICES.txt  licenses/   MCP 自有许可和依赖声明，与 JAR 同级
+    java/ libs/         内置 MCP 服务器的 Java 运行时和依赖 jar
+    dlqq_mcp_server.jar 内置 MCP 服务器
+    default_workspace/  Agent 默认工作区
+    qqbot/              QQ 默认根工作区
+    mingw64/            编译 start.exe 用的 MinGW-w64（构建产物）
+  linux/                单独安装的 Linux 本地开发运行时
+  mac/                  macOS 运行时预留目录
 .release/               发行包输出（bin / zip / exe / .iss_files，不进版本库）
 licenses/               随包第三方许可证文本与未随包分发的参考实现许可证
 code/                   Python 后端源码根
@@ -257,24 +261,34 @@ licenses/               WebUI 依赖的许可证和源码说明
 ## 三、启动链路与进程模型
 
 ```
-script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
-  └─ .runtime\start.exe
-       └─ .runtime\python\python.exe code\webui.py    ← 前台运行，加载随包依赖，torch 留给训练和推理子进程
-            ├─ 子进程 .runtime\python\python.exe code\training\train.py --config <cfg> --parent-pid <webui_pid>
-            ├─ 子进程 .runtime\python\python.exe code\finetuning\finetune.py --config <cfg> --expected-config <摘要> --parent-pid <webui_pid>
-            ├─ 子进程 .runtime\python\python.exe code\chat\chat_worker.py --config <cfg> --parent-pid <webui_pid>
-            ├─ 子进程 .runtime\python\python.exe code\bridge\http_server.py --port <port> --events --parent-pid <webui_pid>
-            ├─ 子进程 .runtime\python\python.exe code\core\env_install.py ...（环境页安装依赖）
-            └─ 子进程 .runtime\python\python.exe code\local_model\model_signature.py --mode compute|verify --parent-pid <webui_pid>
+script\compile_start\compile_start_exe.bat   ← 构建 .runtime\win\start.exe
+  └─ .runtime\win\start.exe（发行包为根目录的 start.exe）
+       └─ .runtime\win\python\python.exe code\webui.py    ← 前台运行，加载随包依赖，torch 留给训练和推理子进程
+            ├─ 子进程 .runtime\win\python\python.exe code\training\train.py --config <cfg> --parent-pid <webui_pid>
+            ├─ 子进程 .runtime\win\python\python.exe code\finetuning\finetune.py --config <cfg> --expected-config <摘要> --parent-pid <webui_pid>
+            ├─ 子进程 .runtime\win\python\python.exe code\chat\chat_worker.py --config <cfg> --parent-pid <webui_pid>
+            ├─ 子进程 .runtime\win\python\python.exe code\bridge\http_server.py --port <port> --events --parent-pid <webui_pid>
+            ├─ 子进程 .runtime\win\python\python.exe code\core\env_install.py ...（环境页安装依赖）
+            └─ 子进程 .runtime\win\python\python.exe code\local_model\model_signature.py --mode compute|verify --parent-pid <webui_pid>
 ```
 
 - **入口构建**：`start.exe` 是 C 启动器，负责定位项目根目录、启动内置 Python 并转发命令行参数；
-  源码包首次使用先运行 `script\compile_start\compile_start_exe.bat`，发行包已自带可执行入口。
+  Windows 源码包首次使用或从平铺运行时升级时，运行 `script\compile_start\compile_start_exe.bat`。
+  旧启动器内嵌原路径，发行脚本用 `-SkipBuild` 时会检查这一点。发行包已自带可执行入口。
 - **没有面向用户的 CLI**：文档不介绍命令行用法；`--config` / `--parent-pid` / `--events` 等
   参数是 WebUI 与子进程之间的**内部协议**，不承诺兼容。
-- **解释器统一**：WebUI、训练、对话、桥接服务、签名和环境安装全部使用
-  `.runtime\python\python.exe`；`common.resolve_python()` 不再读取 `properties\python=`，
-  也不回退 PATH，缺失时直接提示运行 `script\make_runtime\make_runtime_env.ps1`。
+- **平台目录**。通过 `common.runtime_dir(root)` 根据 `sys.platform` 选择 `.runtime/win`、
+  `.runtime/linux` 或 `.runtime/mac`。Python、Java、MCP、图标和清单都从对应目录读取。
+  WebUI 和子进程使用项目解释器。Windows 用 `python/python.exe`，Linux 和 macOS 用
+  `python/bin/python3`。目前仅随包提供 Windows 运行时和构建脚本。`common.resolve_python()`
+  忽略 `python=`，禁止回退到 PATH 或其他平台。只有 Windows 缺失时提示运行
+  `script\make_runtime\make_runtime_env.ps1`。
+- **Linux 本地开发环境**。以单独安装的 CPython 3.14.10（PSF-2.0）为例，许可证在
+  `.runtime/linux/python/lib/python3.14/LICENSE.txt`。核对 `python/VERSION.txt` 与解释器及已安装包版本。
+  `python/licenses/runtime-constraints.txt` 用于环境页安装，`packages.json` 和
+  `THIRD-PARTY-NOTICES.txt` 记录本平台的 WebUI 依赖，排除仅用于训练和微调的包。
+- **工作区**。新工作区位于当前平台目录。若对应目录不存在而旧版平铺工作区存在，
+  `common.runtime_workspace()` 沿用旧目录。自定义路径保持不变。WebUI 在启动 MCP 前创建默认工作区。
 - **依赖安装**。`script\make_runtime\requirements.txt` 定义 LangChain、LangGraph、Pydantic、Tenacity、
   Pillow、websockets、bleak 等运行依赖。`constraints.txt` 锁定直接及间接依赖的版本并标明许可。
   `langgraph-prebuilt` 和 `langgraph-checkpoint` 是直接依赖。只读验证与发行审计都运行 `check_workflows.py`。
@@ -300,7 +314,8 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
   `make_release_env.ps1 -AuditOnly` 只核对依赖、许可和离线工作流。打包按包元数据与 RECORD 复制
   完整的随包依赖，再以精简后的 Python 复检，不带本地训练包。清单只列 WebUI 用到的包。
   `bin\` 放 WebUI 的 `LICENSE`、`THIRD-PARTY-NOTICES.txt` 和 `licenses\`。MCP 的三项从
-  `.runtime\` 原样复制到 `bin\.runtime\`。Java 模块声明保留在 `java\legal\`。
+  `.runtime\win\` 原样复制到 `bin\.runtime\win\`。Java 模块声明保留在 `java\legal\`。
+  Windows 安装包只分发 Windows 运行时，卸载时保留其他平台的目录。
   随包附带 `model\chat_demo` 和 `res\chat_demo`，仓库 README 和 AGENTS 不进发行包。
   项目版权见 LICENSE 首部。
   安装日志落盘到 `.cache\logs\env\install-*.log`，SSE 断开或浏览器刷新后用
@@ -349,7 +364,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | GET | `/api/env` | 查询/检测项目 Python（`check=1` 才 probe；返回 torch/numpy/transformers/pip/CUDA、`system.chip/devices`、最近一次 `system.ragflow` 状态，以及 `system.torch_recommend` 显卡/驱动推荐；环境页不会在这里重新探测 RAGFlow） |
 | GET | `/api/env/log` | 返回 `logs\env\` 中最近一份安装日志的**可读历史尾部**（实时进度帧和 ANSI 已清理）和 `running`，用于浏览器刷新后回填环境安装日志 |
 | GET | `/api/env/latest` | 查询 PyPI / PyTorch 源的最新 torch、numpy、transformers 版本，并返回实际可用的 PyTorch 构建列表；网络失败时回退到已安装/推荐版本 |
-| GET | `/api/licenses?component=webui` 或 `component=mcp` | 按固定组件读取声明、许可文件、Python 包清单和缺失项，默认 WebUI |
+| GET | `/api/licenses?component=webui` 或 `component=mcp` | 返回当前平台目录的相对路径 `runtime`、所选组件的声明、许可文件、Python 包清单和缺失项，默认 WebUI |
 | GET | `/api/configs?kind=train` 或 `kind=finetune` | 按类别返回配置和表单默认值，默认训练。训练用 `model` 表示模型名，排除 `resume` |
 | GET | `/api/models` | `model\` 下的标准模型目录清单（含是否已签名） |
 | GET | `/api/version` | 当前 `project_name` / `version` / `formal` / `channel`；版本后缀含 alpha/beta/rc/preview/dev 时标为预览版 |
@@ -436,7 +451,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 | POST | `/api/env/install` | `finetune_only=true` 只安装微调扩展。常规请求用项目 Python 安装 torch / numpy / transformers；`torch_type=cpu|gpu|xpu|auto`，`torch_version` / `numpy_version` / `transformers_version` 可留空；`torch_index` 支持 `auto` / `cpu` / `xpu` / 任意 `cuNNN` / `rocmX.Y` / wheel 索引 URL；Apple MPS 用空 index 走默认 PyPI；原始输出走 `env-raw` |
 | POST | `/api/env/stop` | 停止正在运行的依赖安装，连同 pip 子进程树一起强制结束；返回 `stopped` |
 | POST | `/api/train/start`、`/api/train/stop` | 按 `config` 和布尔值 `resume` 启停训练。启动时传入的 `updates` 经转换后必须与磁盘配置一致 |
-| POST | `/api/chat` | 本地字符模型传 `config + text + history`（可选最近 8 轮完整文本问答），API、CLI、Ollama 传 `config + messages`。支持联网的模型每轮最多执行一批联网工具。返回 SSE：`context` / `compaction` / `inject` / `meta` / `reasoning` / `token` / `tool` / `tool_result` / `done` / `error`；`web_search=true` 时向支持工具的 API / Ollama 模型提供 `dlqq-mcp` 的 `dlqq_deepseek_web_search` 和 `dlqq_deepseek_web_fetch` 工具定义，由模型发起工具调用，结果以 tool 消息返回后继续回答；固定以 `.runtime\default_workspace` 作为 MCP 工作区；系统提示词/时间只在首次或变化时注入，工具定义/变更只在开关或 schema 变化时注入；工具失败只返回失败结果并继续回答 |
+| POST | `/api/chat` | 本地字符模型传 `config + text + history`（可选最近 8 轮完整文本问答），API、CLI、Ollama 传 `config + messages`。支持联网的模型每轮最多执行一批联网工具。返回 SSE 事件 `context` / `compaction` / `inject` / `meta` / `reasoning` / `token` / `tool` / `tool_result` / `done` / `error`。`web_search=true` 时向支持工具的 API / Ollama 模型提供 `dlqq-mcp` 的 `dlqq_deepseek_web_search` 和 `dlqq_deepseek_web_fetch` 工具定义，由模型发起工具调用，结果以 tool 消息返回后继续回答。固定以当前平台的 Agent 默认目录作为 MCP 工作区。系统提示词/时间只在首次或变化时注入，工具定义/变更只在开关或 schema 变化时注入。工具失败只返回失败结果并继续回答 |
 | POST | `/api/server/start` `server/stop` | 启停桥接服务 |
 | POST | `/api/sign` | `mode=compute|verify`，跑签名工具 |
 
@@ -462,7 +477,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
   项目字符底座的问答必须复用 `dlqq-chat-v1`。缺少专用 ID 时仅支持纯文本微调，禁止扩词表或回退到中文前缀训练。
 - **保存规则**。更新用 `common.save_properties` 保留注释、空行和顺序，备份到 `.cache/config/backups/<kind>/`。
   训练和微调的另存操作都只新建配置，禁止覆盖同名文件。另存训练配置不改变模型名称。
-- **不再有 `python=` 键**：解释器固定为 `.runtime\python\python.exe`，旧配置里遗留的
+- **不再有 `python=` 键**。解释器固定为当前平台的项目 Python，旧配置里遗留的
   `python=` 只会被忽略，不参与任何解析。
 - **续训由界面决定**。【从零训练】不读已有参数。【继续训练】传 `resume=true`，训练配置文件里的 `resume` 无效。
 
@@ -495,7 +510,7 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\start.exe
 原地启动升级独立处理，迁移重启时跳过自动清理。
 
 迁移接口的 `options` 只含勾选的 `model/res/properties/chat/agent_nondefault/agent_default/qq/cache/config/dlqq`。
-`dlqq` 默认关闭，按相对位置迁移来源根目录的 `.dlqq/` 和 `.runtime/.dlqq/`，排除 `.lock` 和 `.lck`，禁止解析或记录敏感内容。
+`dlqq` 默认关闭，按相对位置迁移 `.dlqq/`、旧版 `.runtime/.dlqq/` 和当前平台的 `.runtime/<平台>/.dlqq/`，排除 `.lock` 和 `.lck`，禁止解析或记录敏感内容。
 每项按 `mode=copy|move`、`conflict=skip|overwrite`、`failed=keep|delete` 控制，默认复制、跳过、保留。
 仅移动允许显式删除失败或跳过的源文件。只清理快照中未变化的普通文件，组提交前检查路径和冲突。
 会话、附件、媒体与 sidecar 成组迁移。非默认工作区严禁迁移项目文件。
@@ -671,7 +686,13 @@ QQ 同步转发以保持逐条时序。桥接的 API 和 Ollama 转发链保留�
 **QQ 机器人**。`qq_client.py` 用 `websockets` 连接 QQ 网关，按 QQ 协议完成鉴权、心跳和重连。
 `code/qq/qq_service.py` 管理 `.cache/config/qq/bot.json`（凭据只保存环境变量名），收集内置和 MCP 工具，
 在进程内调用 `AgentService`，按 `/show` 设置向 QQ 转发回复。QQ 页分为配置 / 会话 / 日志三个选项卡，可配置
-「新会话默认模型」及思考等级、根工作区、回复/显示策略，启停服务并按工作区查看会话。默认根目录为 `.runtime/qqbot`，每个目标 ID 对应固定的一级子目录。移动根工作区时先选择迁移文件或不迁移文件；迁移时再选择 `overwrite`（同名文件用旧目录覆盖）或 `skip`（保留目标同名文件），并由 `keep_source` 决定复制还是移动：保留旧文件时只复制，不保留时在复制成功后删除旧根目录。覆盖失败或被跳过的文件由 `keep_failed` 决定是否留在旧目录，默认保留；`keep_source=false` 时未保留的旧文件尽力删除，删不掉的保持原样，不强制处理。`force=true` 允许目标不是已有 QQ 根工作区，并在目标写入 `.dlqq-qqbot` 标记。工作区与当前会话持久化在 `.cache/workspaces/qq.json`，Agent 会话历史沿用已有存储。旧目标的首个会话保留原 ID；`/session` 命令先于模型处理。日志通过 SSE `qq-log` 实时推送并支持
+「新会话默认模型」及思考等级、根工作区、回复/显示策略，启停服务并按工作区查看会话。
+新安装的默认根目录为 `.runtime/<平台>/qqbot`，每个目标 ID 对应固定的一级子目录。
+移动根工作区时先选择迁移文件或不迁移文件。迁移时再选择 `overwrite`（同名文件用旧目录覆盖）或
+`skip`（保留目标同名文件），并由 `keep_source` 决定复制还是移动。保留旧文件时只复制，不保留时在复制成功后删除旧根目录。
+覆盖失败或被跳过的文件由 `keep_failed` 决定是否留在旧目录，默认保留。`keep_source=false` 时未保留的旧文件尽力删除，删不掉的保持原样，不强制处理。
+`force=true` 允许目标不是已有 QQ 根工作区，并在目标写入 `.dlqq-qqbot` 标记。工作区与当前会话持久化在 `.cache/workspaces/qq.json`，Agent 会话历史沿用已有存储。
+旧目标的首个会话保留原 ID。`/session` 命令先于模型处理。日志通过 SSE `qq-log` 实时推送并支持
 `/api/qq/logs` 回填。QQ 根路径只读，浏览按钮向 `/api/workspaces/pick` 传 `scope=qq`，选择新目录并确认后才迁移。QQ 会话复用 Agent 的消息和步骤回放组件，显式传入 QQ 容器。新回答按同一格式保存思考、工具和答案步骤。QQ 会话历史按用户轮次分页懒加载，滚动到顶部、点击「加载更早消息」或右侧轮次轨道时补旧页；右侧轨道复用 Agent 页的会话内快速跳转。QQ 在 WebUI 进程内直接接收 Agent 事件。
 协议客户端参考官方 `@tencent-connect/qqbot-nodejs` 的公开源码，但运行时未使用、也未分发
 官方 Node.js SDK；其 MIT 许可证见 `licenses\QQBOT-NODEJS-MIT.txt` 和 `THIRD-PARTY-NOTICES.txt`。
@@ -832,7 +853,8 @@ tool_calls 和 tool 结果写回 `model_history`，缺失的 tool 结果按 DSH 
 以保持 DSH 式的前缀缓存命中。服务器定义保存在 `.cache/config/mcp/servers.json`，
 `version: 2` 用 `servers` 保存两条独立预设和第三方配置。缺少文件时提供两条预设，读取异常时不启动进程。
 旧配置沿用 STDIO 的 ID 和 `dlqq-mcp` 公共名前缀，把旧 HTTP 项移到独立 ID 并保留自定义地址。
-显式禁用或删除的预设不能在重新加载时自动启用。STDIO 拆分参数后再将 `${runtime}` 展开到当前工程。
+显式禁用或删除的预设不能在重新加载时自动启用。STDIO 拆分参数后再将 `${runtime}` 展开到当前工程的 `.runtime/<平台>`。
+内置预设随平台选择 `java/bin/java.exe` 或 `java/bin/java`，保留自定义命令和启用状态。
 HTTP 预设的 `result_format: "json"` 指明期望格式。`/api/mcp/configs` 的 `defaults.http_command`
 只供用户复制，实际输出由服务端 `-json` 开关决定。不得将启动参数当成 HTTP 请求字段。
 复制命令中的 `"-Dfile.encoding=UTF-8"` 须保留引号，防止 PowerShell 将它拆成两个参数。
@@ -842,7 +864,7 @@ HTTP 预设的 `result_format: "json"` 指明期望格式。`/api/mcp/configs` �
 负责把 `_meta` 放进请求参数。
 
 **会话 / 工作区 / 输入区**：Session 存在 `.cache/sessions/…/<id>/`；Agent 工作区注册表存在
-`.cache/workspaces/agent.json`，默认工作区是 `<工程根目录>\.runtime\default_workspace`，可添加其他
+`.cache/workspaces/agent.json`，新安装的默认工作区是 `<工程根目录>/.runtime/<平台>/default_workspace`，可添加其他
 绝对路径；Agent 左侧是「工作区 → 会话」树，每个工作区下只显示自己的会话，一个工作区可保存
 多个会话。新建 Agent 会话默认使用当前工作区，未指定时使用默认工作区。会话保存时记录
 `workspace_id`；同时保存完整的 `model_history`（含 system、tool_calls、tool 结果和最终回答），

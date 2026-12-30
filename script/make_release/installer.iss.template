@@ -78,9 +78,9 @@ Filename: "{app}\{#MyAppExeName}"; Description: "立即启动 {#MyAppName}"; Fla
 Filename: "{app}\THIRD-PARTY-NOTICES.txt"; Description: "查看第三方许可清单"; Flags: postinstall shellexec skipifsilent unchecked
 
 [UninstallDelete]
-Type: filesandordirs; Name: "{app}\.runtime\python"
-Type: filesandordirs; Name: "{app}\.runtime\java"
-Type: filesandordirs; Name: "{app}\.runtime\libs"
+Type: filesandordirs; Name: "{app}\.runtime\win\python"
+Type: filesandordirs; Name: "{app}\.runtime\win\java"
+Type: filesandordirs; Name: "{app}\.runtime\win\libs"
 Type: filesandordirs; Name: "{app}\code\__pycache__"
 Type: filesandordirs; Name: "{app}\code\agent\__pycache__"
 Type: filesandordirs; Name: "{app}\code\bridge\__pycache__"
@@ -115,7 +115,8 @@ begin
     '  .cache              配置、会话、附件、工作区注册表、备份、日志和训练缓存' + #13#10 +
     '  model               本地模型权重' + #13#10 +
     '  res                 训练语料' + #13#10 +
-    '  .runtime\default_workspace  Agent 工作区' + #13#10 + #13#10 +
+    '  .runtime\win\default_workspace  Agent 工作区' + #13#10 +
+    '  .runtime\win\qqbot  默认 QQ 工作区' + #13#10 + #13#10 +
     '选择「保留」保留数据（下次安装可直接沿用）。' + #13#10 +
     '选择「删除」连同数据一起删除。' + #13#10 +
     '选择「取消」放弃卸载。',
@@ -143,8 +144,8 @@ begin
     DataCache := ExpandConstant('{app}\.cache');
     DataModel := ExpandConstant('{app}\model');
     DataRes := ExpandConstant('{app}\res');
-    DataWorkspace := ExpandConstant('{app}\.runtime\default_workspace');
-    DataRuntime := ExpandConstant('{app}\.runtime');
+    DataWorkspace := ExpandConstant('{app}\.runtime\win\default_workspace');
+    DataRuntime := ExpandConstant('{app}\.runtime\win');
 
     if KeepUserData then
     begin
@@ -163,6 +164,8 @@ begin
       DelTree(DataRuntime, True, True, True);
     end;
 
+    // 仅在目录为空时移除公共父目录，保留其他平台的运行时。
+    RemoveDir(ExpandConstant('{app}\.runtime'));
     RemoveDir(ExpandConstant('{app}'));
   end;
 end;

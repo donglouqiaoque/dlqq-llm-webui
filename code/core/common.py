@@ -10,6 +10,7 @@ r"""工程级公共工具
 """
 import ctypes
 import os
+from pathlib import Path
 import subprocess
 import sys
 import threading
@@ -201,18 +202,38 @@ def chat_configs(root):
     return out
 
 
-def resolve_python(root, config_name=""):
-    """所有训练 / 对话 / 服务进程统一使用项目内置 Python。
+def runtime_platform():
+    """平台目录名与发行目录一致，未知系统不能借用其他平台的二进制文件。"""
+    if sys.platform == "win32":
+        return "win"
+    if sys.platform.startswith("linux"):
+        return "linux"
+    if sys.platform == "darwin":
+        return "mac"
+    raise RuntimeError(f"不支持的运行时平台：{sys.platform}")
 
-    解释器固定为 <root>\\.runtime\\python\\python.exe，不再读取
-    properties 的 python=，也不回退到 PATH；缺失时由 WebUI 提示用户
-    运行 script\\make_runtime\\make_runtime_env.ps1 重建。
-    """
-    exe = os.path.join(root, ".runtime", "python", "python.exe")
-    if os.path.isfile(exe):
-        return exe, "project"
-    return None, ("找不到项目内置 Python："
-                  f"{exe}；请先运行 script\\make_runtime\\make_runtime_env.ps1 重建")
+
+def runtime_dir(root):
+    return Path(root) / ".runtime" / runtime_platform()
+
+
+def runtime_workspace(root, name):
+    """新工作区按平台存放。原地升级时继续使用尚未搬移的旧工作区。"""
+    current = runtime_dir(root) / name
+    legacy = Path(root) / ".runtime" / name
+    return legacy if not current.exists() and legacy.is_dir() else current
+
+
+def resolve_python(root, config_name=""):
+    """各子进程只使用当前平台的项目 Python，忽略旧 python=，不回退到 PATH。"""
+    runtime = runtime_dir(root)
+    windows = runtime.name == "win"
+    exe = runtime / "python" / ("python.exe" if windows else "bin/python3")
+    if exe.is_file():
+        return str(exe), "project"
+    hint = (r"请先运行 script\make_runtime\make_runtime_env.ps1 重建" if windows
+            else f"请先准备 {runtime.name} 平台的项目运行时")
+    return None, f"找不到项目内置 Python：{exe}；{hint}"
 
 
 def hide_dir(path):

@@ -1,7 +1,7 @@
 # ============================================================
 # make_release_env.ps1 - build the shippable release package
 #
-# .runtime is the full working environment.
+# .runtime\win is the full Windows working environment.
 # .release only carries what an end user needs, plus every license file.
 #
 # Layout produced:
@@ -17,14 +17,14 @@
 #   1. read project_name / version from code\config\version.json
 #   2. rename current output directories unless explicitly skipped
 #   3. create the requested bin / zip / exe directories
-#   4. jlink a minimal JRE from .runtime\java\jmods -> bin\.runtime\java
-#   5. copy the Java license material                  -> bin\.runtime\java\legal
-#   6. copy the minimal Python runtime                 -> bin\.runtime\python
-#   7. copy the Python license material                -> bin\.runtime\python\licenses
-#   8. copy the MCP dependency jars                    -> bin\.runtime\libs
-#   9. copy WebUI and MCP license directories           -> bin\licenses, bin\.runtime\licenses
+#   4. jlink a minimal JRE from .runtime\win\java\jmods -> bin\.runtime\win\java
+#   5. copy the Java license material                  -> bin\.runtime\win\java\legal
+#   6. copy the minimal Python runtime                 -> bin\.runtime\win\python
+#   7. copy the Python license material                -> bin\.runtime\win\python\licenses
+#   8. copy the MCP dependency jars                    -> bin\.runtime\win\libs
+#   9. copy WebUI and MCP license directories          -> bin\licenses, bin\.runtime\win\licenses
 #  10. copy the jar, launcher, code, web, properties,
-#      and the MCP server notice                      -> bin\, bin\.runtime\
+#      and the MCP server notice                      -> bin\, bin\.runtime\win\
 #  11. copy LICENSE and THIRD-PARTY-NOTICES.txt        -> bin\
 #  12. archive bin as tar.xz (LZMA2, falls back to zip)-> zip\
 #  13. generate installer.iss from installer.iss.template,
@@ -33,10 +33,10 @@
 #
 # The release keeps the project's .runtime layout because the application
 # resolves its bundled Python, Java and MCP jar relative to the project root:
-#   <root>\.runtime\python\python.exe
-#   <root>\.runtime\java\bin\java.exe
-#   <root>\.runtime\dlqq_mcp_server.jar
-#   <root>\.runtime\default_workspace
+#   <root>\.runtime\win\python\python.exe
+#   <root>\.runtime\win\java\bin\java.exe
+#   <root>\.runtime\win\dlqq_mcp_server.jar
+#   <root>\.runtime\win\default_workspace
 #
 # Only changed output directories participate in rollback.
 # A failure in step 0 leaves .release completely untouched.
@@ -48,7 +48,7 @@
 #   -Ai / -NoPause  automation mode: never prompt, no final pause
 #   -Iscc           Inno Setup compiler path; auto-detected from PATH when empty
 #   -BuildScript    launcher build script (default: compile_start_exe.bat)
-#   -SkipBuild      package the existing .runtime\start.exe
+#   -SkipBuild      package the existing .runtime\win\start.exe
 #   -SkipInstaller  build bin and zip only, do not build the installer
 #   -SkipZip        build bin and installer only, do not build the archive
 #
@@ -85,7 +85,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem | Out-Null
 # ------------------------------------------------------------
 $ScriptDir   = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectDir  = Split-Path -Parent (Split-Path -Parent $ScriptDir)
-$RuntimeDir  = Join-Path $ProjectDir '.runtime'
+$RuntimeDir  = Join-Path $ProjectDir '.runtime\win'
 $ReleaseBase = Join-Path $ProjectDir '.release'
 $PyExe       = Join-Path $RuntimeDir 'python\python.exe'
 $Bundle      = Join-Path $ProjectDir 'script\make_runtime\bundle_python.py'
@@ -415,15 +415,15 @@ try {
     $DemoResDir = Join-Path $ProjectDir 'res\chat_demo'
 
     $required = @(
-        @{ Path = $StartExe;       Name = '.runtime\start.exe (run compile_start first)' },
+        @{ Path = $StartExe;       Name = '.runtime\win\start.exe (run compile_start first)' },
         @{ Path = $IconFile;       Name = 'script\compile_start\logo.ico' },
         @{ Path = $IconPng;        Name = 'script\compile_start\logo.png' },
         @{ Path = $JlinkExe;       Name = 'Java jlink.exe' },
         @{ Path = $JmodsDir;       Name = 'Java jmods' },
         @{ Path = $JarFile;        Name = 'dlqq_mcp_server.jar' },
-        @{ Path = $McpLicense;     Name = '.runtime\LICENSE (MCP server license)' },
-        @{ Path = $McpNotices;     Name = '.runtime\THIRD-PARTY-NOTICES.txt (MCP server notices)' },
-        @{ Path = $McpLicenses;    Name = '.runtime\licenses (MCP library licenses)' },
+        @{ Path = $McpLicense;     Name = '.runtime\win\LICENSE (MCP server license)' },
+        @{ Path = $McpNotices;     Name = '.runtime\win\THIRD-PARTY-NOTICES.txt (MCP server notices)' },
+        @{ Path = $McpLicenses;    Name = '.runtime\win\licenses (MCP library licenses)' },
         @{ Path = (Join-Path $PyRuntime 'python.exe'); Name = 'Python runtime' },
         @{ Path = $LibsDir;        Name = 'MCP dependency jars' },
         @{ Path = $ProjectLicense; Name = 'LICENSE' },
@@ -435,6 +435,13 @@ try {
     foreach ($item in $required) {
         if (-not (Test-Path -LiteralPath $item.Path)) {
             throw "Missing $($item.Name): $($item.Path)"
+        }
+    }
+    if ($SkipBuild) {
+        # An executable moved from the flat layout still looks for the old interpreter.
+        $launcher = [Text.Encoding]::Unicode.GetString([IO.File]::ReadAllBytes($StartExe))
+        if ($launcher.Contains('.runtime\python\python.exe')) {
+            throw 'The launcher uses the old runtime layout. Run again without -SkipBuild.'
         }
     }
     Write-Ok 'All required inputs are present.'
@@ -471,7 +478,7 @@ try {
     Write-Ok 'Prepared requested release directories.'
 
     # ---- 4. minimal JRE -----------------------------------
-    $BinRuntime = Join-Path $NewBin '.runtime'
+    $BinRuntime = Join-Path $NewBin '.runtime\win'
     Ensure-Dir $BinRuntime
     $BinJava = Join-Path $BinRuntime 'java'
     Write-Step "Generating the minimal JRE with jlink -> $BinJava"
@@ -551,7 +558,7 @@ try {
     [IO.File]::Copy($IconFile, (Join-Path $BinRuntime 'logo.ico'), $true)
     [IO.File]::Copy($IconPng, (Join-Path $BinRuntime 'logo.png'), $true)
 
-    Ensure-Dir (Join-Path $BinRuntime 'default_workspace')
+    # WebUI selects or creates its workspace at startup, including on in-place upgrades.
     Copy-Tree (Join-Path $ProjectDir 'code') (Join-Path $NewBin 'code') @('__pycache__') @('*.pyc', '*.pyo')
     Copy-Tree (Join-Path $ProjectDir 'web') (Join-Path $NewBin 'web') @('__pycache__') @('*.pyc', '*.pyo')
     Copy-Tree (Join-Path $ProjectDir 'properties') (Join-Path $NewBin 'properties')

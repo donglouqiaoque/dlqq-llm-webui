@@ -1,8 +1,8 @@
 # ============================================================
-# make_runtime_env.ps1 - rebuild .runtime\python from the clean sample
+# make_runtime_env.ps1 - rebuild .runtime\win\python from the clean sample
 #
 # .env holds the pristine upstream environment and is READ ONLY.
-# .runtime holds the working environment: pristine copy + bundled libs.
+# .runtime\win holds the Windows environment: pristine copy + bundled libs.
 #
 # Java / MinGW, MCP binaries and their notices are provided separately.
 #
@@ -19,8 +19,8 @@
 #   -Source     source interpreter directory (default: .env\bin\python)
 #
 # Result:
-#   .runtime\python                rebuilt interpreter with the requested libs
-#   .runtime\python\VERSION.txt    what was installed and when
+#   .runtime\win\python                rebuilt interpreter with the requested libs
+#   .runtime\win\python\VERSION.txt    what was installed and when
 #
 # RULE: keep this file ASCII-only.
 # ============================================================
@@ -49,7 +49,8 @@ $Requirements = Join-Path $ScriptDir 'requirements.txt'
 $Bundle = Join-Path $ScriptDir 'bundle_python.py'
 $WorkflowChecks = Join-Path $ScriptDir 'check_workflows.py'
 $EnvBin     = Join-Path $ProjectDir '.env\bin'
-$RuntimeDir = Join-Path $ProjectDir '.runtime'
+$RuntimeRoot = Join-Path $ProjectDir '.runtime'
+$RuntimeDir = Join-Path $RuntimeRoot 'win'
 
 if ([string]::IsNullOrWhiteSpace($Source)) {
     $Source = Join-Path $EnvBin 'python'
@@ -172,7 +173,7 @@ function Invoke-Rollback {
 # ------------------------------------------------------------
 Write-Host ''
 Write-Host '============================================================'
-Write-Host ' dlqq-llm-webui - rebuild .runtime\python'
+Write-Host ' dlqq-llm-webui - rebuild .runtime\win\python'
 Write-Host '============================================================'
 Write-Host ''
 
@@ -224,17 +225,19 @@ try {
     $sourceVersion = ("$sourceVersion").Trim()
     Write-Ok "Source interpreter: Python $sourceVersion"
 
-    if (-not (Test-Path -LiteralPath $RuntimeDir)) {
-        New-Item -ItemType Directory -Path $RuntimeDir -Force | Out-Null
+    foreach ($dir in @($RuntimeRoot, $RuntimeDir)) {
+        if (-not (Test-Path -LiteralPath $dir)) {
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        }
+        if ((Get-Item -LiteralPath $dir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Refusing to replace a runtime through a directory link: $dir"
+        }
     }
 
     # ---- 2. construct staging without touching the live runtime ----
     foreach ($dir in @($Staging, $Backup)) {
         if ((Split-Path -Parent ([IO.Path]::GetFullPath($dir))) -ne $RuntimeDir -or
                 (Test-Path -LiteralPath $dir)) { throw "Unexpected runtime path: $dir" }
-    }
-    if ((Get-Item -LiteralPath $RuntimeDir).Attributes -band [IO.FileAttributes]::ReparsePoint) {
-        throw 'Refusing to replace a runtime through a directory link.'
     }
     if (Test-Path -LiteralPath $Target) {
         if ((Get-Item -LiteralPath $Target).Attributes -band [IO.FileAttributes]::ReparsePoint) {
@@ -297,7 +300,7 @@ try {
     Write-TextFile (Join-Path $Staging 'VERSION.txt') ($versionText + "`r`n")
     Write-Ok 'VERSION.txt written.'
 
-    # ---- 7. rename atomically within .runtime, then check the final path ----
+    # ---- 7. rename atomically within .runtime\win, then check the final path ----
     if (Test-Path -LiteralPath $Target) {
         [IO.Directory]::Move($Target, $Backup)
         $MovedOld = $true

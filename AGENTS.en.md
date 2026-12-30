@@ -115,18 +115,19 @@ Each CLI invocation has its own in-memory log in `code/providers/cli_logs.py`. G
     "git add / commit / push was not run", "the user will commit", verification or test results,
     or tool-execution details; describe only the actual code, config and documentation changes.
 22. **Third-party versions and license notices must follow the actual files**: when changing
-    `.runtime/python`, `web/libs/`, `THIRD-PARTY-NOTICES.txt`, or any bundled third-party
+    `.runtime/<platform>/python`, `web/libs/`, `THIRD-PARTY-NOTICES.txt`, or any bundled third-party
     component version, verify and update the version, license identifier (for example MIT /
     Apache-2.0 / MPL-2.0 / OFL-1.1 / PSF-2.0), local license-file path, and copyright notice,
     and keep the `web/index.html` Credits table plus the related README / AGENTS statements in
-    sync. Take the Python version from `.runtime/python/VERSION.txt` and `python --version`,
+    sync. Take the Python version from `.runtime/<platform>/python/VERSION.txt` and the matching interpreter's `python --version`,
     frontend versions from the bundle header or official package metadata, and copyright text
     from the bundled LICENSE files. Never write versions from memory and never leave stale
     versions or incorrect copyright notices. Training dependencies are installed by the user
     and are not bundled, so they are not listed as bundled notices; every newly bundled
     third-party component must be added to the notices. The WebUI inventory covers its own
     dependencies. Its notice states that MCP manages its licenses separately and points to the
-    server repository, `.runtime/LICENSE`, `.runtime/THIRD-PARTY-NOTICES.txt` and `.runtime/licenses/`.
+    server repository and the notices beside the platform JAR. On Windows these are `.runtime/win/LICENSE`,
+    `.runtime/win/THIRD-PARTY-NOTICES.txt` and `.runtime/win/licenses/`.
     Keep `.runtime` ignored. Load WebUI and MCP license data separately in their own Credits tabs.
 23. **Ask the user when blocked; do not keep forcing it**: when hitting a platform limitation,
     missing credentials/permissions, a task that needs the user to change a server or repository,
@@ -148,20 +149,23 @@ Each CLI invocation has its own in-memory log in `code/providers/cli_logs.py`. G
 Everything except the source build scripts under script\, and the build output and bundled
 runtime under .runtime\, lives under code\ and web\.
 script/                 source build scripts
-  compile_start/        compile_start_exe.bat / start.c / start.rc / resource.h / logo.ico / logo.png: builds .runtime\start.exe
+  compile_start/        compile_start_exe.bat / start.c / start.rc / resource.h / logo.ico / logo.png: builds .runtime\win\start.exe
   make_runtime/         Python rebuild, dependency pins, notices and offline workflow checks
   make_release/         runtime and license audits, release build and installer template
 .env/                   read-only upstream environment samples (bin\python, bin\java, bin\mingw64, zip)
 .runtime/               local runtime and build output (not in git)
-  start.exe             double-click tray entry: always .runtime\python\python.exe → runs code\webui.py
-  logo.ico              executable / tray icon
-  logo.png              high-resolution site icon (/logo.png), copied from the script folder by compile_start
-  python/               project Python, bundled packages and WebUI Python license manifest
-  LICENSE  THIRD-PARTY-NOTICES.txt  licenses/   MCP and dependency notices beside the JAR
-  java/ libs/           Java runtime and dependency jars for the built-in MCP server
-  dlqq_mcp_server.jar   built-in MCP server
-  default_workspace/    default Agent workspace
-  mingw64/              MinGW-w64 used to build start.exe (build output)
+  win/                  Windows runtime
+    start.exe           development tray launcher, runs code\webui.py with python\python.exe
+    logo.ico logo.png   tray and site icons copied from the script folder by compile_start
+    python/             project Python, bundled packages and WebUI Python license manifest
+    LICENSE  THIRD-PARTY-NOTICES.txt  licenses/   MCP and dependency notices beside the JAR
+    java/ libs/         Java runtime and dependency jars for the built-in MCP server
+    dlqq_mcp_server.jar built-in MCP server
+    default_workspace/  default Agent workspace
+    qqbot/              default QQ workspace root
+    mingw64/            MinGW-w64 used to build start.exe (build output)
+  linux/                separately installed runtime for local Linux development
+  mac/                  reserved for the macOS runtime
 .release/               release output (bin / zip / exe / .iss_files, not in git)
 licenses/               bundled third-party license texts and licenses of non-distributed reference implementations
 code/                   Python backend source root
@@ -295,26 +299,38 @@ licenses/               WebUI license texts and source information
 ## 3. Startup chain and process model
 
 ```
-script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
-  └─ .runtime\start.exe
-       └─ .runtime\python\python.exe code\webui.py    ← foreground, torch loads in training or inference workers
-            ├─ child .runtime\python\python.exe code\training\train.py --config <cfg> --parent-pid <webui_pid>
-            ├─ child .runtime\python\python.exe code\finetuning\finetune.py --config <cfg> --expected-config <digest> --parent-pid <webui_pid>
-            ├─ child .runtime\python\python.exe code\chat\chat_worker.py --config <cfg> --parent-pid <webui_pid>
-            ├─ child .runtime\python\python.exe code\bridge\http_server.py --port <port> --events --parent-pid <webui_pid>
-            ├─ child .runtime\python\python.exe code\core\env_install.py ... (Environment-tab install)
-            └─ child .runtime\python\python.exe code\local_model\model_signature.py --mode compute|verify --parent-pid <webui_pid>
+script\compile_start\compile_start_exe.bat   ← builds .runtime\win\start.exe
+  └─ .runtime\win\start.exe (start.exe at the root of a release)
+       └─ .runtime\win\python\python.exe code\webui.py    ← foreground, torch loads in training or inference workers
+            ├─ child .runtime\win\python\python.exe code\training\train.py --config <cfg> --parent-pid <webui_pid>
+            ├─ child .runtime\win\python\python.exe code\finetuning\finetune.py --config <cfg> --expected-config <digest> --parent-pid <webui_pid>
+            ├─ child .runtime\win\python\python.exe code\chat\chat_worker.py --config <cfg> --parent-pid <webui_pid>
+            ├─ child .runtime\win\python\python.exe code\bridge\http_server.py --port <port> --events --parent-pid <webui_pid>
+            ├─ child .runtime\win\python\python.exe code\core\env_install.py ... (Environment-tab install)
+            └─ child .runtime\win\python\python.exe code\local_model\model_signature.py --mode compute|verify --parent-pid <webui_pid>
 ```
 
 - **Launcher build**: `start.exe` is a C launcher that locates the project root, starts the bundled
-  Python and forwards command-line arguments. A source checkout must first run
-  `script\compile_start\compile_start_exe.bat`; release packages already contain the executable.
+  Python and forwards command-line arguments. Run `script\compile_start\compile_start_exe.bat`
+  on Windows for a new checkout or an upgrade from the flat layout. The old launcher embeds the
+  previous path, which the release script checks when using `-SkipBuild`. Releases include the executable.
 - **No user-facing CLI**: docs must not advertise command-line usage. `--config` / `--parent-pid` /
   `--events` are an **internal protocol** between the WebUI and its children; no compatibility promise.
-- **Single interpreter**: the WebUI, training, chat, bridge, signature and environment installer all
-  use `.runtime\python\python.exe`; `common.resolve_python()` no longer reads `properties\python=`
-  and never falls back to PATH. If missing, it tells the user to run
-  `script\make_runtime\make_runtime_env.ps1`.
+- **Platform directories**. `common.runtime_dir(root)` maps `sys.platform` to `.runtime/win`,
+  `.runtime/linux` or `.runtime/mac` for Python, Java, MCP, icons and manifests. The WebUI and
+  its children use the project interpreter. Windows uses `python/python.exe`. Linux and macOS
+  use `python/bin/python3`. Only Windows currently ships with a runtime and build scripts.
+  `common.resolve_python()` ignores `python=` and never falls back to PATH or another platform.
+  Only Windows suggests `script\make_runtime\make_runtime_env.ps1` for a missing interpreter.
+- **Local Linux development**. For a separate CPython 3.14.10 installation (PSF-2.0), the license
+  is at `.runtime/linux/python/lib/python3.14/LICENSE.txt`. Check `python/VERSION.txt` against the
+  interpreter and installed package versions. The Environment tab uses
+  `python/licenses/runtime-constraints.txt` for installation. The adjacent `packages.json` and
+  `THIRD-PARTY-NOTICES.txt` cover this platform’s WebUI dependencies and exclude packages used
+  only for training or fine-tuning.
+- **Workspaces**. New workspaces use the active platform directory. If the corresponding path
+  does not exist, `common.runtime_workspace()` reuses an existing flat workspace. Custom paths
+  remain unchanged. WebUI creates its default workspace before starting MCP.
 - **Installing dependencies**. `script\make_runtime\requirements.txt` specifies LangChain,
   LangGraph, Pydantic, Tenacity, Pillow, websockets, bleak and other runtime packages.
   `constraints.txt` pins direct and transitive dependencies and identifies their licenses.
@@ -349,7 +365,8 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\start.exe
   The build copies the runtime packages from distribution metadata and RECORD, then rechecks the
   trimmed Python environment. Training packages stay local. The WebUI inventory lists only packages
   used by the WebUI. Keep its `LICENSE`, `THIRD-PARTY-NOTICES.txt` and `licenses\` under `bin\`.
-  Copy the MCP equivalents from `.runtime\` into `bin\.runtime\` unchanged. Module notices stay
+  The Windows installer ships the Windows runtime only and preserves other platforms on uninstall.
+  Copy the MCP equivalents from `.runtime\win\` into `bin\.runtime\win\` unchanged. Module notices stay
   under `java\legal\`. Ship `model\chat_demo`
   and `res\chat_demo`. Exclude repository README and AGENTS files. The project copyright is at the
   top of LICENSE.
@@ -410,7 +427,7 @@ moving files. Offline tests compare the first-party asset inventory with the sta
 | GET | `/api/env` | inspect/check the project Python (`check=1` probes; returns torch/numpy/transformers/pip/CUDA, `system.chip/devices`, the last `system.ragflow` status, and `system.torch_recommend`; the Environment page does not probe RAGFlow here again) |
 | GET | `/api/env/log` | return the readable tail of the latest install log under `logs\env\` (live progress frames and ANSI removed) plus `running`, used to restore the Environment install log after a browser refresh |
 | GET | `/api/env/latest` | query PyPI / PyTorch for the latest torch, numpy and transformers versions plus the actually available PyTorch build list; falls back to installed/recommended versions when the network is down |
-| GET | `/api/licenses?component=webui` or `component=mcp` | Read the selected component's license texts, notices, package inventory and missing items. Defaults to WebUI. |
+| GET | `/api/licenses?component=webui` or `component=mcp` | Return the platform directory relative to the root as `runtime`, plus the component's license texts, notices, package inventory and missing items. Defaults to WebUI. |
 | GET | `/api/configs?kind=train` or `kind=finetune` | Configurations and form defaults by category, defaulting to Train. Training defaults expose `model` and exclude `resume` |
 | GET | `/api/models` | standard model directories under `model\` (with signed flag) |
 | GET | `/api/version` | current `project_name` / `version` / `formal` / `channel`; alpha/beta/rc/preview/dev suffixes are preview builds |
@@ -497,7 +514,7 @@ moving files. Offline tests compare the first-party asset inventory with the sta
 | POST | `/api/env/install` | `finetune_only=true` installs only the fine-tuning extensions. Other requests install torch / numpy / transformers into the project Python; `torch_type=cpu|gpu|xpu|auto`; `torch_version` / `numpy_version` / `transformers_version` may be empty; `torch_index` accepts `auto` / `cpu` / `xpu` / any `cuNNN` / `rocmX.Y` / a wheel index URL; Apple MPS uses an empty index and the default PyPI; raw output via `env-raw` |
 | POST | `/api/env/stop` | stop a running dependency install and force-kill the pip process tree; returns `stopped` |
 | POST | `/api/train/start` and `/api/train/stop` | Start with `config` and a boolean `resume`, or stop the process. On start, submitted `updates` must match the saved settings after conversion |
-| POST | `/api/chat` | Use `config + text + history` (optional, up to eight complete text exchanges) for local character models and `config + messages` for API, CLI or Ollama. Web tools run in at most one batch per turn. Returns SSE: `context` / `compaction` / `inject` / `meta` / `reasoning` / `token` / `tool` / `tool_result` / `done` / `error`; with `web_search=true` it gives tool-capable API / Ollama models the `dlqq_deepseek_web_search` and `dlqq_deepseek_web_fetch` definitions from `dlqq-mcp`; the model initiates the calls, results return as tool messages and the turn continues. Always uses `.runtime\default_workspace` as the MCP workspace. The system prompt/time are injected only on first request or change; tool definitions/changes only on toggle or schema change; tool failures return a failed result and continue |
+| POST | `/api/chat` | Use `config + text + history` (optional, up to eight complete text exchanges) for local character models and `config + messages` for API, CLI or Ollama. Web tools run in at most one batch per turn. Returns SSE events `context` / `compaction` / `inject` / `meta` / `reasoning` / `token` / `tool` / `tool_result` / `done` / `error`. With `web_search=true` it gives tool-capable API / Ollama models the `dlqq_deepseek_web_search` and `dlqq_deepseek_web_fetch` definitions from `dlqq-mcp`. The model initiates the calls, results return as tool messages and the turn continues. MCP uses the current platform's default Agent workspace. Inject the system prompt and time only on the first request or when they change. Inject tool definitions and changes only on toggle or schema change. On failure, return the failed tool result and continue. |
 | POST | `/api/server/start` `server/stop` | start / stop the bridge child |
 | POST | `/api/sign` | `mode=compute|verify`, runs the signature tool |
 
@@ -528,7 +545,7 @@ moving files. Offline tests compare the first-party asset inventory with the sta
   train with legacy Chinese role prefixes.
 - **Saving**. Update values with `common.save_properties` to preserve comments, blank lines and
   order. Back up to `.cache/config/backups/<kind>/`. Save As creates a new file exclusively in either category. Saving a training preset under a new name keeps the model name unchanged.
-- **No `python=` key**: the interpreter is fixed to `.runtime\python\python.exe`; a legacy
+- **No `python=` key**. The current platform's project Python is fixed. A legacy
   `python=` is ignored and never resolved.
 - **Resume is a UI action**. Train from scratch initializes new weights. Resume training passes
   `resume=true`. Ignore `resume` in training properties.
@@ -564,7 +581,8 @@ backup under the target's `.ai_res/temp/`. Use `session_store.split_parts` to co
 at the destination and verify all parts before source cleanup. Scanning must never upgrade the source. Automatic cleanup
 skips the migration restart.
 
-The opt-in `dlqq` category preserves source-relative `.dlqq/` and `.runtime/.dlqq/`, omitting
+The opt-in `dlqq` category preserves source-relative `.dlqq/`, legacy `.runtime/.dlqq/`
+and the active platform's `.runtime/<platform>/.dlqq/`, omitting
 `.lock` and `.lck` files. Never parse or log sensitive contents.
 Migration `options` contains only selected `model/res/properties/chat/agent_nondefault/agent_default/qq/cache/config/dlqq`
 entries. Each takes `mode=copy|move`, `conflict=skip|overwrite` and `failed=keep|delete`, defaulting
@@ -796,7 +814,15 @@ own tools. `BridgeEmbeddings` handles vector requests.
 **QQ bot**. `qq_client.py` connects to the gateway via `websockets` with QQ-specific authentication,
 heartbeats and reconnects. `code/qq/qq_service.py` manages `.cache/config/qq/bot.json` (credential
 environment variable names only), collects built-in and MCP tools, calls `AgentService` in process and
-forwards replies to QQ according to `/show`. The Config, Chat and Logs panes cover the **new-session default model and reasoning level**, root, reply and display settings, service controls and workspace sessions. The root defaults to `.runtime/qqbot`. Each target ID has a fixed direct child directory. Moving the root first asks whether to migrate files or not; when migrating, choose `overwrite` (old files win on same-name conflicts) or `skip` (keep target files), and `keep_source` chooses copy versus move: keep the old files by copying only, or delete the old root after a successful copy. `keep_failed` decides whether overwrite failures or skipped files stay in the old directory, defaulting to true. With `keep_source=false`, old files that are not kept are deleted best-effort and undeletable files are left in place. `force=true` accepts a destination that is not already a QQ root and writes `.dlqq-qqbot` there. The workspace tree and current sessions persist in `.cache/workspaces/qq.json`; history uses the existing Agent session store. The first session retains the legacy ID. The bot handles `/session` before model routing. The QQ tab shows chat and runtime logs.
+forwards replies to QQ according to `/show`. The Config, Chat and Logs panes cover the **new-session default model and reasoning level**, root, reply and display settings, service controls and workspace sessions.
+On new installations the root defaults to `.runtime/<platform>/qqbot`. Each target ID has a fixed direct child directory.
+Moving the root first asks whether to migrate files. When migrating, choose `overwrite` (old files win on same-name conflicts) or `skip` (keep target files).
+With `keep_source`, copy only. Otherwise, delete the old root after a successful copy.
+`keep_failed` decides whether overwrite failures or skipped files stay in the old directory, defaulting to true.
+With `keep_source=false`, remove old files on a best-effort basis and leave undeletable files in place.
+`force=true` accepts a destination that is not already a QQ root and writes `.dlqq-qqbot` there.
+The workspace tree and current sessions persist in `.cache/workspaces/qq.json`. History uses the existing Agent session store.
+The first session retains the legacy ID. The bot handles `/session` before model routing. The QQ tab shows chat and runtime logs.
 Logs stream over the `qq-log` SSE
 event and can be backfilled from `/api/qq/logs`. The read-only root path uses the native picker with `scope=qq` and confirmation for relocation. QQ reuses the Agent message and step renderers with an explicit QQ container. New turns persist reasoning, tools and answers in the same playback format. QQ history is lazy-loaded by user turn when scrolling to the top, clicking **Load older messages**, or using the right-side turn rail; the rail reuses the Agent tab's in-conversation quick jump. QQ receives Agent events directly inside the WebUI process.
 The protocol client was written with reference to Tencent's
@@ -1008,7 +1034,8 @@ definitions live in `.cache/config/mcp/servers.json`. Format `version: 2` stores
 and third-party configurations in `servers`. Offer both presets for a missing file. Do not start
 processes on read errors. Preserve the STDIO ID and `dlqq-mcp` tool prefix. Move a legacy HTTP entry
 to its own ID and retain custom URLs. Never re-enable disabled or deleted presets when reloading.
-Expand `${runtime}` relative to the current project after splitting STDIO arguments.
+Expand `${runtime}` to the current project's `.runtime/<platform>` after splitting STDIO arguments.
+The built-in preset selects `java/bin/java.exe` or `java/bin/java` and preserves custom commands and the enabled state.
 HTTP `result_format: "json"` describes the expected format. `defaults.http_command` from
 `/api/mcp/configs` is for copying only. The external server's `-json` flag controls its output.
 Never send launch arguments as HTTP request fields.
@@ -1020,7 +1047,7 @@ puts `_meta` into the request parameters.
 
 **Sessions / workspaces / composer**: sessions live in `.cache/sessions/…/<id>/`; the Agent
 workspace registry lives in `.cache/workspaces/agent.json`, defaults to
-`<project root>\.runtime\default_workspace`, and can add other absolute paths. The Agent sidebar is
+`<project root>/.runtime/<platform>/default_workspace` on new installations, and can add other absolute paths. The Agent sidebar is
 a "workspace → sessions" tree; each workspace shows only its own sessions and can contain multiple
 sessions. A new Agent session uses the current workspace, or the default when none is specified.
 A session stores its `workspace_id` and full `model_history` (system, tool_calls, tool results,

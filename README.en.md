@@ -53,9 +53,15 @@ Train builds a character vocabulary from the training split and initializes `GPT
 
 ## Quick start
 
-For a source checkout, first run `script\compile_start\compile_start_exe.bat` (add `-ai` for
-automation) to build `.runtime\start.exe`; the release package already includes it.
-Double-click `.runtime\start.exe`. The launcher first tries to bind `127.0.0.1:49134` exclusively.
+Each platform has its own runtime directory. Windows uses `.runtime/win/`, local Linux development
+uses `.runtime/linux/`, and `.runtime/mac/` is reserved for macOS. The project currently ships a
+runtime and build scripts for Windows only. For a separate Linux installation, see
+[Checking a Linux runtime](#checking-a-linux-runtime).
+
+On Windows, first run `script\compile_start\compile_start_exe.bat` in a source checkout
+(add `-ai` for automation), then double-click `.runtime\win\start.exe`.
+In a release, double-click `start.exe` at the installation root.
+The launcher first tries to bind `127.0.0.1:49134` exclusively.
 If the port is in use or unavailable, an always-on-top dialog shows the executable path and the
 conflicting port. Enter a free port from 1 through 65535 and click **Start**. The dialog stays
 open on invalid or busy ports. Click **Cancel**, close the dialog, or press Enter on an empty
@@ -97,10 +103,10 @@ protocol between the WebUI and its child processes.
 
 ## Requirements
 
-Every Python entry point — WebUI, training, chat, bridge and signature — uses the project runtime:
+On Windows, the WebUI, training, chat, bridge and signature tools use the bundled interpreter.
 
 ```text
-.runtime\python\python.exe
+.runtime\win\python\python.exe
 ```
 
 | Item | Requirement |
@@ -114,7 +120,7 @@ Every Python entry point — WebUI, training, chat, bridge and signature — use
 
 ### First-time training dependencies
 
-1. Double-click `.runtime\start.exe`;
+1. Double-click `.runtime\win\start.exe` (or `start.exe` at the root of a release).
 2. Open the **Environment** tab;
 3. Press **Detect environment** next to Project Python: it detects the chip type and the
    accelerator exposed by the installed torch (NVIDIA CUDA, AMD ROCm, Apple MPS, Intel XPU,
@@ -152,8 +158,10 @@ Ollama is no longer detected on the Environment tab; it is an OpenAI-compatible 
 **API** tab. The WebUI detects it at startup together with Python / MCP / other APIs, then does not
 auto-detect again before training, chat, or server start.
 
-The Environment tab installs training packages in `.runtime\python\Lib\site-packages`. The training
-process loads torch, so the WebUI stays available during installation. The installer matches wheels
+The Environment tab installs training packages into the project Python for the current platform.
+Windows uses `.runtime/win/python/Lib/site-packages` and CPython 3.14 on Linux uses
+`.runtime/linux/python/lib/python3.14/site-packages`. The training process loads torch, so the
+WebUI stays available during installation. The installer matches wheels
 to the interpreter and platform with `packaging.tags` and applies the bundled version constraints.
 
 `script\make_runtime\requirements.txt` lists runtime requirements. `constraints.txt` records exact
@@ -172,10 +180,18 @@ script\make_runtime\make_runtime_env.ps1
 
 The script stages a copy of the read-only `.env\bin\python` sample, installs the runtime requirements
 and runs `pip check`, license checks, import tests and offline workflow tests. Before activation,
-it points console launchers such as pip at `.runtime\python\python.exe` and updates their hashes
-and sizes in `RECORD`. It switches to `.runtime\python` after staging passes. A failed check at
+it points console launchers such as pip at `.runtime\win\python\python.exe` and updates their hashes
+and sizes in `RECORD`. It switches to `.runtime\win\python` after staging passes. A failed check at
 the final path restores the previous environment. On success it removes only this run's
 `python.old-…` backup and reports any cleanup failure.
+
+When upgrading from the flat layout, exit the application and move the Windows runtime,
+toolchain, icons and MCP notices together into `.runtime\win\`. Recompile the launcher.
+The old `start.exe` contains the previous interpreter path. To keep using the console
+commands in `python\Scripts`, rebuild the runtime with a matching Python sample and
+`-PreserveInstalled`. The WebUI uses the project interpreter with `-m pip`.
+Custom workspace paths stay unchanged. Existing `.runtime/default_workspace` and
+`.runtime/qqbot` directories remain usable if the corresponding platform directory is absent.
 
 - **To keep training packages**, pass `-PreserveInstalled` when the Python versions match. This copies
   `Lib\site-packages`, `Scripts` and `share` before applying the pins. A default rebuild requires
@@ -202,9 +218,9 @@ They never start services, contact providers, read real corpora or train a model
 copies only files recorded for reviewed distributions and rechecks the environment, workflows and notices.
 
 The script reads `project_name` / `version` from `code\config\version.json`, builds
-`.runtime\start.exe`, then creates `.release\<project_name>-<version>\`:
+`.runtime\win\start.exe`, then creates `.release\<project_name>-<version>\`:
 
-- `bin\`: launcher, `code`, `web`, `properties`, `.runtime` (minimal Python / Java / MCP jar),
+- `bin\`: launcher, `code`, `web`, `properties`, `.runtime\win` (minimal Python / Java / MCP jar),
   `model\chat_demo`, `res\chat_demo` and licenses; README files are intentionally not included;
 - `zip\`: `*-win-x86_64-bin.tar.xz` (falls back to zip when `tar.exe` is unavailable);
 - `exe\`: Inno Setup installer (pass `-Iscc <path>` when `ISCC.exe` is not on PATH). The default
@@ -218,10 +234,10 @@ The script reads `project_name` / `version` from `code\config\version.json`, bui
   notice points to the [MCP Server project](https://github.com/donglouqiaoque/dlqq-mcp-server-java-server)
   which manages its own licenses.
 - The MCP `LICENSE`, `THIRD-PARTY-NOTICES.txt` and `licenses\` sit beside `dlqq_mcp_server.jar` in
-  `.runtime\` during development and `bin\.runtime\` in releases. Java module notices stay under
-  `.runtime\java\legal\`.
+  `.runtime\win\` during development and `bin\.runtime\win\` in releases. Java module notices stay under
+  `.runtime\win\java\legal\`.
 
-The Python inventory at `.runtime\python\licenses\packages.json` covers the packages used by the
+The Python inventory at `.runtime\win\python\licenses\packages.json` covers the packages used by the
 WebUI. Under Credits, the MCP tab displays the server's own license files. The release script
 copies them verbatim and verifies their contents. When updating MCP, keep the original notices for that version
 beside the JAR. Before publishing, check matching source and build materials against
@@ -232,23 +248,59 @@ no separate `COPYRIGHT` file. Third-party copyrights and licenses, plus the non-
 design/protocol references (DSH and the QQ official Node.js SDK), are in
 `THIRD-PARTY-NOTICES.txt` and `licenses\`.
 
-Add `-NoPause` or `-Ai` for automation; add `-SkipBuild` to package the existing launcher.
+Add `-NoPause` or `-Ai` for automation. When packaging an existing launcher with `-SkipBuild`,
+the script rejects launchers that still point to the old interpreter path.
 
 ### Which Python is used
 
-There is exactly one source:
+The platform determines the interpreter path. Linux and macOS require a separate native runtime in the corresponding directory.
 
 ```text
-<project root>\.runtime\python\python.exe
+Windows  .runtime/win/python/python.exe
+Linux    .runtime/linux/python/bin/python3
+macOS    .runtime/mac/python/bin/python3
 ```
 
 - Train and Fine-tune use the project Python and ignore any legacy `python=` override.
 - PATH is no longer searched for `python` / `python3` / `py`;
-- if the project runtime is missing, the WebUI tells the user to run
-  `script\make_runtime\make_runtime_env.ps1`;
-  it never falls back to another interpreter;
+- a missing interpreter reports the expected path. On Windows, rebuild it using
+  `script\make_runtime\make_runtime_env.ps1`.
 - training, chat, server and signature all use the same project Python;
 - restarting the WebUI clears environment-check results, so run the check again.
+
+### Checking a Linux runtime
+
+For Linux x86-64 development, place native CPython in `.runtime/linux/python/` and Microsoft Build
+of OpenJDK 25 in `.runtime/linux/java/`. The executable paths are `python/bin/python3` and
+`java/bin/java`. Keep the matching MCP server's `dlqq_mcp_server.jar`, `libs/`, `LICENSE`,
+`THIRD-PARTY-NOTICES.txt` and `licenses/` alongside `java/`, together with the site icons
+`logo.ico` and `logo.png`.
+
+For a local CPython 3.14.10 installation (PSF-2.0), the license is at
+`.runtime/linux/python/lib/python3.14/LICENSE.txt`. The `python/VERSION.txt` file lists the
+interpreter and locally installed package versions. The Credits tab reads this platform’s WebUI
+package inventory from `python/licenses/packages.json`. The full notices in the adjacent
+`THIRD-PARTY-NOTICES.txt` exclude separately installed training and fine-tuning packages.
+The Environment tab also requires `runtime-constraints.txt` in that directory to install packages.
+
+- **GPU compatibility.** The CUDA version reported by the driver describes driver support.
+  For PyTorch 2.11.0 on a Tesla V100 (compute capability 7.0), choose `cu126` for `sm_70`.
+  Even if the Environment tab fills in 13.0 from the driver, enter `12.6` for CUDA and
+  `2.11.0` for Torch. The `cu128` and `cu130` builds of this release require at least 7.5. See the
+  [PyTorch architecture support matrix](https://dev-discuss.pytorch.org/t/dropping-volta-support-from-cuda-12-8-binaries-for-release-2-11/3290).
+  Training from scratch uses FP32 on V100. After changing GPUs, repeat detection and confirm
+  that a tensor operation runs on the device with the selected build.
+- **Dependency resolution.** With `transformers==5.25.1` and `huggingface-hub==2.5.0`,
+  `tokenizers==0.23.3` satisfies both packages' constraints. Pinning `tokenizers==0.23.1` requires Hub below
+  2.0 and prevents resolution.
+- **Scope of checks.** The training and fine-tuning `--check-config` paths validate settings
+  and build the workflow without loading weights or training. The offline workflow suite skips
+  data tests when NumPy is missing. Review the skip count and verify GPU and bundled MCP separately.
+- **Platform limits.** Native file and folder dialogs and cancellation of the installer process tree use
+  Windows interfaces. On Linux, enter local paths directly where the field allows editing.
+  If the bundled MCP Bluetooth tool reports a missing `python/python.exe`, check that the server
+  version supports `python/bin/python3` on Linux. The Bluetooth backend needs Bleak and dbus-fast.
+  Installing these packages alone cannot change how the server locates its interpreter.
 
 ### Environment checks
 
@@ -357,7 +409,7 @@ Project character models reuse their fixed vocabulary and skip unknown character
 
 Each run needs a new `model/finetune/<output_name>/` directory. A complete HF export includes the model, tokenizer and `finetune.json`. Models with a standard tokenizer also receive a `Modelfile`. For supported architectures run `ollama create my-tuned -f Modelfile` in the output folder, following the [Ollama import guide](https://docs.ollama.com/import). Character models keep `chars.json`. A LoRA adapter requires the original base. GGUF adapters require a dequantized base from the same file. Local character-model lists in Chat and the bridge continue to use Train configs. Generic HF exports are not automatically added.
 
-To check only settings and the workflow, run `.runtime\python\python.exe code\finetuning\finetune.py --config properties\finetune\local_lora.properties --check-config` from the project root.
+To check only settings and the workflow, run `.runtime\win\python\python.exe code\finetuning\finetune.py --config properties\finetune\local_lora.properties --check-config` from the project root.
 
 ## Chatting with a model
 
@@ -420,8 +472,8 @@ Use the **Chat** tab:
   continues. Tool failures are returned as failed results and do not abort the turn. The system
   prompt and time are injected only on the first request or when they change; tool
   definitions/changes are injected only when the toggle or tool schema changes, and can be
-  expanded from the turn header. Chat sessions always pass `.runtime\default_workspace` as the MCP
-  workspace.
+  expanded from the turn header. Chat sessions use the current platform's default Agent workspace
+  for MCP.
 
 ### Two modes
 
@@ -597,7 +649,7 @@ REM 1) Prepare the exam corpus: merge C-Eval / gaokao / biology into res\dlqq_ex
 REM    (the corpus is not in the repo — download and merge it yourself)
 
 REM 2) Train and chat
-REM    Double-click .runtime\start.exe, pick dlqq_exam on the Train tab.
+REM    Double-click .runtime\win\start.exe, pick dlqq_exam on the Train tab.
 REM    Then pick dlqq_exam on the Chat tab to chat.
 ```
 
@@ -711,7 +763,7 @@ and cleaning are done by local helpers — usage in AIRES.md.
 It filters by length and Chinese ratio, de-duplicates lines, and writes
 `pretrain-mix-000.jsonl`, `pretrain-mix-001.jsonl`, … at ~200 MB each. **Existing files are
 never overwritten** (numbering continues). A progress bar runs during download and it prints
-"corpus directory now has N files / X GB" at the end. Then double-click `.runtime\start.exe` and
+"corpus directory now has N files / X GB" at the end. Then double-click `.runtime\win\start.exe` and
 pick `dlqq_llm` on the Train tab.
 
 ---
@@ -745,7 +797,7 @@ punctuation.
 ### 2. Train
 
 ```bat
-REM Double-click .runtime\start.exe, then pick dlqq_poem on the Train tab.
+REM Double-click .runtime\win\start.exe, then pick dlqq_poem on the Train tab.
 ```
 
 `properties\train\dlqq_poem.properties` is tuned to the actual corpus:
@@ -766,7 +818,7 @@ The root holds the best validation model in fp16. A periodic checkpoint is saved
 The corpus is bare text, so "chatting" means **give it a start and it continues**:
 
 ```bat
-REM Double-click .runtime\start.exe, then pick dlqq_poem on the Chat tab.
+REM Double-click .runtime\win\start.exe, then pick dlqq_poem on the Chat tab.
 ```
 
 ```
@@ -878,7 +930,8 @@ Migration places legacy flat `properties/` files under `properties/train/`. File
 Models, corpora, properties, chat, Agent, QQ, caches and settings are independently selectable.
 Sessions carry history, context, queue, attachments, media and recovery files. Non-default Agent
 workspaces transfer registration and sessions only, keeping the original path and name. The default
-maps to the target’s `.runtime/default_workspace`. QQ reads its registered root from each installation,
+maps to the target's active default directory, `.runtime/<platform>/default_workspace` on new
+installations. QQ reads its registered root from each installation,
 using `.cache/qq_workspaces.json` for legacy projects.
 Shared QQ roots are left untouched. Default and QQ workspace files have separate transfer options.
 QQ file transfer requires a `.dlqq-qqbot` marker at the source and at any non-empty destination.
@@ -886,8 +939,9 @@ QQ file transfer requires a `.dlqq-qqbot` marker at the source and at any non-em
 Cache options cover training pairs, historical logs and detection results. Training fingerprints
 are preserved, so a new corpus path can trigger tokenisation. Settings cover API, CLI, Ollama, MCP, QQ,
 RAG and retention policy. Temporary files, drafts, backups and restart state stay out of migration.
-The separate `.dlqq` option is off by default. It preserves the relative locations of `.dlqq/` and
-`.runtime/.dlqq/` under the selected root, skipping `.lock` and `.lck` files. Close related programs and
+The separate `.dlqq` option is off by default. It preserves the relative locations of `.dlqq/`,
+legacy `.runtime/.dlqq/` and the active platform's `.runtime/<platform>/.dlqq/` under the
+selected root, skipping `.lock` and `.lck` files. Close related programs and
 check both paths first, as these directories may contain private settings and runtime data.
 Overwrites are backed up under the target’s `.cache/backups/migration/`, except models, corpora and
 caches. Completed groups can remain after an interruption. Back up important source files before
@@ -896,18 +950,22 @@ moving them. Target backups cannot restore deleted source files.
 ## Directory layout
 ```
 script\                 source build scripts (launcher, runtime, release)
-  compile_start\        builds .runtime\start.exe (C launcher + icon)
+  compile_start\        builds .runtime\win\start.exe (C launcher + icon)
   make_runtime\         rebuild Python, pin dependencies, generate notices and test workflows offline
   make_release\         release checks, runtime trimming, packaging scripts and installer template
 .env\                   read-only upstream environment samples (bin\python, bin\java, bin\mingw64, zip)
 .runtime\               local runtime and build output (not in git)
-  start.exe             double-click tray entry: uses .runtime\python\python.exe to run code\webui.py
-  logo.ico              executable / tray icon
-  logo.png              high-resolution site icon (/logo.png), copied from the script folder by compile_start
-  python\               project Python, WebUI and MCP Bluetooth dependencies, WebUI Python license manifest
-  LICENSE  THIRD-PARTY-NOTICES.txt  licenses\   MCP server and dependency license materials
-  java\ libs\ dlqq_mcp_server.jar   built-in MCP server runtime
-  default_workspace\    default Agent workspace
+  win\                  Windows runtime
+    start.exe           development tray launcher, runs code\webui.py with python\python.exe
+    logo.ico logo.png   tray and site icons
+    python\             project Python, WebUI and MCP Bluetooth dependencies, WebUI Python license manifest
+    LICENSE  THIRD-PARTY-NOTICES.txt  licenses\   MCP server and dependency license materials
+    java\ libs\ dlqq_mcp_server.jar   built-in MCP server runtime
+    mingw64\            Windows launcher toolchain
+    default_workspace\  default Agent workspace
+    qqbot\              default QQ workspace root
+  linux\                separately installed runtime for local Linux development
+  mac\                  reserved for the macOS runtime
 licenses\               bundled third-party license texts and licenses of non-distributed reference implementations
 .release\               release output (bin / zip / exe / .iss_files, not in git)
 code\                   Python backend organized by feature
@@ -978,7 +1036,7 @@ Open the WebUI **Environment** tab, press **Check environment**, then **Install 
 dependencies**. Dependencies go into the bundled project Python; do not install into a different
 Python on PATH.
 
-**Q: Training reports missing dependencies after rebuilding `.runtime\python`.**
+**Q: Training reports missing dependencies after rebuilding `.runtime\win\python`.**
 
 The default rebuild installs only the bundled requirements. Reinstall training packages on the
 Environment tab. Pass `-PreserveInstalled` next time if the Python versions match.
@@ -988,9 +1046,9 @@ Environment tab. Pass `-PreserveInstalled` next time if the Python versions matc
 That mode has no interactive terminal, so `input()` gets EOF and the number prompt cannot
 work. Two options:
 
-1. **Double-click** `.runtime\start.exe` (a tray icon, no console window);
+1. **Double-click** `.runtime\win\start.exe` (a tray icon, no console window);
 2. If you run `code\webui.py` directly and the port is busy, there is no terminal to enter a new
-   port; use `.runtime\start.exe` or free the port first.
+   port. Use `.runtime\win\start.exe` or free the port first.
 
 **Q: Will retraining with a different corpus collide with the model name?**
 
@@ -1084,14 +1142,16 @@ The switch next to the server selector takes effect immediately for a saved conf
 leaves other form edits unsaved. New entries start disabled. Disabled servers receive no probes,
 reconnects, Chat, Agent, QQ or permission requests. Agent retains session tool choices. When
 both presets are enabled, workspace permission queries prefer STDIO. The STDIO placeholder
-`${runtime}` resolves to the current project's `.runtime` directory at startup.
+`${runtime}` resolves to the active platform directory at startup, for example `.runtime/win`.
+The built-in preset selects `java/bin/java.exe` or `java/bin/java` for that platform and
+preserves custom commands and the enabled state.
 
 To use HTTP, select `dlqq-mcp-http`. For an existing server, enter its URL, save and enable it.
 To run the bundled server separately at the default address, select **Copy launch command**
 and run the following command in PowerShell from the WebUI root.
 
 ```powershell
-.\.runtime\java\bin\java.exe "-Dfile.encoding=UTF-8" -jar .\.runtime\dlqq_mcp_server.jar --transport http --host 127.0.0.1 --port 49129 --path /mcp -json
+.\.runtime\win\java\bin\java.exe "-Dfile.encoding=UTF-8" -jar .\.runtime\win\dlqq_mcp_server.jar --transport http --host 127.0.0.1 --port 49129 --path /mcp -json
 ```
 
 The server's `-json` startup flag controls JSON output. Clients cannot change a running server's
@@ -1218,7 +1278,14 @@ The **QQ** tab connects the local Agent to an official QQ bot. It uses three pan
 1. create a bot on the QQ Open Platform and set its AppID/AppSecret environment variables before
    starting WebUI, for example `QQ_BOT_APP_ID` / `QQ_BOT_APP_SECRET`; the page stores only the
    variable names, never the secret;
-2. press **Start QQ** on the QQ tab. The read-only root path defaults to `.runtime/qqbot`. Click **浏览工作区目录** to open the directory picker. While the bot is idle, choose a destination. The dialog first asks whether to migrate files: **Migrate files** or **Do not migrate files**. Do-not-migrate only switches the path; after choosing migrate, select **Overwrite conflicting files** or **Skip conflicting files**, then select **Keep old workspace** or **Do not keep old workspace**. When not keeping it, choose **Keep failed files** or **Delete failed files** to decide whether files that failed to overwrite or were skipped stay in the old directory. Defaults are do-not-migrate, keep old workspace, and keep failed files. When not keeping the old workspace, the old root is removed after a successful copy; files that cannot be deleted are left in place rather than force-deleted. Select **Force migration** when the destination is not already a QQ root; the destination then receives the `.dlqq-qqbot` marker. Cancel to keep the current root;
+2. Press **Start QQ** on the QQ tab. On new installations the read-only root path defaults to
+   `.runtime/<platform>/qqbot`. Click **浏览工作区目录** to open the directory picker and choose a destination while the bot is idle.
+   **Do not migrate files** only switches the path. After choosing **Migrate files**, select
+   **Overwrite conflicting files** or **Skip conflicting files**, then **Keep old workspace** or **Do not keep old workspace**.
+   When discarding the old workspace, choose **Keep failed files** or **Delete failed files** for skipped or failed copies.
+   Defaults are to switch the path only, keep the old workspace and keep failed files.
+   If you discard the old workspace, the program removes the old root after a successful copy and leaves any undeletable files in place.
+   Select **Force migration** for a destination that is not already a QQ root. It receives the `.dlqq-qqbot` marker. Cancel to keep the current root.
 3. QQ private messages and group messages enter the local Agent, which uses the same built-in
    tools and enabled MCP tools as the Agent tab. The bot sends replies through the QQ API according to
    `/show`. Use `/reply at` to require a mention in groups.
@@ -1456,7 +1523,7 @@ Chat and Agent use a left navigation pane with conversation content on the right
   state are stored in browser local storage; on narrow windows it collapses by default so the
   message area gets the width, and Markdown tables/code blocks scroll horizontally;
 - a new Agent session uses its owning workspace; when none is specified it uses the default
-  workspace at `<project root>\.runtime\default_workspace`.
+  workspace at `<project root>/.runtime/<platform>/default_workspace` on new installations.
 
 Each turn auto-saves to `.cache/sessions/…/<id>/`, and a session stores its `workspace_id`.
 Agent workspaces live in `.cache/workspaces/agent.json`. Hovering a workspace row lets you rename it,

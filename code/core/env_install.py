@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 r"""给项目内置 Python 安装训练 / 对话依赖。
 
-由 WebUI「环境」页启动，解释器就是 .runtime\python\python.exe 本身。
+由 WebUI「环境」页启动，使用当前平台的项目解释器（Windows 为 .runtime\win\python\python.exe）。
 训练依赖解析时沿用随包版本约束，避免升级共享依赖破坏 WebUI。
 """
 import importlib.metadata

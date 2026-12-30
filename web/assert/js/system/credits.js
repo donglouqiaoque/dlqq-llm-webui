@@ -29,12 +29,12 @@ const loadCredits = (() => {
     rows.replaceChildren(fragment);
   }
 
-  function documents(container, files) {
+  function documents(container, files, runtime) {
     const libraries = disclosure('库许可证');
     const fragment = document.createDocumentFragment();
     for (const file of files) {
       const details = disclosure(file.path);
-      if (file.path === '.runtime/THIRD-PARTY-NOTICES.txt') details.open = true;
+      if (file.path === runtime + '/THIRD-PARTY-NOTICES.txt') details.open = true;
       const pre = document.createElement('pre');
       pre.textContent = file.text;
       details.append(pre);
@@ -51,7 +51,8 @@ const loadCredits = (() => {
     try {
       const data = await api('licenses?component=' + component);
       if (!data.ok || data.component !== component) throw new Error(data.error || '无法获取许可清单');
-      documents(panel.querySelector('.credit-docs'), data.files);
+      panel.querySelector('.credit-runtime').textContent = data.runtime;
+      documents(panel.querySelector('.credit-docs'), data.files, data.runtime);
       if (component === 'mcp') {
         $('#creditMcpVersion').textContent = data.version;
       } else {

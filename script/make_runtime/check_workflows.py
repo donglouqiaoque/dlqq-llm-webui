@@ -129,6 +129,54 @@ class WorkflowChecks(unittest.TestCase):
                 self.assertTrue(Path(script).is_relative_to(ROOT / "code"))
                 self.assertEqual(Path(script), Path(find_spec(module).origin))
 
+    def test_platform_runtime_paths(self):
+        root = ROOT / "with spaces"
+        for system, folder, python, java in (
+            ("win32", "win", "python/python.exe", "java/bin/java.exe"),
+            ("linux", "linux", "python/bin/python3", "java/bin/java"),
+            ("darwin", "mac", "python/bin/python3", "java/bin/java"),
+        ):
+            with self.subTest(system=system), patch.object(sys, "platform", system):
+                runtime = root / ".runtime" / folder
+                self.assertEqual(common.runtime_dir(root), runtime)
+                with patch.object(Path, "is_file", return_value=True):
+                    self.assertEqual(common.resolve_python(root), (str(runtime / python), "project"))
+                with patch.object(Path, "is_file", return_value=False):
+                    exe, reason = common.resolve_python(root)
+                    self.assertIsNone(exe)
+                    self.assertIn(str(runtime / python), reason)
+                defaults = mcp_builtin.form_defaults()
+                command = defaults["http_command"].replace("\\", "/")
+                self.assertTrue(command.startswith(f"./.runtime/{folder}/{java} "))
+                self.assertIn(f" -jar ./.runtime/{folder}/dlqq_mcp_server.jar ", command)
+                self.assertEqual(mcp_builtin.expand_runtime(defaults["command"], root), str(runtime / java))
+                self.assertEqual(mcp_builtin.expand_runtime(defaults["cwd"], root), str(runtime / "default_workspace"))
+                for suffix in ("java", "java.exe"):
+                    saved = dict(defaults, command=mcp_builtin.RUNTIME + "/java/bin/" + suffix, enabled=False)
+                    self.assertEqual(webui_mcp._normalize_mcp_server(saved),
+                                     dict(mcp_builtin.stdio_config(), enabled=False))
+                custom = dict(defaults, command="custom-java", enabled=False)
+                self.assertEqual(webui_mcp._normalize_mcp_server(custom)["command"], "custom-java")
+        with patch.object(sys, "platform", "unknown"):
+            with self.assertRaises(RuntimeError):
+                common.runtime_dir(root)
+        self.assertEqual(Path(webui_state.LOGO_PATH), common.runtime_dir(ROOT) / "logo.ico")
+        self.assertEqual(Path(webui_state.LOGO_PNG_PATH), common.runtime_dir(ROOT) / "logo.png")
+
+    def test_flat_workspace_upgrade(self):
+        root = ROOT / "earlier installation"
+        legacy = root / ".runtime"
+        runtime = common.runtime_dir(root)
+        for name in ("default_workspace", "qqbot"):
+            with self.subTest(name=name), patch.object(Path, "is_dir", return_value=True):
+                with patch.object(Path, "exists", return_value=False):
+                    self.assertEqual(common.runtime_workspace(root, name), legacy / name)
+                    if name == "default_workspace":
+                        cwd = mcp_builtin.stdio_config()["cwd"]
+                        self.assertEqual(mcp_builtin.expand_runtime(cwd, root), str(legacy / name))
+                with patch.object(Path, "exists", return_value=True):
+                    self.assertEqual(common.runtime_workspace(root, name), runtime / name)
+
     def test_web_assets_match_index_and_static_routes(self):
         web = ROOT / "web"
         html = (web / "index.html").read_text(encoding="utf-8")
@@ -160,8 +208,10 @@ class WorkflowChecks(unittest.TestCase):
                 data = handler._json.call_args.args[0]
                 self.assertTrue(data["ok"])
                 self.assertEqual(data["component"], component)
+                prefix = ".runtime/" + common.runtime_platform()
+                self.assertEqual(data["runtime"], prefix)
                 for doc in data["files"]:
-                    self.assertEqual(doc["path"].startswith(".runtime/"), component == "mcp")
+                    self.assertEqual(doc["path"].startswith(prefix + "/"), component == "mcp")
                     self.assertEqual(doc["text"], (ROOT / doc["path"]).read_text(encoding="utf-8-sig"))
                 if component == "mcp":
                     self.assertEqual(data["packages"], [])
@@ -870,7 +920,9 @@ class MCPChecks(unittest.TestCase):
         self.assertIn('"-Dfile.encoding=UTF-8" -jar ', defaults["http_command"])
         self.assertIn("--transport http --host 127.0.0.1 --port 49129 --path /mcp -json", defaults["http_command"])
         self.assertTrue(defaults["args"].endswith('" -json'))
-        self.assertEqual(Path(mcp_builtin.expand_runtime(defaults["command"], ROOT)), ROOT / ".runtime/java/bin/java.exe")
+        java = "java.exe" if sys.platform == "win32" else "java"
+        self.assertEqual(Path(mcp_builtin.expand_runtime(defaults["command"], ROOT)),
+                         common.runtime_dir(ROOT) / "java/bin" / java)
         previous = {"name": stdio["name"], "id": stdio["id"], "transport": "stdio",
                     "args": "-Dfile.encoding=UTF-8 -jar previous/.runtime/dlqq_mcp_server.jar",
                     "command": "previous/.runtime/java/bin/java.exe", "cwd": "previous/.runtime/default_workspace"}
@@ -1051,9 +1103,11 @@ class MCPChecks(unittest.TestCase):
             root = ROOT / "with spaces"
             with patch.object(common, "find_root", return_value=str(root)):
                 stdio = mcp_client.client_for(mcp_builtin.stdio_config())
-            self.assertEqual(spawn.call_args.args[0], [str(root / ".runtime/java/bin/java.exe"),
-                             "-Dfile.encoding=UTF-8", "-jar", str(root / ".runtime/dlqq_mcp_server.jar"), "-json"])
-            self.assertEqual(spawn.call_args.kwargs["cwd"], str(root / ".runtime/default_workspace"))
+            runtime = common.runtime_dir(root)
+            java = "java.exe" if sys.platform == "win32" else "java"
+            self.assertEqual(spawn.call_args.args[0], [str(runtime / "java/bin" / java),
+                             "-Dfile.encoding=UTF-8", "-jar", str(runtime / "dlqq_mcp_server.jar"), "-json"])
+            self.assertEqual(spawn.call_args.kwargs["cwd"], str(runtime / "default_workspace"))
             hook.assert_called_once_with(spawn.return_value)
             stdio.close()
             spawn.return_value.terminate.assert_called_once()

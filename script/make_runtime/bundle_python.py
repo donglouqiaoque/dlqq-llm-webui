@@ -165,7 +165,7 @@ def prepare_launchers():
     from hashlib import sha256
     from pip._vendor.distlib.scripts import ScriptMaker, enquote_executable
 
-    if PYTHON.parent != ROOT / ".runtime" or not PYTHON.name.startswith("python.new-"):
+    if PYTHON.parent != ROOT / ".runtime" / "win" or not PYTHON.name.startswith("python.new-"):
         raise ValueError("Launchers may be prepared only in the staging interpreter")
     scripts = PYTHON / "Scripts"
     maker = ScriptMaker(None, str(scripts))
@@ -283,7 +283,7 @@ def write_manifest(licenses, rows, verify):
     text = licenses / "THIRD-PARTY-NOTICES.txt"
     lines = ["WebUI Python packages, including indirect dependencies",
              "Full copyright, license and notice texts are in the indicated files.",
-             "File paths are relative to .runtime/python.", ""]
+             "File paths are relative to .runtime/win/python.", ""]
     for row in rows:
         lines += [f"{row['name']} {row['version']}  {row['license']}", *row["copyright"]]
         if row["author"]:

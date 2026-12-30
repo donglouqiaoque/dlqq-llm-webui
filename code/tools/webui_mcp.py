@@ -67,6 +67,10 @@ def _normalize_mcp_server(item, fallback_id=""):
         command = str(item.get("command") or "").strip()
         if not command:
             raise ValueError("STDIO 配置缺少 command")
+        # 已保存的内置预设可能来自另一平台。只适配预设的 Java 路径，保留自定义命令和开关。
+        if server_id == mcp_builtin.SERVER_ID and command in (
+                mcp_builtin.RUNTIME + "/java/bin/java.exe", mcp_builtin.RUNTIME + "/java/bin/java"):
+            command = mcp_builtin.java_command()
         out.update(command=command,
                    args=str(item.get("args") or "").strip(),
                    cwd=str(item.get("cwd") or "").strip())

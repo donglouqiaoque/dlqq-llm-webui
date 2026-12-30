@@ -65,7 +65,7 @@ def _default_workspace_record():
 
 
 def _normalize_workspace_registry(data):
-    """确保注册表始终有默认工作区；旧工程根工作区迁移到 .runtime/default_workspace。"""
+    """确保注册表始终有默认工作区，旧工程根工作区沿用原 ID 并指向默认目录。"""
     changed = False
     if not isinstance(data, dict):
         data = {}

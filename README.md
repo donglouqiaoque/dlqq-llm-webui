@@ -50,9 +50,13 @@
 
 ## 快速开始
 
-源码包首次使用先运行 `script\compile_start\compile_start_exe.bat`（自动模式加 `-ai`），
-生成 `.runtime\start.exe`；发行包已经自带这个入口。
-双击 `.runtime\start.exe`，启动器会先独占绑定 `127.0.0.1:49134`。
+项目按平台存放运行时。Windows 使用 `.runtime/win/`，Linux 本地开发环境使用
+`.runtime/linux/`，macOS 预留 `.runtime/mac/`。目前只随包提供 Windows 运行时和构建入口。
+Linux 开发环境需单独准备，详见[Linux 运行时核对](#linux-运行时核对)。
+
+Windows 源码包首次使用时运行 `script\compile_start\compile_start_exe.bat`（自动模式加 `-ai`），
+然后双击 `.runtime\win\start.exe`。发行包直接双击根目录的 `start.exe`。
+启动器会先独占绑定 `127.0.0.1:49134`。
 如果端口已被占用或系统不允许使用，会弹出置顶窗口，显示当前 EXE 路径和冲突端口。
 请输入 1 到 65535 之间的空闲端口，点击「启动」。端口无效或仍被占用时，窗口会保留并提示重输。
 点击「取消」、关闭窗口或留空回车即可退出。**只有端口绑定成功后，启动器才会启动 Python 后端并打开浏览器。**
@@ -91,10 +95,10 @@
 
 ## 环境准备
 
-所有 Python 入口——WebUI、训练、对话、桥接服务、签名——统一使用项目内置运行时：
+Windows 的 WebUI、训练、对话、桥接服务和签名统一使用项目内置解释器。
 
 ```text
-.runtime\python\python.exe
+.runtime\win\python\python.exe
 ```
 
 | 项 | 说明 |
@@ -108,7 +112,7 @@
 
 ### 第一次安装训练依赖
 
-1. 双击 `.runtime\start.exe` 打开 WebUI；
+1. 双击 `.runtime\win\start.exe`（发行包为根目录的 `start.exe`）打开 WebUI；
 2. 切到「环境」页；
 3. 点项目 Python 旁边的【检测环境】：检测芯片类型和已安装 torch 暴露的加速器（NVIDIA CUDA、AMD ROCm、Apple MPS、Intel XPU、Ascend NPU、Habana HPU、XLA/TPU、MTIA），读取当前已安装的 Torch / Numpy / transformers 版本；如果 torch 已安装，CUDA 输入框填入安装包自带的 `+cuXXX` 版本（例如已安装 `2.11.0+cu128` 就填 12.8），ROCm 填入安装包自带的 `+rocmX.Y`；未安装时才按实际驱动/系统检测处理；
 4. 安装表单按行填写：
@@ -130,7 +134,8 @@ PyTorch 的 CUDA 包很大，下载时 pip 的原生进度条会直接显示在�
 Ollama 不再在环境页单独检测，而是作为一条 OpenAI 兼容 API 配置放在「API」页；WebUI 启动时
 和 Python / MCP / 其他 API 一起检测，之后训练、对话、服务启动前不会重复自动检测。
 
-「环境」页将训练依赖安装到 `.runtime\python\Lib\site-packages`。训练进程负责加载 torch，WebUI 在安装时仍可使用。
+「环境」页将训练依赖安装到当前平台的项目 Python。Windows 使用 `.runtime/win/python/Lib/site-packages`，
+Linux 上的 CPython 3.14 使用 `.runtime/linux/python/lib/python3.14/site-packages`。训练进程负责加载 torch，WebUI 在安装时仍可使用。
 安装器按 `packaging.tags` 选择适配当前解释器和平台的 wheel，并遵守随包依赖的版本约束。
 
 `script\make_runtime\requirements.txt` 指定运行依赖，`constraints.txt` 锁定版本并记录许可证。
@@ -146,8 +151,14 @@ script\make_runtime\make_runtime_env.ps1
 ```
 
 默认从只读的 `.env\bin\python` 创建临时环境，安装随包依赖，执行 `pip check`、许可证校验、导入测试和离线工作流测试。
-脚本在切换前将 pip 等命令行入口指向正式路径 `.runtime\python\python.exe`，并同步更新安装清单 `RECORD` 中的哈希和文件大小。
-验证通过后才切换到 `.runtime\python`。新路径复检失败会恢复原环境。成功后只清理本次生成的 `python.old-…`，清理失败会报告残留路径。
+脚本在切换前将 pip 等命令行入口指向正式路径 `.runtime\win\python\python.exe`，并同步更新安装清单 `RECORD` 中的哈希和文件大小。
+验证通过后才切换到 `.runtime\win\python`。新路径复检失败会恢复原环境。成功后只清理本次生成的 `python.old-…`，清理失败会报告残留路径。
+
+从旧版平铺目录升级时，先退出程序，将 Windows 运行时、工具链、图标和 MCP 许可材料一起移到
+`.runtime\win\`，再运行启动器编译脚本。旧 `start.exe` 内嵌了原解释器路径，单独移动它无法生效。
+如需继续使用 `python\Scripts` 中的命令行入口，用同版 Python 样本和 `-PreserveInstalled` 重建运行时。
+WebUI 安装依赖使用项目解释器调用 `-m pip`。已有的自定义工作区保持原路径。
+若当前平台还没有对应目录，原有的 `.runtime/default_workspace` 和 `.runtime/qqbot` 可继续使用。
 
 - **保留训练环境**时加 `-PreserveInstalled`，要求原环境与样本的 Python 版本一致。脚本保留 `Lib\site-packages`、`Scripts` 和 `share`，再应用随包版本约束。默认重建后需要重新安装训练依赖。
 - `-Source <目录>` 可指定 CPython 样本。`-Packages` 可追加本地依赖。自动化运行时加 `-NoPause` 或 `-Ai`。
@@ -166,10 +177,10 @@ script\make_release\make_release_env.ps1
 已安装 NumPy 时还会检查内存中的问答掩码、长回答切分、分组采样与断点一致性。测试不会启动服务、访问供应商、读取真实语料或训练模型。
 打包时仅复制依赖清单中各包登记的文件，在精简环境中再校验依赖、运行工作流测试和检查版权材料。
 
-脚本读取 `code\config\version.json` 的 `project_name` / `version`，先编译 `.runtime\start.exe`，
+脚本读取 `code\config\version.json` 的 `project_name` / `version`，先编译 `.runtime\win\start.exe`，
 再生成 `.release\<project_name>-<version>\`：
 
-- `bin\`：启动器、`code`、`web`、`properties`、`.runtime`（精简 Python / Java / MCP jar）、
+- `bin\`：启动器、`code`、`web`、`properties`、`.runtime\win`（精简 Python / Java / MCP jar）、
   `model\chat_demo`、`res\chat_demo` 和许可证；不包含 README（仓库文档不随安装包分发）；
 - `zip\`：`*-win-x86_64-bin.tar.xz`（没有 `tar.exe` 时回退 zip）；
 - `exe\`：Inno Setup 安装包（找不到 `ISCC.exe` 时用 `-Iscc <路径>` 指定），默认安装到
@@ -179,29 +190,57 @@ script\make_release\make_release_env.ps1
 - `.release\.iss_files\`：由 `script\make_release\installer.iss.template` 生成的 Inno Setup
   脚本；模板是中文界面文本的唯一来源，`make_release_env.ps1` 保持纯 ASCII；
 - `bin\LICENSE`、`bin\THIRD-PARTY-NOTICES.txt` 和 `bin\licenses\` 属于 WebUI。根声明注明 MCP 许可由 [MCP 服务器项目](https://github.com/donglouqiaoque/dlqq-mcp-server-java-server) 单独管理。
-- MCP 的 `LICENSE`、`THIRD-PARTY-NOTICES.txt` 和 `licenses\` 在开发目录 `.runtime\`、发行目录 `bin\.runtime\` 内均与 `dlqq_mcp_server.jar` 同级。Java 模块许可保留在 `.runtime\java\legal\`。
+- MCP 的 `LICENSE`、`THIRD-PARTY-NOTICES.txt` 和 `licenses\` 在开发目录 `.runtime\win\`、发行目录 `bin\.runtime\win\` 内均与 `dlqq_mcp_server.jar` 同级。Java 模块许可保留在 `.runtime\win\java\legal\`。
 
-WebUI 的 Python 清单位于 `.runtime\python\licenses\packages.json`，只列 WebUI 用到的包。
+WebUI 的 Python 清单位于 `.runtime\win\python\licenses\packages.json`，只列 WebUI 用到的包。
 「版权鸣谢」中的 MCP 选项卡直接显示服务器随附的许可证和声明。发行脚本原样复制这些文件并核对内容。升级 MCP 时，请将与 JAR 配套的原始许可材料放在同一目录。
 发布前请按 `licenses\SOURCE-AVAILABILITY.txt` 和各组件随附的许可条款核对相应版本的源码及构建材料。
 
 项目版权声明写在 `LICENSE` 文件首部（`Copyright (c) 2026 鸫楼桥鹊`），不单独维护 `COPYRIGHT` 文件；第三方版权与许可证、未随包分发的设计/协议参考（含 DSH 与 QQ 官方 Node.js SDK）见 `THIRD-PARTY-NOTICES.txt` 和 `licenses\`。
 
-自动化模式加 `-NoPause` 或 `-Ai`；只重打包已有入口时加 `-SkipBuild`。
+自动化模式加 `-NoPause` 或 `-Ai`。用 `-SkipBuild` 打包已有入口时，脚本会拒绝仍指向旧路径的启动器。
 
 ### 用哪个 Python
 
-现在只有一种来源：
+解释器路径由所在平台决定。Linux 和 macOS 需在对应目录中另行提供原生运行时。
 
 ```text
-<工程根>\.runtime\python\python.exe
+Windows  .runtime/win/python/python.exe
+Linux    .runtime/linux/python/bin/python3
+macOS    .runtime/mac/python/bin/python3
 ```
 
 - 训练与微调配置不再读取 `python=`，统一使用项目 Python。
 - 不再查找 PATH 上的 `python` / `python3` / `py`；
-- 找不到项目运行时，WebUI 直接提示运行 `script\make_runtime\make_runtime_env.ps1`，不会自动换解释器；
+- 找不到解释器时提示缺少的路径。Windows 可运行 `script\make_runtime\make_runtime_env.ps1` 重建；
 - 训练 / 对话 / 服务 / 签名全部使用同一个项目 Python；
 - 重启 WebUI 后环境检测结果会清空，需要重新检测。
+
+### Linux 运行时核对
+
+准备 Linux x86-64 开发环境时，将原生 CPython 放在 `.runtime/linux/python/`，将 Microsoft Build of OpenJDK 25
+放在 `.runtime/linux/java/`。项目解释器和 Java 入口分别为 `python/bin/python3` 和 `java/bin/java`。
+保留同版 MCP 服务端的 `dlqq_mcp_server.jar`、`libs/`、`LICENSE`、`THIRD-PARTY-NOTICES.txt`
+和 `licenses/`，与 `java/` 并列放置。站点图标为同级的 `logo.ico` 和 `logo.png`。
+
+以本地安装的 CPython 3.14.10（PSF-2.0）为例，许可证原文在
+`.runtime/linux/python/lib/python3.14/LICENSE.txt`。`python/VERSION.txt` 记录解释器和本机安装的包版本。
+版权鸣谢页从 `python/licenses/packages.json` 读取本平台的 WebUI 依赖清单。完整声明见同目录的
+`THIRD-PARTY-NOTICES.txt`，其中不列入单独安装的训练和微调包。环境页安装依赖时还需要同目录的
+`runtime-constraints.txt`。
+
+- **显卡兼容性**。驱动显示的 CUDA 版本只表示驱动能力。以 PyTorch 2.11.0 为例，Tesla V100 的计算能力为
+  7.0，应选支持 `sm_70` 的 `cu126`。即使环境页按驱动填入 13.0，也要将 CUDA 版本改为 `12.6`，
+  Torch 库版本填 `2.11.0`。该版本的 `cu128` 和 `cu130` 最低要求 7.5。
+  参见 [PyTorch 官方架构支持表](https://dev-discuss.pytorch.org/t/dropping-volta-support-from-cuda-12-8-binaries-for-release-2-11/3290)。
+  从零训练时，V100 使用 FP32。换卡后请重新检测，并通过实际张量运算确认所选构建能在该卡上执行。
+- **依赖冲突**。固定 `transformers==5.25.1` 和 `huggingface-hub==2.5.0` 时，
+  `tokenizers==0.23.3` 的版本范围与两者兼容。`tokenizers==0.23.1` 要求 Hub 低于 2.0，会导致解析失败。
+- **检查范围**。训练和微调的 `--check-config` 校验参数并构建工作流，不加载权重或执行训练。
+  离线工作流检查会在缺少 NumPy 时跳过数据测试。核对结果时同时查看跳过数，另行验证 GPU 和内置 MCP。
+- **平台限制**。原生文件和目录选择框、安装任务的进程树停止功能使用 Windows 接口。Linux 上请在可编辑的路径框中直接填入本机路径。
+  内置 MCP 的蓝牙工具若提示缺少 `python/python.exe`，请核对服务端版本是否支持 Linux 的 `python/bin/python3`。
+  蓝牙后端需要 Bleak 和 dbus-fast，仅安装这两个包不能改变服务端查找解释器的路径。
 
 ### 环境检测
 
@@ -286,7 +325,7 @@ LangGraph 依次准备语料、构造随机模型、按需恢复断点、分段�
 
 结果写入新的 `model/finetune/<输出名称>/`，已有目录禁止覆盖。完整 HF 结果含模型、分词器和 `finetune.json`。标准分词器的完整结果另带 `Modelfile`，支持该架构的 Ollama 可以在输出目录运行 `ollama create my-tuned -f Modelfile`，见 [Ollama 导入说明](https://docs.ollama.com/import)。项目字符模型保留 `chars.json`。LoRA 适配器需配合原底座使用，GGUF 来源要先用相同文件加载解量化底座。对话和桥接服务的本地字符模型列表继续读取训练配置，通用 HF 输出不会自动加入该列表。
 
-只检查配置和工作流时，在项目根目录运行 `.runtime\python\python.exe code\finetuning\finetune.py --config properties\finetune\local_lora.properties --check-config`。
+只检查配置和工作流时，在项目根目录运行 `.runtime\win\python\python.exe code\finetuning\finetune.py --config properties\finetune\local_lora.properties --check-config`。
 
 ## 跟模型对话
 
@@ -342,7 +381,7 @@ WebUI 生成回答时为 `codex exec` 单独启用 `features.respect_system_prox
   `dlqq_deepseek_web_fetch`（网页抓取）工具定义交给模型，由模型自行发起工具调用；
   工具结果作为 `tool` 消息返回给模型后继续回答，工具失败也按失败结果返回并继续本轮。
   系统提示词和时间只在首次或内容变化时注入；工具定义/变更只在开关或工具 schema 变化时
-  注入，可在轮次标题展开查看。Chat 会话统一以 `.runtime\default_workspace` 作为 MCP 工作区。
+  注入，可在轮次标题展开查看。Chat 会话统一以当前平台的 Agent 默认工作区作为 MCP 工作区。
 
 ## 用自己的语料
 
@@ -506,7 +545,7 @@ REM 1) 准备考题语料：把 C-Eval / 高考 / 生物 合并成 res\dlqq_exam
 REM    （语料不进仓库，需自行下载并合并）
 
 REM 2) 训练 + 聊天
-REM    双击 .runtime\start.exe，在「训练」页选 dlqq_exam 开始训练
+REM    双击 .runtime\win\start.exe，在「训练」页选 dlqq_exam 开始训练
 REM    在「对话」页选 dlqq_exam 进行对话
 ```
 
@@ -617,7 +656,7 @@ data_path=res/dlqq_llm
 
 它会做长度过滤、中文占比过滤、按行去重，输出 `pretrain-mix-000.jsonl`、`pretrain-mix-001.jsonl`……
 每个默认 200 MB，**已有文件绝不覆盖**（序号往后顺延）。下载时有进度条，
-结束后会打印「语料目录现在共 N 个文件 / X GB」。下完直接双击 `.runtime\start.exe`，在「训练」页选 `dlqq_llm`。
+结束后会打印「语料目录现在共 N 个文件 / X GB」。下完直接双击 `.runtime\win\start.exe`，在「训练」页选 `dlqq_llm`。
 
 ---
 
@@ -648,7 +687,7 @@ data_path=res/dlqq_llm
 ### 2. 训练
 
 ```bat
-REM 双击 .runtime\start.exe，在「训练」页选 dlqq_poem
+REM 双击 .runtime\win\start.exe，在「训练」页选 dlqq_poem
 ```
 
 配置在 `properties\train\dlqq_poem.properties`，是按实际语料调过的：
@@ -669,7 +708,7 @@ REM 双击 .runtime\start.exe，在「训练」页选 dlqq_poem
 语料是纯正文，所以对话就是**给它一个开头，它往下写**：
 
 ```bat
-REM 双击 .runtime\start.exe，在「对话」页选 dlqq_poem
+REM 双击 .runtime\win\start.exe，在「对话」页选 dlqq_poem
 ```
 
 ```
@@ -696,7 +735,7 @@ chat_repeat_penalty=1.0
 chat_max_new=160
 ```
 
-`.runtime\start.exe` 的「对话」页和「服务」页加载这个模型时都会读这些值；
+WebUI 的「对话」页和「服务」页加载这个模型时都会读这些值；
 临时想改，直接在 properties 里改同名项，重新开始一次对话或重开服务即可生效。
 
 ---
@@ -770,13 +809,13 @@ WebUI 训练期间暂停清理训练缓存。单独在命令行启动训练时�
 
 模型、语料、properties、对话、Agent、QQ、缓存和配置可独立勾选。会话携带历史、上下文、队列、附件、
 媒体与中断恢复文件。非默认 Agent 工作区只迁移登记和会话，保留原路径与名称。
-默认工作区映射到目标的 `.runtime/default_workspace`。QQ 从工作区登记读取根目录，旧版使用
+默认工作区映射到目标的当前默认目录，新安装使用 `.runtime/<平台>/default_workspace`。QQ 从工作区登记读取根目录，旧版使用
 `.cache/qq_workspaces.json`。共用根目录时不处理其中的文件。默认工作区和 QQ 的实际文件可独立选择迁移方式。
 QQ 文件迁移要求来源有 `.dlqq-qqbot` 标记，非空目标也须是有效的 QQ 根工作区。
 
 缓存可选训练缓存、历史日志和检测结果。训练指纹原样迁入，语料路径变化时可能需要重新切词。
 配置包括 API、CLI、Ollama、MCP、QQ、RAG 和缓存策略。临时文件、草稿、备份和重启状态不迁移。
-「.dlqq 本地数据」默认不勾选。它按原相对位置迁移来源根目录下的 `.dlqq/` 和 `.runtime/.dlqq/`，跳过 `.lock` 和 `.lck` 文件。这里可能含有私有设置和运行数据，请先退出相关程序并核对来源和目标。
+「.dlqq 本地数据」默认不勾选。它按原相对位置迁移 `.dlqq/`、旧版 `.runtime/.dlqq/` 和当前平台的 `.runtime/<平台>/.dlqq/`，跳过 `.lock` 和 `.lck` 文件。这里可能含有私有设置和运行数据，请先退出相关程序并核对来源和目标。
 覆盖前在目标 `.cache/backups/migration/` 备份受影响的数据，模型、语料和缓存除外。
 迁移按文件组提交，中断时已写入的组可能保留。目标备份无法恢复被删除的源文件，移动前请另行备份重要数据。
 
@@ -784,18 +823,22 @@ QQ 文件迁移要求来源有 `.dlqq-qqbot` 标记，非空目标也须是有�
 ## 目录结构
 ```
 script\                 源码构建脚本（构建入口、运行时、发行包）
-  compile_start\        编译 .runtime\start.exe（C 启动器 + 图标）
+  compile_start\        编译 .runtime\win\start.exe（C 启动器 + 图标）
   make_runtime\         重建项目 Python、锁定依赖、生成许可清单、离线验证工作流
   make_release\         发行预检、精简运行环境和打包脚本、安装模板
 .env\                   只读的上游环境样本（bin\python、bin\java、bin\mingw64、zip）
 .runtime\               本地运行时与构建产物（不进版本库）
-  start.exe             双击托盘入口：用 .runtime\python\python.exe 起 code\webui.py
-  logo.ico              可执行文件/托盘图标
-  logo.png              高分辨率站点图标（/logo.png），由 compile_start 从脚本目录复制
-  python\               项目 Python、WebUI 与 MCP 蓝牙依赖、WebUI 的 Python 许可清单
-  LICENSE  THIRD-PARTY-NOTICES.txt  licenses\   MCP 服务器及其依赖的许可材料
-  java\ libs\ dlqq_mcp_server.jar   内置 MCP 服务器运行时
-  default_workspace\    Agent 默认工作区
+  win\                  Windows 运行时
+    start.exe           开发版托盘入口，用 python\python.exe 启动 code\webui.py
+    logo.ico logo.png   托盘图标与站点图标
+    python\             项目 Python、WebUI 与 MCP 蓝牙依赖、WebUI 的 Python 许可清单
+    LICENSE  THIRD-PARTY-NOTICES.txt  licenses\   MCP 服务器及其依赖的许可材料
+    java\ libs\ dlqq_mcp_server.jar   内置 MCP 服务器运行时
+    mingw64\            Windows 启动器编译工具链
+    default_workspace\  Agent 默认工作区
+    qqbot\              QQ 默认根工作区
+  linux\                单独安装的 Linux 本地开发运行时
+  mac\                  macOS 运行时预留目录
 licenses\               随包第三方许可证文本，以及未随包分发的参考实现许可证
 .release\               发行包输出（bin / zip / exe / .iss_files，不进版本库）
 code\                   Python 后端，按功能分包
@@ -864,7 +907,7 @@ licenses\               WebUI 依赖的许可文本和源代码说明
 到 WebUI 的「环境」页点【检测环境】，再点【安装 / 更新训练依赖】。依赖会安装到项目内置 Python，
 不需要也不应该去 PATH 上找另一个 Python。
 
-**Q：重建 `.runtime\python` 后训练报缺少依赖？**
+**Q：重建 `.runtime\win\python` 后训练报缺少依赖？**
 
 默认重建只安装随包依赖。回到「环境」页重新安装训练依赖即可。下次在相同 Python 版本上重建时可加 `-PreserveInstalled`。
 
@@ -872,9 +915,9 @@ licenses\               WebUI 依赖的许可文本和源代码说明
 
 那种方式没有可交互的终端，`input()` 直接拿到 EOF，所以没法选编号。两个办法：
 
-1. **双击** `.runtime\start.exe`，在「训练」页选 `dlqq_exam`，正常答题；
+1. **双击** `.runtime\win\start.exe`，在「训练」页选 `dlqq_exam`，正常答题；
 2. 在 IDE 里直接运行 `code\webui.py` 时，如果端口被占用，没有终端可输入新端口；
-   改用 `.runtime\start.exe` 启动，或先释放端口。
+   改用 `.runtime\win\start.exe` 启动，或先释放端口。
 
 **Q：训练完想换语料重训，模型名会冲突吗？**
 
@@ -966,13 +1009,14 @@ Ollama/bge-m3:latest（API · 嵌入）
 服务器名称旁的【已启用 / 已禁用】开关对已保存的配置立即生效，不会提交表单中尚未保存的改动。
 新配置初始禁用。禁用后，WebUI 跳过检测和重连，对话、Agent、QQ 和权限查询也不会再连接该服务器。
 Agent 会话内的工具勾选会保留。两条预设同时启用时，工作区权限查询优先使用 STDIO。
-STDIO 配置中的 `${runtime}` 在启动时展开成当前工程的 `.runtime` 目录，迁移后无需修改安装路径。
+STDIO 配置中的 `${runtime}` 在启动时展开成当前平台的运行时目录，例如 `.runtime/win`。
+内置预设按平台选择 `java/bin/java.exe` 或 `java/bin/java`，保留自定义命令和启用状态。
 
 要使用 HTTP，选择 `dlqq-mcp-http`。已有服务时填写实际地址，点击【保存】后启用。
 如果要单独运行随包服务，可在默认地址下点击【复制启动命令】，在 WebUI 根目录的 PowerShell 运行以下命令。
 
 ```powershell
-.\.runtime\java\bin\java.exe "-Dfile.encoding=UTF-8" -jar .\.runtime\dlqq_mcp_server.jar --transport http --host 127.0.0.1 --port 49129 --path /mcp -json
+.\.runtime\win\java\bin\java.exe "-Dfile.encoding=UTF-8" -jar .\.runtime\win\dlqq_mcp_server.jar --transport http --host 127.0.0.1 --port 49129 --path /mcp -json
 ```
 
 JSON 输出由服务器启动参数 `-json` 控制。客户端无法改变已运行服务的输出模式。
@@ -1047,7 +1091,11 @@ RAGFlow 检测完成后会把知识库名称显示在环境页，并同步填充
 
 1. 在 QQ 开放平台创建机器人，取得 AppID / AppSecret，并在启动 WebUI 前设置环境变量，
    例如 `QQ_BOT_APP_ID` / `QQ_BOT_APP_SECRET`；页面只保存变量名，不保存 Secret；
-2. 在 QQ 页点【启动QQ】。根工作区默认是 `.runtime/qqbot`，路径只读。点【浏览工作区目录】打开目录选择器；在机器人空闲时选择目标目录。弹窗先选择「迁移文件 / 不迁移文件」：不迁移只切换路径；选择迁移后，再选择「覆盖冲突文件 / 跳过冲突文件」，以及「保留旧工作区 / 不保留旧工作区」。选择不保留时，还可以选择「保留失败的文件 / 删除失败的文件」，决定覆盖失败或被跳过的文件是否留在旧目录。默认不迁移文件、保留旧工作区、保留移动失败的文件。不保留旧工作区时，复制成功后删除旧目录；删不掉的旧文件保持原样，不强制删除。目标不是已有 QQ 根工作区时，必须勾选「强制迁移」，迁移后会在目标目录写入 `.dlqq-qqbot` 标记。取消选择会保留当前目录；
+2. 在 QQ 页点【启动QQ】。新安装的根工作区默认为 `.runtime/<平台>/qqbot`，路径只读。点【浏览工作区目录】打开目录选择器，在机器人空闲时选择目标目录。
+   弹窗先选择「迁移文件 / 不迁移文件」。不迁移只切换路径。选择迁移后，再选择「覆盖冲突文件 / 跳过冲突文件」以及「保留旧工作区 / 不保留旧工作区」。
+   选择不保留时，还可以选择「保留失败的文件 / 删除失败的文件」，决定覆盖失败或被跳过的文件是否留在旧目录。
+   默认不迁移文件、保留旧工作区、保留移动失败的文件。不保留旧工作区时，复制成功后删除旧目录，删不掉的旧文件保持原样。
+   目标不是已有 QQ 根工作区时，必须勾选「强制迁移」，迁移后会在目标目录写入 `.dlqq-qqbot` 标记。取消选择会保留当前目录。
 3. QQ 私聊消息和群聊消息会进入本机 Agent，使用与 Agent 页相同的内置工具和已启用 MCP 工具，
    机器人按 `/show` 设置通过 QQ 官方 API 发回回复。群聊需要 @ 才触发时可使用 `/reply at`。
 4. 首次收到群聊或私聊消息时，自动创建 `<根工作区>/<群 ID 或用户 ID>`。树上显示群名或私聊昵称，可点铅笔补充或覆盖显示名；目录始终保留 ID。群内成员共享该群的当前会话，各私聊独立。点击会话可在只读 Agent 视图查看气泡、Markdown 回答和已记录的工具步骤，【设为当前会话】决定机器人下次回复时使用的上下文。QQ 页左侧的「工作区与会话」栏和 Agent 页一样支持收起/展开、拖动调整宽度，收起状态会记住。
@@ -1240,7 +1288,7 @@ Chat / Agent 页改为左侧导航、右侧对话内容：
 - 左侧栏可收起，也可拖动右侧边缘调整宽度；宽度和收起状态会保存在浏览器本地；
   窗口宽度不足时会默认收起侧栏，消息区优先占用宽度，Markdown 表格和代码块在窄屏内横向滚动；
 - 新建 Agent 会话时使用所属工作区；没有指定时使用默认工作区
-  `<工程根目录>\.runtime\default_workspace`。
+  `<工程根目录>/.runtime/<平台>/default_workspace`（新安装）。
 
 会话每轮结束后自动保存到 `.cache/sessions/…/<id>/`，会话记录自己的 `workspace_id`；
 Agent 的工作区注册表在 `.cache/workspaces/agent.json`。Agent 左侧工作区行悬停可以改名、删除或

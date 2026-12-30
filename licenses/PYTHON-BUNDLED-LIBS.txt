@@ -2,7 +2,7 @@ Third-party components bundled inside the CPython runtime
 =========================================================
 
 This notice covers the Windows build of CPython 3.14.10. Paths are relative
-to the WebUI installation directory. Keep .runtime/python/LICENSE.txt,
+to the WebUI installation directory. Keep .runtime/win/python/LICENSE.txt,
 including the original PSF and third-party terms. The version table uses
 runtime queries where the interpreter exposes them.
 
@@ -88,7 +88,7 @@ Zlib (zlib-ng, 1.3.1 compatible)
        distribution.
 
 bzip2-1.0.6 (libbzip2)
-    The full text ships inside .runtime/python/LICENSE.txt (section "bzip2").
+    The full text ships inside .runtime/win/python/LICENSE.txt (section "bzip2").
 
 0BSD (XZ Utils / liblzma)
     Permission to use, copy, modify, and/or distribute this software for
@@ -119,6 +119,6 @@ Unicode 16.0.0 (unicodedata)
     https://www.unicode.org/license.txt
 
 Microsoft Visual C++ Runtime (vcruntime140.dll, vcruntime140_1.dll)
-    See .runtime/python/LICENSE.txt for the Microsoft Distributable Code
+    See .runtime/win/python/LICENSE.txt for the Microsoft Distributable Code
     conditions and limitations included by the Python distributor.
     https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist

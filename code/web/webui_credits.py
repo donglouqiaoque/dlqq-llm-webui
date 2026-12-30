@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 
+from core import common
+
 WEBUI_LICENSE_FILES = (
     "README", "SOURCE-AVAILABILITY", "APACHE-2.0", "BSD-2-CLAUSE",
     "BSD-3-CLAUSE", "PYTHON-BUNDLED-LIBS", "UNICODE-LICENSE", "QQBOT-NODEJS-MIT",
@@ -38,7 +40,7 @@ def credits(root, component):
     if component not in ("webui", "mcp"):
         raise ValueError("请选择 WebUI 或 MCP")
     root = Path(root).resolve()
-    runtime = root / ".runtime"
+    runtime = common.runtime_dir(root)
     base = runtime if component == "mcp" else root
     missing, files, packages = [], [], []
     version = ""
@@ -52,7 +54,7 @@ def credits(root, component):
             missing.append(jar.relative_to(root).as_posix())
         documents = _mcp_documents(runtime / "licenses")
         if not documents:
-            missing.append(".runtime/licenses/")
+            missing.append((runtime / "licenses").relative_to(root).as_posix() + "/")
     else:
         documents = [root / "licenses" / (name + ".txt") for name in WEBUI_LICENSE_FILES]
         manifest = runtime / "python/licenses/packages.json"
@@ -69,4 +71,5 @@ def credits(root, component):
             files.append({"path": name, "text": _read(path)})
         except (OSError, ValueError):
             missing.append(name)
-    return dict(component=component, version=version, files=files, packages=packages, missing=missing)
+    return dict(component=component, version=version, runtime=runtime.relative_to(root).as_posix(),
+                files=files, packages=packages, missing=missing)

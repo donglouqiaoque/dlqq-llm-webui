@@ -11,7 +11,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from core import cache_layout as layout
+from core import cache_layout as layout, common
 from qq.qq_workspaces import QQWorkspaces
 from storage import session_store
 from storage.migration_transfer import (
@@ -36,10 +36,11 @@ CONFIG = ("api/providers.json", "api/model_overrides.json", "api/ollama_url.txt"
 DETECTION = ("api.json", "mcp.json", "cli.json")
 LOG_TYPES = ("train", "finetune", "env", "server", "chat", "sign", "rag", "cli", "qq", "launcher")
 SID = session_store.SID
-DEFAULT_DIR = Path(".runtime/default_workspace")
-QQ_DIR = Path(".runtime/qqbot")
+LEGACY_DEFAULT_DIR = Path(".runtime/default_workspace")
+LEGACY_QQ_DIR = Path(".runtime/qqbot")
+DEFAULT_DIR = common.runtime_dir(".") / "default_workspace"
 LEGACY_VERSION = re.compile(r"^v?0\.1\.0(?:[-+].*)?$")
-DLQQ_DIRS = (Path(".dlqq"), Path(".runtime/.dlqq"))
+DLQQ_DIRS = (Path(".dlqq"), Path(".runtime/.dlqq"), common.runtime_dir(".") / ".dlqq")
 
 
 def _overlap(a, b):
@@ -168,7 +169,7 @@ def _agent_records(root, data):
 
 
 def _qq_root(root, data):
-    raw = data.get("root") or ".runtime/qqbot"
+    raw = data.get("root") or str(common.runtime_workspace(root, "qqbot"))
     if not isinstance(raw, str):
         raise ValueError("QQ 根工作区路径无效")
     path = (root / raw).absolute()
@@ -177,7 +178,8 @@ def _qq_root(root, data):
             or any(p.casefold() in EXCLUDED for p in
                    (path.relative_to(root).parts if root in path.parents else path.parts))
             or any(_overlap(path, root / name) for name in
-                   (".cache", "code", "web", "model", "res", "properties", "script", DEFAULT_DIR))):
+                   (".cache", "code", "web", "model", "res", "properties", "script",
+                    DEFAULT_DIR, LEGACY_DEFAULT_DIR))):
         raise ValueError(f"QQ 根工作区不能与工程数据目录重叠：{path}")
     return check_path(path)
 
@@ -325,7 +327,8 @@ class Plan:
                         continue
                     item = File(path, self.dst / path.relative_to(self.src))
                     self._add(Unit("dlqq", self.options["dlqq"], [item], folder))
-            self.rows["dlqq"]["note"] = "按原位置迁移 .dlqq 和 .runtime/.dlqq，跳过锁文件。请先退出相关程序。"
+            paths = "、".join(path.as_posix() for path in DLQQ_DIRS)
+            self.rows["dlqq"]["note"] = f"按原位置迁移 {paths}，跳过锁文件。请先退出相关程序。"
         for key in ("model", "res", "properties", "config"):
             if key not in self.rows:
                 continue
@@ -488,13 +491,17 @@ class Plan:
         if self.rows.keys() & {"agent_default", "agent_nondefault", "chat"}:
             source, current = self._registries("agent")
             old, new = _agent_records(self.src, source), _agent_records(self.dst, current)
-            default = self.src / DEFAULT_DIR
-            existing = self.dst / DEFAULT_DIR
+            default = common.runtime_workspace(self.src, "default_workspace")
+            existing = common.runtime_workspace(self.dst, "default_workspace")
+            # 旧版备份可能只保留了工作区注册表和会话，没有实际工作区目录。
+            flat_default = self.src / LEGACY_DEFAULT_DIR
+            if self.legacy or (flat_default in old and not default.exists()):
+                default = flat_default
             default_id = new.get(existing, {}).get("id") or workspace_id(str(existing))
             defaults = {default}
             if self.legacy:
                 # 备份中的绝对路径可能仍指向原安装目录。只用它识别归属，绝不沿旧路径取文件。
-                defaults.update(p for p in old if p == self.src or Path(*p.parts[-2:]) == DEFAULT_DIR)
+                defaults.update(p for p in old if p == self.src or Path(*p.parts[-2:]) == LEGACY_DEFAULT_DIR)
                 self.old_roots.update(p.parent.parent for p in defaults if p != self.src)
             if "agent_default" in self.rows:
                 # 嵌套注册的外部项目也不能作为默认工作区的一部分被迁入或清理。
@@ -526,9 +533,9 @@ class Plan:
             source_root = source
             if self.legacy and isinstance(source.get("root"), str):
                 saved = Path(source["root"])
-                if Path(*saved.parts[-2:]) == QQ_DIR:
+                if Path(*saved.parts[-2:]) == LEGACY_QQ_DIR:
                     self.old_roots.add(saved.parent.parent)
-                    source_root = dict(source, root=str(QQ_DIR))
+                    source_root = dict(source, root=str(LEGACY_QQ_DIR))
             old, new = _qq_root(self.src, source_root), _qq_root(self.dst, current)
             self.qq_map = _qq_sessions(source, old)
             self.qq_existing = _qq_sessions(current, new)

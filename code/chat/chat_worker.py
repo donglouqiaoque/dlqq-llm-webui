@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-r"""对话子进程：由 WebUI 用项目 Python（.runtime\python）启动
+r"""对话子进程：由 WebUI 用当前平台的项目 Python（.runtime/<平台>/python）启动
 ================================================================
 本地字符级模型在这个子进程中加载 torch，父子进程通过 stdin/stdout 的 JSON 行通信。
 API、CLI 和 Ollama 对话交给 WebUI 的 ChatService。

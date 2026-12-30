@@ -20,16 +20,16 @@ MCP Server 的独立许可 / Separate licensing for MCP Server
 --------------------------------------------------------
 MCP 服务器项目单独管理服务器本体及其依赖库的许可证和版权声明。
 请参阅下方的 MCP 服务器仓库。随包版本的许可文件与 dlqq_mcp_server.jar
-同在 .runtime/ 目录下，具体位置如下。
+同在 Windows 发行包的 .runtime/win/ 目录下，具体位置如下。
 
 The MCP Server project manages its own license and the licenses and copyright
 notices of its dependencies separately. See the MCP Server repository and the
 files shipped alongside dlqq_mcp_server.jar for the bundled version.
 
   https://github.com/donglouqiaoque/dlqq-mcp-server-java-server
-  .runtime/LICENSE                   MCP 服务器许可证 / server license
-  .runtime/THIRD-PARTY-NOTICES.txt   第三方版权声明 / third-party notices
-  .runtime/licenses/                 依赖库许可证 / dependency licenses
+  .runtime/win/LICENSE                   MCP 服务器许可证 / server license
+  .runtime/win/THIRD-PARTY-NOTICES.txt   第三方版权声明 / third-party notices
+  .runtime/win/licenses/                 依赖库许可证 / dependency licenses
 
 Design reference (not distributed)
 ----------------------------------
@@ -102,18 +102,27 @@ Bundled Python runtime
 ----------------------
 CPython 3.14.10    PSF-2.0
   Copyright (c) 2001 Python Software Foundation; All Rights Reserved
-  .runtime/python/LICENSE.txt retains the original PSF, historical and
+  .runtime/win/python/LICENSE.txt retains the original PSF, historical and
   incorporated software terms, including Microsoft Distributable Code.
-  A copy is in .runtime/python/licenses/PYTHON-LICENSE.txt.
+  A copy is in .runtime/win/python/licenses/PYTHON-LICENSE.txt.
   The Windows image omits development files, Tcl/Tk, optional examples,
   tests, venv and generated caches. Python source files are unchanged.
   For native components including OpenSSL 3.5.9, libffi, SQLite 3.50.4,
   zlib-ng, Expat, mpdecimal, bzip2, liblzma, zstd and Unicode data see
   licenses/PYTHON-BUNDLED-LIBS.txt and licenses/UNICODE-LICENSE.txt.
 
+Local Linux development (installed separately)
+----------------------------------------------
+CPython 3.14.10    PSF-2.0
+  Copyright (c) 2001 Python Software Foundation; All Rights Reserved
+  .runtime/linux/python/lib/python3.14/LICENSE.txt contains the original
+  license terms. The Linux installation is separate from the Windows release.
+  For the Linux WebUI package inventory and attributions, see packages.json
+  and THIRD-PARTY-NOTICES.txt under .runtime/linux/python/licenses/.
+
 Python distributions
 --------------------
-  .runtime/python/licenses/THIRD-PARTY-NOTICES.txt and packages.json form
+  .runtime/win/python/licenses/THIRD-PARTY-NOTICES.txt and packages.json form
   part of this notice. They list the versions, licenses, file paths, source
   links and attributions of WebUI dependencies. Retain all accompanying
   license files, including the vendored notices for pip and setuptools.
@@ -137,7 +146,7 @@ Python distributions
     Copyright © 1997-2011 by Secret Labs AB
     Copyright © 1995-2011 by Fredrik Lundh and contributors
     Copyright © 2010 by Jeffrey 'Alex' Clark and contributors
-    Retain licenses/pillow/LICENSE under .runtime/python, which includes
+    Retain licenses/pillow/LICENSE under .runtime/win/python, which includes
     the original license texts for codecs and other incorporated libraries.
   packaging 26.4 (Apache-2.0 OR BSD-2-Clause)
     Copyright (c) Donald Stufft and individual contributors.
@@ -148,7 +157,7 @@ Python distributions
   setuptools 78.1.0 (MIT), package author Python Packaging Authority
   certifi 2026.11.20 (MPL-2.0) and meteorjson 3.13.0
   (MPL-2.0 AND (Apache-2.0 OR MIT)) include MPL-covered material.
-    See .runtime/python/licenses/meteorjson/LICENSE-MPL-2.0 and
+    See .runtime/win/python/licenses/meteorjson/LICENSE-MPL-2.0 and
     licenses/SOURCE-AVAILABILITY.txt.
 
 Web frontend

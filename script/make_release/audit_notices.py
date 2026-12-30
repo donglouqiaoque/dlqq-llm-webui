@@ -130,8 +130,9 @@ def web(root, notices, credits):
 
 def audit(root, release):
     sys.path.insert(0, str(root / "code"))
+    from core import common
     from web.webui_credits import WEBUI_LICENSE_FILES, credits
-    runtime = root / ".runtime"
+    runtime = common.runtime_dir(root)
     required = {f"{file}.txt" for file in WEBUI_LICENSE_FILES}
     actual = {p.name for p in (root / "licenses").iterdir()}
     check(actual == required, f"Unexpected WebUI license inventory: {sorted(actual ^ required)}")
@@ -141,12 +142,12 @@ def audit(root, release):
     read(root / "licenses/SOURCE-AVAILABILITY.txt", "certifi", "meteorjson")
     originals = mcp_files(runtime)
     if release:
-        check(originals == mcp_files(Path(__file__).resolve().parents[2] / ".runtime"),
+        check(originals == mcp_files(common.runtime_dir(Path(__file__).resolve().parents[2])),
               "Release MCP notices differ from the original files beside the jar")
     print(f"Checked {len(originals)} original MCP notice files.")
     notices = read(root / "THIRD-PARTY-NOTICES.txt", "dlqq-llm-webui", "SOURCE-AVAILABILITY.txt",
                    "单独管理", "https://github.com/donglouqiaoque/dlqq-mcp-server-java-server",
-                   ".runtime/LICENSE", ".runtime/THIRD-PARTY-NOTICES.txt", ".runtime/licenses/")
+                   ".runtime/win/LICENSE", ".runtime/win/THIRD-PARTY-NOTICES.txt", ".runtime/win/licenses/")
     html = read(root / "web/index.html", 'data-credit="webui"', 'data-credit="mcp"', '/assert/js/system/credits.js')
     ui_html, mcp_html = html.split('id="creditWebui"', 1)[1].split('id="creditMcp"', 1)
     mcp_html = mcp_html.split("</section>", 1)[0]
