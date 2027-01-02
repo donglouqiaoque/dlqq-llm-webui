@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import socket
+import stat
 import subprocess
 import sys
 import threading
@@ -35,6 +36,10 @@ _HTTPD = None
 _SERVER_HOST = "127.0.0.1"
 
 
+class _TrayClosed(Exception):
+    """Linux 托盘关闭写端后，转入 WebUI 的正常退出清理。"""
+
+
 class WebUIServer(ThreadingHTTPServer):
     """WebUI 主端口独占：端口被占用时不要静默复用。"""
 
@@ -45,6 +50,13 @@ class WebUIServer(ThreadingHTTPServer):
     def reopen_requested(self):
         if self.reopen_event is None or _RESTARTING:
             return False
+        if os.name != "nt":
+            try:
+                if not os.read(self.reopen_event, 4096):
+                    raise _TrayClosed
+                return True
+            except BlockingIOError:
+                return False
         import _winapi
         return _winapi.WaitForSingleObject(self.reopen_event, 0) == _winapi.WAIT_OBJECT_0
 
@@ -57,8 +69,11 @@ class WebUIServer(ThreadingHTTPServer):
     def server_close(self):
         super().server_close()
         if self.reopen_event is not None:
-            import _winapi
-            _winapi.CloseHandle(self.reopen_event)
+            if os.name == "nt":
+                import _winapi
+                _winapi.CloseHandle(self.reopen_event)
+            else:
+                os.close(self.reopen_event)
             self.reopen_event = None
 
 
@@ -72,7 +87,7 @@ def _open_browser(url):
 def _launcher_server():
     """接管托盘已经独占绑定的监听套接字。交接出错时禁止另选端口。"""
     global _RESTART_STATE_FILE
-    if os.name != "nt" or os.environ.get("DLQQ_LAUNCHER") != "tray":
+    if os.environ.get("DLQQ_LAUNCHER") != "tray" or (os.name != "nt" and not sys.platform.startswith("linux")):
         return None
     raw_socket = os.environ.pop("DLQQ_LAUNCHER_SOCKET", "")
     raw_event = os.environ.pop("DLQQ_LAUNCHER_REOPEN", "")
@@ -82,12 +97,18 @@ def _launcher_server():
     if not (raw_socket and raw_event and re.fullmatch(r"[0-9a-f]{48}", file_id)):
         raise RuntimeError("启动器传入的监听信息不完整")
 
-    import _winapi
     event = int(raw_event, 16)
+    fd = int(raw_socket, 16)
+    if os.name != "nt" and (min(event, fd) < 3 or event == fd or not stat.S_ISFIFO(os.fstat(event).st_mode)):
+        raise RuntimeError("启动器未提供有效的唤起管道")
     listener = None
     try:
-        os.set_handle_inheritable(event, False)
-        listener = socket.socket(fileno=int(raw_socket, 16))
+        if os.name == "nt":
+            os.set_handle_inheritable(event, False)
+        else:
+            os.set_inheritable(event, False)
+            os.set_blocking(event, False)
+        listener = socket.socket(fileno=fd)
         listener.set_inheritable(False)
         address = listener.getsockname()
         if (listener.family != socket.AF_INET or address[0] != "127.0.0.1"
@@ -103,7 +124,11 @@ def _launcher_server():
     except (OSError, RuntimeError, ValueError, OverflowError):
         if listener is not None:
             listener.close()
-        _winapi.CloseHandle(event)
+        if os.name == "nt":
+            import _winapi
+            _winapi.CloseHandle(event)
+        else:
+            os.close(event)
         raise
 
 
@@ -299,20 +324,29 @@ def main():
     print("=" * 66)
     print("  dlqq-llm WebUI")
     print("=" * 66)
-    print(f"[地址] {url}")
+    linux_tray = os.name != "nt" and httpd.reopen_event is not None
+    if linux_tray:
+        print(f"[地址] http://{a.host}:{port}/")
+    else:
+        print(f"[地址] {url}")
 
     if os.environ.get("DLQQ_LAUNCHER") == "tray":
         print("[注意] 右键托盘图标退出，所有子进程（训练/服务）一起结束")
     else:
         print("[注意] 关掉本窗口 = 退出，所有子进程（训练/服务）一起结束")
-    print("[提示] 关浏览器不影响运行，重新访问上面的地址即可")
+    if linux_tray:
+        print("[提示] 关闭浏览器不影响运行，可从托盘选择「打开 WebUI」")
+    else:
+        print("[提示] 关浏览器不影响运行，重新访问上面的地址即可")
     print("=" * 66, flush=True)
 
     httpd.daemon_threads = True
-    if httpd.reopen_requested() or not a.no_browser:
-        _open_browser(url)
     try:
+        if httpd.reopen_requested() or not a.no_browser:
+            _open_browser(url)
         httpd.serve_forever()
+    except _TrayClosed:
+        print("\n[退出] 托盘已关闭")
     except KeyboardInterrupt:
         print("\n[退出] 收到 Ctrl+C")
     finally:

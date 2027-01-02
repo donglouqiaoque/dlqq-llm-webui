@@ -54,7 +54,8 @@ const loadCredits = (() => {
       panel.querySelector('.credit-runtime').textContent = data.runtime;
       documents(panel.querySelector('.credit-docs'), data.files, data.runtime);
       if (component === 'mcp') {
-        $('#creditMcpVersion').textContent = data.version;
+        $('#creditMcpVersion').textContent = data.bundled === false
+          ? '（此安装包未包含内置 MCP）' : data.version;
       } else {
         packages(panel.querySelector('.credit-python'), data.packages);
         panel.querySelector('.credit-count').textContent = '共 ' + data.packages.length + ' 个包。';

@@ -49,7 +49,7 @@ CLI 子进程通过 `code/providers/cli_logs.py` 建立独立的内存日志。�
    `.py` / `.properties` / `.md` / `.html` / `.js` / `.css` 用 UTF-8 无 BOM；
    Windows 下文本文件统一 CRLF。AI 自己的临时脚本/诊断文件必须放 `.ai_res\script`，
    临时输出放 `.ai_res\temp`；**禁止写入 `.cache`**，`.cache` 只放程序运行时缓存。
-7. **入口/构建脚本位置固定**：源码构建脚本统一放 `script\`（`compile_start\` 编译 C 启动器、
+7. **入口/构建脚本位置固定**：源码构建脚本统一放 `script\`（`compile_start\` 编译 Windows 启动器或生成 Linux 入口、
    `make_runtime\` 重建运行时、`make_release\` 打发行包）；`.runtime\` 只放构建产物和随包运行时。
    不要把 `.bat` / `.ps1` / `.py` 散落到工程根目录或其它目录。
 8. **禁止硬编码本机路径**：文档与注释里的示例只能是通用形式。
@@ -99,6 +99,7 @@ CLI 子进程通过 `code/providers/cli_logs.py` 建立独立的内存日志。�
     不写入随包声明。WebUI 根目录只列自己的依赖，并在版权声明中指明 MCP 由服务器项目单独管理，
     附仓库及同平台 JAR 旁的许可路径。Windows 包为 `.runtime/win/LICENSE`、
     `.runtime/win/THIRD-PARTY-NOTICES.txt` 和 `.runtime/win/licenses/`。
+    Linux 完整包在 `.runtime/linux/` 下保留同名三项，Java 模块许可在 `java/legal/`。
     `.runtime` 保持忽略。版权鸣谢页的 WebUI、MCP 选项卡按组件分别读取。
 23. **解决不了先问用户，不要自行硬做**：遇到平台限制、缺少凭据/权限、需要用户操作服务器或
     仓库，或连续两次尝试仍无法验证结果时，必须立即停下来说明：当前结论、卡在哪里、可选方案、
@@ -114,9 +115,9 @@ CLI 子进程通过 `code/providers/cli_logs.py` 建立独立的内存日志。�
 ```
 除 script\ 的源码构建脚本和 .runtime\ 的构建产物外，其余都在 code\ 与 web\ 里。
 script/                 源码构建脚本
-  compile_start/        compile_start_exe.bat / start.c / start.rc / resource.h / logo.ico / logo.png：编译 .runtime\win\start.exe
+  compile_start/        compile_start_exe.bat 编译 Windows C 启动器，compile_start.sh 用 start.sh.in 生成 Linux 入口，两者共用图标
   make_runtime/         Python 重建、版本约束、许可生成、离线流程测试
-  make_release/         运行时和许可预检、发行脚本与安装模板
+  make_release/         运行时和许可预检、Windows 安装模板、Linux deb 打包和验包
 .env/                   只读上游环境样本（bin\python、bin\java、bin\mingw64、zip）
 .runtime/               本地运行时与构建产物（不进版本库）
   win/                  Windows 运行时
@@ -129,14 +130,18 @@ script/                 源码构建脚本
     default_workspace/  Agent 默认工作区
     qqbot/              QQ 默认根工作区
     mingw64/            编译 start.exe 用的 MinGW-w64（构建产物）
-  linux/                单独安装的 Linux 本地开发运行时
+  linux/                Linux 运行时、启动脚本、图标和可选的内置 MCP
+    start.sh            托盘入口，使用项目 Python 启动 WebUI
+    logo.ico logo.png   站点和托盘图标
   mac/                  macOS 运行时预留目录
-.release/               发行包输出（bin / zip / exe / .iss_files，不进版本库）
+.release/               发行包输出（bin / zip / exe / deb / .iss_files，不进版本库）
 licenses/               随包第三方许可证文本与未随包分发的参考实现许可证
 code/                   Python 后端源码根
   webui.py              启动器入口，加载 web.webui_main
   config/version.json   项目名与版本号
   web/                  本地控制台
+    linux_launcher.py   Linux 桌面实例、端口、日志和后端进程管理
+    linux_tray.py       GTK 对话框、GApplication 和 Ayatana 托盘菜单
     webui_main.py       端口绑定、HTTP 服务、重启和退出清理
     webui_server.py     HTTP Handler 与 API/SSE 路由
     webui_state.py      入口路径、共享锁、状态和 SSE Hub
@@ -261,6 +266,10 @@ licenses/               WebUI 依赖的许可证和源码说明
 ## 三、启动链路与进程模型
 
 ```
+script/compile_start/compile_start.sh       ← 生成 .runtime/linux/start.sh 和图标
+  └─ .runtime/linux/start.sh
+       └─ .runtime/linux/python/bin/python3 -s -P code/webui.py
+
 script\compile_start\compile_start_exe.bat   ← 构建 .runtime\win\start.exe
   └─ .runtime\win\start.exe（发行包为根目录的 start.exe）
        └─ .runtime\win\python\python.exe code\webui.py    ← 前台运行，加载随包依赖，torch 留给训练和推理子进程
@@ -275,18 +284,43 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\win\start.exe
 - **入口构建**：`start.exe` 是 C 启动器，负责定位项目根目录、启动内置 Python 并转发命令行参数；
   Windows 源码包首次使用或从平铺运行时升级时，运行 `script\compile_start\compile_start_exe.bat`。
   旧启动器内嵌原路径，发行脚本用 `-SkipBuild` 时会检查这一点。发行包已自带可执行入口。
-- **没有面向用户的 CLI**：文档不介绍命令行用法；`--config` / `--parent-pid` / `--events` 等
-  参数是 WebUI 与子进程之间的**内部协议**，不承诺兼容。
+- **Linux 入口**。`bash script/compile_start/compile_start.sh` 从模板生成可执行脚本并复制两个图标。
+  `--check` 只读核对文件内容和启动脚本、项目 Python 的执行权限。生成和核对都不安装依赖或启动 WebUI。
+  `script/compile_start/check_linux_start.py` 在临时工程中测试生成器和入口。加 `--desktop` 可在
+  当前图形会话用探针验证真实托盘、重复启动、重启和退出，不运行 WebUI 或 MCP。
+  `start.sh` 定位工程根目录，清除外部 Python 路径和遗留托盘变量。默认脱离终端，Debian 桌面入口
+  使用 `Terminal=false`，依赖系统 `libayatana-appindicator3-1`、GTK 3 和 GIO。仅显式指定
+  `--foreground` 时保留前台调试及 `Ctrl+C`，退出码 75 时沿用原参数和 `restart-state.json`。
+- **Linux 托盘**。GApplication 按用户和工程根目录的设备号、inode 区分实例。重复启动和「打开 WebUI」
+  通过管道通知已有后端，地址与 token 由后端自行处理。托盘连接面板后启动后端，日志写入
+  `.cache/logs/launcher/launcher-<实例标识>.log`，启动地址省略 token。退出或托盘进程消失时，
+  后端通过管道 EOF 进入正常清理。关闭浏览器标签不退出。图标、菜单和弹窗尺寸由桌面控制。
+- **内部协议**。文档只说明平台启动入口。`--config` / `--parent-pid` / `--events` 等
+  参数只供 WebUI 与子进程通信，不作为面向用户的 CLI，也不承诺兼容。
 - **平台目录**。通过 `common.runtime_dir(root)` 根据 `sys.platform` 选择 `.runtime/win`、
   `.runtime/linux` 或 `.runtime/mac`。Python、Java、MCP、图标和清单都从对应目录读取。
   WebUI 和子进程使用项目解释器。Windows 用 `python/python.exe`，Linux 和 macOS 用
-  `python/bin/python3`。目前仅随包提供 Windows 运行时和构建脚本。`common.resolve_python()`
+  `python/bin/python3`。Windows 安装包和 Linux Debian 包各带本平台的运行时。`common.resolve_python()`
   忽略 `python=`，禁止回退到 PATH 或其他平台。只有 Windows 缺失时提示运行
   `script\make_runtime\make_runtime_env.ps1`。
 - **Linux 本地开发环境**。以单独安装的 CPython 3.14.10（PSF-2.0）为例，许可证在
   `.runtime/linux/python/lib/python3.14/LICENSE.txt`。核对 `python/VERSION.txt` 与解释器及已安装包版本。
   `python/licenses/runtime-constraints.txt` 用于环境页安装，`packages.json` 和
   `THIRD-PARTY-NOTICES.txt` 记录本平台的 WebUI 依赖，排除仅用于训练和微调的包。
+- **Linux 发行**。`bash script/make_release/make_release_env.sh` 在本机打包 amd64 或 arm64，
+  输出到 `.release/<project_name>-<version>/deb/`。默认要求内置 MCP、同版许可和 JDK 25，
+  用 `jlink` 生成 Java 运行时。缺失即报错。仅 `--without-mcp` 省略内置 MCP、Java、Bleak 和 dbus-fast。
+  WebUI 托盘独立使用系统库。内置 MCP 的 Linux 托盘与蓝牙后端共用随包 Python 和 dbus-fast。
+  完整包比对 MCP JAR 并使用 Java `--dry-run` 验证入口。若 JAR 包含 `py/linux_tray.py`，
+  在离线验包时检查该模块和 D-Bus 依赖，不启动服务器或连接桌面。
+  `--audit-only` 只读预检，`--skip-build` 复用已核对的入口。Linux 约束排除 WinRT，完整包再合并
+  `constraints-linux.txt`。只修改 CPython 发行副本的备用前缀和构建路径，按 RECORD 选择依赖。
+  `dpkg-shlibdeps` 计算系统依赖。`check_deb.py` 解包复检、离线测试和验证个人目录初始化后才发布产物。
+- **Debian 个人目录**。`/usr/bin/dlw` 使用 `/opt/dlw/.runtime/linux/deb_launch.py`，程序根为 `/opt/dlw`。
+  个人根为 `$XDG_DATA_HOME/dlw`（默认 `~/.local/share/dlw`）。`dlw --check` 初始化该目录后退出。
+  `common.find_root()` 通过个人虚拟环境识别可写根，`common.resource_root()` 定位安装资源。
+  `.cache/`、`properties/`、`model/`、`res/`、`.runtime/linux/default_workspace/` 和 `qqbot/`
+  保持工程相对布局。升级不覆盖已有配置和示例目录，不迁移源码工程数据。
 - **工作区**。新工作区位于当前平台目录。若对应目录不存在而旧版平铺工作区存在，
   `common.runtime_workspace()` 沿用旧目录。自定义路径保持不变。WebUI 在启动 MCP 前创建默认工作区。
 - **依赖安装**。`script\make_runtime\requirements.txt` 定义 LangChain、LangGraph、Pydantic、Tenacity、
@@ -333,21 +367,26 @@ script\compile_start\compile_start_exe.bat   ← 构建 .runtime\win\start.exe
 - **界面主题**：右上角「主题」下拉框支持跟随系统 / 深色 / 浅色，默认跟随系统；
   首次绘制由 `index.html` 头部内联脚本设置，选择结果保存在 `localStorage` 的
   `dlqq-theme`，xterm 配色随主题同步。
+- **Linux 布局**。`index.html` 按浏览器平台标记 `html[data-desktop="linux"]`，排除 Android。
+  `css/base/linux.css` 在 `theme.css` 前加载，仅在该标记下按窗口宽度适配系统字体、导航、侧栏和表单。
+  禁止重复应用设备缩放比例。保留 Windows 原有样式和尺寸。
 - **单例**按 Windows 登录会话内的 EXE 文件身份（卷序列号和文件 ID）区分。
   同一文件的快捷方式和硬链接唤起同一实例，独立副本即使版本相同也独立运行。
   托盘和重复启动通过该文件的命名事件通知后端打开自己的带 token 地址。禁止按窗口类、
   版本或固定端口查找其他实例。共用项目目录时，项目数据仍然共享。
-- **生命周期**由托盘管理。右键托盘图标选择「退出」会结束 WebUI 及其子进程。
+- **Windows 生命周期**由托盘管理。右键托盘图标选择「退出」会结束 WebUI 及其子进程。
   关闭浏览器标签后训练照常运行。启动输出写入 `.cache\logs\launcher\launcher-<文件标识>.log`。
-- **迁移后重启**时，Python 在 `.cache\runtime\restart-state-<文件标识>.json` 中暂存地址和 token，
-  停止子进程和 HTTP 服务后以退出码 75 退出。托盘保留监听套接字和唤起事件，交给新 Python 进程。
+- **迁移后重启**时，Windows 和 Linux 托盘模式下的 Python 在 `.cache/runtime/restart-state-<实例标识>.json` 中暂存地址和 token，
+  停止子进程和 HTTP 服务后以退出码 75 退出。托盘保留监听套接字和唤起事件（Linux 为管道），交给新 Python 进程。
   直接运行 `python code\webui.py` 时沿用 `restart-state.json`，由 Python 拉起脱离父进程的新实例。
   前端收到 `restarting=true` 后锁定页面，提示刷新或重新打开浏览器。
 - **看门狗**：子进程按 `--parent-pid` 每 3 秒用 `ctypes` `WaitForSingleObject` 检查父进程句柄，
   父进程一消失就 `os._exit(1)`（防 webui 被强杀留下孤儿）。
 - **Job Object**：子进程还会加入一个 `KILL_ON_JOB_CLOSE` 的 Job，WebUI 进程一消失，内核
   直接杀掉 job 里的全部进程；托盘进程被强制结束时也能兜住，不依赖看门狗轮询。
-- **端口**默认为 `127.0.0.1:49134`，也可通过 `--port` 指定。先判断单例，新实例在创建托盘、
+- **端口**默认为 `127.0.0.1:49134`，也可通过 `--port` 指定。Linux 托盘先判断单例，独占监听后
+  将套接字传给后端。只开 `SO_REUSEADDR` 以允许退出后立即重开，禁用 `SO_REUSEPORT`。
+  冲突时用 GTK 弹窗询问，前台调试模式才在终端询问。Windows 先判断单例，新实例在创建托盘、
   日志和 Python 进程之前必须用 `SO_EXCLUSIVEADDRUSE` 绑定并监听。端口冲突时显示置顶输入框，
   仅接受 1 到 65535 之间可绑定的端口。禁止自动换端口。取消、关闭或留空回车直接退出。
   Python 继承已绑定的套接字，禁止释放后重新抢占。直接运行 Python 时先绑定，再升级缓存和连接 MCP。
@@ -719,6 +758,10 @@ QQ 的 `tools` 请求字段使用 MCP 原始工具名。Agent 按服务器投影
 
 **MCP / Agent** 使用 `tools/mcp_client.py` 连接 STDIO（逐行 JSON）或 Streamable HTTP。
 默认启用 `dlqq-mcp-stdio`，用随包 Java 和 `-json` 启动子进程。`dlqq-mcp-http` 默认禁用。
+Debian 完整包的主 JAR、Java、`libs/` 和许可始终在 `/opt/dlw/.runtime/linux/`。内置 STDIO
+和复制的 HTTP 命令通过 `DLQQ_MCP_DATA_ROOT` 传入个人根下 `.runtime/linux` 的绝对路径，
+供服务端定位 `.dlqq/` 和默认工作区。自定义命令不注入变量。`--without-mcp` 仅禁用内置 STDIO
+预设并隐藏内置服务命令，保留外部服务。版权鸣谢页说明本包未包含内置 MCP。
 全局 `enabled` 控制连接生命周期。禁用后关闭客户端、停止重连、屏蔽旧检测结果和会话快照中的工具。
 对话、Agent、QQ、权限查询只使用全局已启用的服务器。权限查询按 STDIO、HTTP 的顺序选择预设。
 Agent 会话级开关只控制该会话使用哪些工具，暂时全局禁用时保留会话的勾选。

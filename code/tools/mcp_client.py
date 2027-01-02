@@ -168,7 +168,8 @@ class StdioMCPClient(MCPClient):
         command = mcp_builtin.expand_runtime(str(self.config.get("command") or "").strip(), root)
         if not command:
             raise MCPError("STDIO 缺少 command")
-        args = [mcp_builtin.expand_runtime(arg, root) for arg in _split_args(self.config.get("args"))]
+        raw_args = _split_args(self.config.get("args"))
+        args = [mcp_builtin.expand_runtime(arg, root) for arg in raw_args]
         cwd = mcp_builtin.expand_runtime(str(self.config.get("cwd") or "").strip(), root) or None
         kwargs = {
             "cwd": cwd,
@@ -182,6 +183,11 @@ class StdioMCPClient(MCPClient):
         }
         if os.name == "nt":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        data = mcp_builtin.data_root(root)
+        if (data is not None and self.config.get("id") == mcp_builtin.SERVER_ID
+                and self.config.get("command") == mcp_builtin.java_command()
+                and ("-jar", mcp_builtin.JAR) in zip(raw_args, raw_args[1:])):
+            kwargs["env"] = dict(os.environ, DLQQ_MCP_DATA_ROOT=str(data))
         try:
             self.proc = subprocess.Popen([command] + args, **kwargs)
         except OSError as e:

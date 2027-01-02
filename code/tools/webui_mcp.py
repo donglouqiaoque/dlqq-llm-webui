@@ -74,6 +74,8 @@ def _normalize_mcp_server(item, fallback_id=""):
         out.update(command=command,
                    args=str(item.get("args") or "").strip(),
                    cwd=str(item.get("cwd") or "").strip())
+        if mcp_builtin.unavailable(out):
+            out["enabled"] = False
     else:
         out["url"] = mcp_client.http_url(item)
         if server_id in BUILTIN_MCP_IDS:
@@ -150,6 +152,8 @@ def set_mcp_enabled(sid, enabled):
         target = next((s for s in servers if s["id"] == sid), None)
         if not target:
             raise ValueError("MCP 服务器不存在")
+        if enabled and mcp_builtin.unavailable(target):
+            raise ValueError("此安装包不含内置 MCP，请配置外部服务或安装完整包")
         target["enabled"] = enabled
         _write_mcp_servers(servers)
     mcp_reconcile()

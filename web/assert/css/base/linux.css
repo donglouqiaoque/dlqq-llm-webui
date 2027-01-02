@@ -1,0 +1,44 @@
+/* 桌面缩放由浏览器处理。断点使用当前窗口的 CSS 像素，避免重复应用设备比例。 */
+html[data-desktop="linux"] body {
+  font-family:system-ui, "Noto Sans CJK SC", "Source Han Sans SC", sans-serif;
+}
+html[data-desktop="linux"] :is(header, nav) { flex-shrink:0; }
+html[data-desktop="linux"] header .brand { flex:none; }
+html[data-desktop="linux"] nav button { padding-inline:clamp(6px, 3.125vw - 20px, 14px); }
+
+/* 把保存的侧栏宽度限制在当前窗口内，仍给消息和输入区留出空间。 */
+html[data-desktop="linux"] .chatside { max-width:min(45%, max(170px, 100% - 370px)); }
+html[data-desktop="linux"] .composerbar :is(.sendbtn, .composer-expand) { flex:none; }
+html[data-desktop="linux"] #qqConfigPane :is(label, button) { white-space:nowrap; }
+html[data-desktop="linux"] #qqConfigPane input { min-width:0; }
+html[data-desktop="linux"] #qqConfigPane .row:first-child { flex-wrap:wrap; }
+html[data-desktop="linux"] #qqConfigPane .row:has(#qqAppIdEnv) {
+  display:grid;
+  grid-template-columns:max-content minmax(0, 16em) max-content minmax(0, 16em) max-content;
+}
+html[data-desktop="linux"] #envTorchSub { width:9em; min-width:0; }
+html[data-desktop="linux"] :is(#env, #mcp, #ragConfigPane) { overflow-y:auto; }
+html[data-desktop="linux"] :is(#env, #mcp) .envfields { flex:none; }
+html[data-desktop="linux"] #envLog.xterm-log { flex:1 0 9rem; }
+html[data-desktop="linux"] #mcpTools { flex:1 0 8rem; }
+html[data-desktop="linux"] #ragConfigPane > .ragpanels { flex:1 0 19rem; }
+html[data-desktop="linux"] .ragconfig .envfield input { min-width:0; }
+
+@media (min-width:901px) and (max-width:1120px) {
+  html[data-desktop="linux"] .ragconfig {
+    grid-template-columns:minmax(0, 1fr) 6rem minmax(0, 1.15fr) 7rem 7rem;
+  }
+}
+@media (max-width:840px) {
+  html[data-desktop="linux"] #qqConfigPane .row:has(#qqAppIdEnv) {
+    grid-template-columns:max-content minmax(0, 1fr);
+  }
+  html[data-desktop="linux"] #btnQqSave { grid-column:2; justify-self:start; }
+  html[data-desktop="linux"] .cfgmeta { flex-basis:42%; overflow-wrap:anywhere; }
+  html[data-desktop="linux"] .cfgrow .ctl > :is(select, input) { min-width:0; }
+}
+@media (max-width:760px) {
+  html[data-desktop="linux"] #ragConfigPane { overflow:visible; }
+  html[data-desktop="linux"] #ragConfigPane > .ragpanels { flex:none; }
+  html[data-desktop="linux"] .ragpanel { min-height:19rem; }
+}

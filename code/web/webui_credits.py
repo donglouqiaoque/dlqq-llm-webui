@@ -39,12 +39,15 @@ def _mcp_documents(directory):
 def credits(root, component):
     if component not in ("webui", "mcp"):
         raise ValueError("请选择 WebUI 或 MCP")
-    root = Path(root).resolve()
+    root = common.resource_root(Path(root).resolve())
     runtime = common.runtime_dir(root)
     base = runtime if component == "mcp" else root
     missing, files, packages = [], [], []
     version = ""
     if component == "mcp":
+        if common.DEB_WITHOUT_MCP:
+            return dict(component=component, version="", bundled=False,
+                        runtime=runtime.relative_to(root).as_posix(), files=[], packages=[], missing=[])
         jar = runtime / "dlqq_mcp_server.jar"
         try:
             if jar.resolve() != jar:

@@ -1,0 +1,3 @@
+# Linux-only dependencies in addition to the common pins in constraints.txt.
+# MCP Bluetooth backend and Linux tray. Copyright (c) 2022 Bluetooth Devices Authors.
+dbus-fast==5.2.0  # MIT

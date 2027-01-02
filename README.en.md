@@ -53,9 +53,9 @@ Train builds a character vocabulary from the training split and initializes `GPT
 
 ## Quick start
 
-Each platform has its own runtime directory. Windows uses `.runtime/win/`, local Linux development
-uses `.runtime/linux/`, and `.runtime/mac/` is reserved for macOS. The project currently ships a
-runtime and build scripts for Windows only. For a separate Linux installation, see
+Each platform has its own runtime directory. Windows uses `.runtime/win/`, Linux uses
+`.runtime/linux/`, and `.runtime/mac/` is reserved for macOS. The Windows installer and Linux
+Debian package each include their own runtime. For a Linux source checkout, see
 [Checking a Linux runtime](#checking-a-linux-runtime).
 
 On Windows, first run `script\compile_start\compile_start_exe.bat` in a source checkout
@@ -71,6 +71,49 @@ Double-clicking the same executable again opens that instance's current URL. Sep
 run on different ports even when their versions match. Hover over a tray icon to see its port and
 launcher path. Copies in one project directory share project data. Use separate directories for
 independent data.
+
+**Linux Debian package.** Open the `.deb` that matches your architecture and system libraries
+in your system package installer. Open **DLQQ LLM WebUI** from the application menu. The app
+runs in the system tray and opens your default browser without a terminal. Tasks keep running
+when you close the tab. Click the application icon again or choose **打开 WebUI** (Open WebUI)
+in the tray to reopen the same instance. The tray also opens the log or the data directory.
+Choose **退出** (Exit) to stop the WebUI and its children. The directory is your user directory
+for the package and the project root for a source launch. Startup logs are in `.cache/logs/launcher/` there.
+With built-in STDIO MCP enabled, tray-capable server builds also provide a separate icon
+for opening the MCP console.
+`dlw --check` initializes the user directory and prints its path without starting a service.
+
+The application lives in `/opt/dlw`. User data defaults to `~/.local/share/dlw` or uses
+`$XDG_DATA_HOME/dlw` when `XDG_DATA_HOME` is absolute. The user directory retains the relative
+paths `.cache/`, `properties/`, `model/`, `res/` and `.runtime/linux/`. The latter holds the
+default Agent and QQ workspaces in `default_workspace/` and `qqbot/`. The launcher seeds only
+missing configuration, demo model and demo corpus directories. Upgrades and removal preserve
+user data. Files in a source checkout stay where they are.
+
+**Linux source checkout.** Run the generator from the project root before first use and
+after updating the launcher template or icons.
+
+```bash
+bash script/compile_start/compile_start.sh
+```
+
+The generator places an executable `start.sh`, `logo.ico` and `logo.png` in `.runtime/linux/`
+without installing dependencies. Both `.runtime/` and `.runtime/linux/` must be real directories.
+You can create a symbolic link to `start.sh` elsewhere.
+Add `--check` to verify the launcher and icon contents and the
+execute permissions on the launcher and project Python. This check runs without writing files,
+checking packages or starting services.
+Once the project Python has the WebUI dependencies from `script/make_runtime/requirements.txt`,
+run `./.runtime/linux/start.sh` from the project root. Both launchers detach from the terminal
+and use the tray by default. The default address is `127.0.0.1:49134`. You can relaunch on the
+same port immediately after exiting from the tray. If another program is using that port,
+a dialog lets you enter a free port or cancel. The launcher never switches ports automatically.
+For debugging or headless use, pass `--foreground` to `dlw` or `start.sh` and press `Ctrl+C` to quit.
+
+Linux desktop mode uses system GTK 3, GIO and Ayatana AppIndicator (Debian package
+`libayatana-appindicator3-1`). The panel controls tray icon sizing and menu fonts. On Linux
+desktops the WebUI adapts tab spacing, sidebars and forms to the available browser width,
+respecting system and browser scaling. Windows keeps its existing layout and proportions.
 
 The WebUI has sixteen tabs.
 
@@ -98,8 +141,7 @@ The WebUI has sixteen tabs.
 > The tray menu also opens the WebUI, the current instance's startup log and the install folder.
 > Each executable has its own log in `.cache\logs\launcher\`.
 
-The command line is no longer a user entry point; `--config` / `--parent-pid` are an internal
-protocol between the WebUI and its child processes.
+The WebUI uses `--config` and `--parent-pid` internally to communicate with its child processes.
 
 ## Requirements
 
@@ -120,7 +162,7 @@ On Windows, the WebUI, training, chat, bridge and signature tools use the bundle
 
 ### First-time training dependencies
 
-1. Double-click `.runtime\win\start.exe` (or `start.exe` at the root of a release).
+1. Open the WebUI using the [Quick start](#quick-start) instructions for your platform.
 2. Open the **Environment** tab;
 3. Press **Detect environment** next to Project Python: it detects the chip type and the
    accelerator exposed by the installed torch (NVIDIA CUDA, AMD ROCm, Apple MPS, Intel XPU,
@@ -203,6 +245,8 @@ Custom workspace paths stay unchanged. Existing `.runtime/default_workspace` and
 
 ### Building the release package
 
+#### Windows
+
 ```text
 script\make_release\make_release_env.ps1
 ```
@@ -251,9 +295,51 @@ design/protocol references (DSH and the QQ official Node.js SDK), are in
 Add `-NoPause` or `-Ai` for automation. When packaging an existing launcher with `-SkipBuild`,
 the script rejects launchers that still point to the old interpreter path.
 
+#### Linux Debian package
+
+Build on the target Linux architecture (amd64 or arm64) with Bash, coreutils, diffutils, dpkg,
+dpkg-dev, binutils and desktop-file-utils. [Check the project Python and notices](#checking-a-linux-runtime)
+and run the following command from the project root.
+
+```bash
+bash script/make_release/make_release_env.sh
+```
+
+The default full build requires Microsoft Build of OpenJDK 25 with `jlink` and `jmods`,
+`dlqq_mcp_server.jar`, `libs/`, `LICENSE`, `THIRD-PARTY-NOTICES.txt` and `licenses/` under
+`.runtime/linux/`. The server must support `DLQQ_MCP_DATA_ROOT` as described below. The build
+uses `jlink` to create a reduced Java runtime and keeps `java/legal/` and the original server
+notices. Missing inputs stop the build with an error. To use only the WebUI and external MCP
+servers, run the following command.
+
+```bash
+bash script/make_release/make_release_env.sh --without-mcp
+```
+
+- `--without-mcp` omits the server, Java, Bleak and dbus-fast. Bleak supports Bluetooth.
+  The MCP Linux tray also uses dbus-fast. The WebUI tray is available in both packages.
+  Both variants share a package name. The full build upgrades the `~nomcp1` build of the same version.
+- Add `--audit-only` to either command for read-only checks of the existing launcher, dependencies,
+  licenses, demo model signature and offline workflows. A build regenerates the launcher and icons
+  by default. Use `--skip-build` to validate and reuse them.
+- Output goes to `.release/<project_name>-<version>/deb/`. Before publishing, set `DEB_MAINTAINER`
+  to a real `Name <email>` in place of the default `鸫楼桥鹊 <noreply@localhost>`.
+  `dpkg-shlibdeps` derives dependencies from the binaries. Prepare the runtime and build on the
+  oldest system you plan to support. Check compatibility with `dpkg-deb -f filename.deb Depends`.
+- The build trims its copy of CPython, relocates its fallback prefix and build paths and selects
+  package files from `RECORD`. It excludes local training packages, caches and personal workspaces.
+  For a full build it compares the MCP JAR with the build input and checks the entry point with
+  the bundled Java runtime. If the JAR includes a Linux tray module, the build checks that module
+  and its D-Bus dependencies with the CPython interpreter shared by the WebUI and built-in MCP.
+  It extracts the result in a temporary directory, checks dependencies, licenses and offline workflows
+  and runs user initialization twice. It replaces an existing package only after verification succeeds.
+  Packaging does not install software or start services.
+
 ### Which Python is used
 
-The platform determines the interpreter path. Linux and macOS require a separate native runtime in the corresponding directory.
+The platform determines the interpreter path. Linux source checkouts and macOS need a separate native runtime.
+The Debian launcher creates a per-user virtual environment based on the bundled CPython. Training
+dependencies installed from the Environment tab go into this user environment.
 
 ```text
 Windows  .runtime/win/python/python.exe
@@ -272,9 +358,10 @@ macOS    .runtime/mac/python/bin/python3
 
 For Linux x86-64 development, place native CPython in `.runtime/linux/python/` and Microsoft Build
 of OpenJDK 25 in `.runtime/linux/java/`. The executable paths are `python/bin/python3` and
-`java/bin/java`. Keep the matching MCP server's `dlqq_mcp_server.jar`, `libs/`, `LICENSE`,
-`THIRD-PARTY-NOTICES.txt` and `licenses/` alongside `java/`, together with the site icons
-`logo.ico` and `logo.png`.
+`java/bin/java`. For the built-in MCP server, keep the matching `dlqq_mcp_server.jar`, `libs/`,
+`LICENSE`, `THIRD-PARTY-NOTICES.txt` and `licenses/` alongside `java/`.
+Generate the launcher and site icons as described in [Quick start](#quick-start).
+Run `bash script/compile_start/compile_start.sh --check` to verify them separately.
 
 For a local CPython 3.14.10 installation (PSF-2.0), the license is at
 `.runtime/linux/python/lib/python3.14/LICENSE.txt`. The `python/VERSION.txt` file lists the
@@ -950,7 +1037,7 @@ moving them. Target backups cannot restore deleted source files.
 ## Directory layout
 ```
 script\                 source build scripts (launcher, runtime, release)
-  compile_start\        builds .runtime\win\start.exe (C launcher + icon)
+  compile_start\        build the Windows launcher or generate the Linux script and copy icons
   make_runtime\         rebuild Python, pin dependencies, generate notices and test workflows offline
   make_release\         release checks, runtime trimming, packaging scripts and installer template
 .env\                   read-only upstream environment samples (bin\python, bin\java, bin\mingw64, zip)
@@ -964,10 +1051,12 @@ script\                 source build scripts (launcher, runtime, release)
     mingw64\            Windows launcher toolchain
     default_workspace\  default Agent workspace
     qqbot\              default QQ workspace root
-  linux\                separately installed runtime for local Linux development
+  linux\                Linux runtime, launcher and icons, plus built-in MCP in the full package
+    start.sh            tray launcher, runs the WebUI with project Python
+    logo.ico logo.png   site and tray icons
   mac\                  reserved for the macOS runtime
 licenses\               bundled third-party license texts and licenses of non-distributed reference implementations
-.release\               release output (bin / zip / exe / .iss_files, not in git)
+.release\               release output (bin / zip / exe / deb / .iss_files, not in git)
 code\                   Python backend organized by feature
   webui.py              WebUI entry point used by the launcher
   config\version.json   Project name and version
@@ -1024,6 +1113,10 @@ licenses\               WebUI dependency licenses and source information
 ## FAQ
 
 **Q: Double-clicking shows no window and no tray icon.**
+
+On Linux, check for a port dialog and make sure the panel supports AppIndicator. In GNOME,
+check that the AppIndicator extension is enabled in Extensions. If the launcher cannot connect
+to the tray at startup, it displays an error and exits before starting the backend.
 
 `start.exe` runs in the notification area without a console window. Check for the always-on-top
 port dialog first, then check the notification area. While waiting for a port, the launcher has
@@ -1135,7 +1228,7 @@ The **MCP** tab includes two independent dlqq-mcp presets for JSON tool results.
 
 | Name | Transport | Default | Connection |
 |---|---|---|---|
-| `dlqq-mcp` | STDIO | Enabled | WebUI runs `dlqq_mcp_server.jar -json` with bundled Java and stops the child when disabled |
+| `dlqq-mcp` | STDIO | Enabled except in the Debian package without built-in MCP | WebUI runs `dlqq_mcp_server.jar -json` with bundled Java and stops the child when disabled |
 | `dlqq-mcp-http` | HTTP | Disabled | Connects to the external service at `http://127.0.0.1:49129/mcp` and disconnects only the client when disabled |
 
 The switch next to the server selector takes effect immediately for a saved configuration and
@@ -1146,9 +1239,16 @@ both presets are enabled, workspace permission queries prefer STDIO. The STDIO p
 The built-in preset selects `java/bin/java.exe` or `java/bin/java` for that platform and
 preserves custom commands and the enabled state.
 
+The full Debian package keeps the main JAR, `libs/`, Java and licenses in `/opt/dlw/.runtime/linux/`.
+The STDIO child and the HTTP command from **Copy launch command** set `DLQQ_MCP_DATA_ROOT` to the
+absolute path of `.runtime/linux` under the user directory. Servers supporting the variable store
+`.dlqq/` and the default `default_workspace/` there. Explicit workspace settings take precedence.
+The `--without-mcp` build disables the bundled STDIO preset and hides the bundled server command.
+External servers remain available.
+
 To use HTTP, select `dlqq-mcp-http`. For an existing server, enter its URL, save and enable it.
 To run the bundled server separately at the default address, select **Copy launch command**
-and run the following command in PowerShell from the WebUI root.
+and run it in a terminal. This Windows example uses PowerShell from the WebUI root.
 
 ```powershell
 .\.runtime\win\java\bin\java.exe "-Dfile.encoding=UTF-8" -jar .\.runtime\win\dlqq_mcp_server.jar --transport http --host 127.0.0.1 --port 49129 --path /mcp -json

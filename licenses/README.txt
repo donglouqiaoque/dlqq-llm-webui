@@ -18,9 +18,10 @@ QQBOT-NODEJS-MIT.txt     Tencent QQ bot SDK, protocol reference only
 Additional notices
 ------------------
 
-- The interpreter and its incorporated components retain ../.runtime/win/python/LICENSE.txt.
-- ../.runtime/win/python/licenses/packages.json and THIRD-PARTY-NOTICES.txt in
-  that directory index the WebUI Python packages and their copyright and
+- The interpreter license is ../.runtime/win/python/LICENSE.txt on Windows
+  and ../.runtime/linux/python/lib/python3.14/LICENSE.txt on Linux.
+- Under ../.runtime/win/python/licenses/ or ../.runtime/linux/python/licenses/,
+  packages.json and THIRD-PARTY-NOTICES.txt index WebUI packages, copyright and
   license files. These include vendored notices for pip and setuptools.
 - Each frontend library retains its own licenses under ../web/libs/.
   The unmodified KaTeX fonts retain ../web/libs/katex/fonts/OFL.txt.

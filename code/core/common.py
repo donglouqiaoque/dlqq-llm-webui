@@ -18,10 +18,28 @@ import time
 import traceback
 
 ROOT_MARKER = os.path.join("code", "webui.py")
+# Debian 包把只读资源留在安装目录。源码运行时不启用这套目录映射。
+_SOURCE = Path(__file__).resolve().parents[2]
+_DEB = sys.platform.startswith("linux") and (_SOURCE / ".runtime/linux/deb_launch.py").is_file()
+DEB_WITHOUT_MCP = _DEB and (_SOURCE / ".runtime/linux/without-mcp").is_file()
+
+
+def resource_root(root):
+    """只对指向本安装包的用户目录使用包内原件，许可读取仍拒绝外部链接。"""
+    root = Path(root)
+    if _DEB and (root / "code").resolve() == _SOURCE / "code":
+        return _SOURCE
+    return root
 
 
 def find_root(start=None):
     """以启动器使用的 WebUI 入口定位工程根，避免依赖某个业务模块的目录。"""
+    if _DEB and start is None and sys.prefix != sys.base_prefix:
+        # 子进程可能已解析 code 软链接。通过同一虚拟环境找回用户的可写工程。
+        prefix = Path(sys.prefix)
+        user = prefix.parent.parent.parent
+        if prefix == user / ".runtime/linux/python" and resource_root(user) == _SOURCE:
+            return str(user)
     cur = os.path.abspath(start or os.path.dirname(os.path.abspath(__file__)))
     for _ in range(8):
         if os.path.isfile(os.path.join(cur, ROOT_MARKER)):

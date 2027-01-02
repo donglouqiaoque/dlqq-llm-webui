@@ -6,6 +6,10 @@
 <meta name="color-scheme" content="dark light">
 <script>
 (function () {
+  var platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+  if (/^Linux\b/i.test(platform) && !/Android/i.test(navigator.userAgent)) {
+    document.documentElement.dataset.desktop = 'linux';
+  }
   var mode = 'system';
   try { mode = localStorage.getItem('dlqq-theme') || 'system'; } catch (e) {}
   if (mode !== 'system' && mode !== 'dark' && mode !== 'light') mode = 'system';
@@ -40,6 +44,7 @@
 <link rel="stylesheet" href="/assert/css/base/status.css">
 <link rel="stylesheet" href="/assert/css/conversation/responsive.css">
 <link rel="stylesheet" href="/assert/css/pages/migration.css">
+<link rel="stylesheet" href="/assert/css/base/linux.css">
 <link rel="stylesheet" href="/assert/css/base/theme.css">
 </head>
 <body>
@@ -1291,7 +1296,7 @@ SOFTWARE.</pre>
         <tr><td>CPython（Windows 随包）</td><td>3.14.10</td><td>PSF-2.0</td>
             <td>Copyright (c) 2001 Python Software Foundation; All Rights Reserved
               <code>.runtime/win/python/LICENSE.txt</code></td></tr>
-        <tr><td>CPython（Linux 本地开发，单独安装）</td><td>3.14.10</td><td>PSF-2.0</td>
+        <tr><td>CPython（Linux 源码环境与 Debian 安装包）</td><td>3.14.10</td><td>PSF-2.0</td>
             <td>Copyright (c) 2001 Python Software Foundation; All Rights Reserved
               <code>.runtime/linux/python/lib/python3.14/LICENSE.txt</code></td></tr>
         <tr><td>Windows 随包 CPython 内置原生库包括 OpenSSL 3.5.9、libffi、SQLite 3.50.4、
@@ -1356,7 +1361,7 @@ SOFTWARE.</pre>
       <strong>dlqq-mcp-server <span id="creditMcpVersion"></span></strong>
       <p>服务器及其依赖的许可证和版权声明由
         <a href="https://github.com/donglouqiaoque/dlqq-mcp-server-java-server" target="_blank" rel="noopener noreferrer">MCP 服务器项目</a>
-        单独管理。以下原文来自 <code>dlqq_mcp_server.jar</code> 所在的 <code class="credit-runtime">.runtime/win</code> 目录。</p>
+        单独管理。包含内置服务时，从 <code>dlqq_mcp_server.jar</code> 所在的 <code class="credit-runtime">.runtime/win</code> 目录读取原文。</p>
       <div class="credit-docs"></div>
       <div class="credit-status muted" role="status"></div>
     </div>

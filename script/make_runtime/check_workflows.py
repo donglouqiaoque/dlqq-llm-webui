@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import sys
 from threading import Event
 import unittest
@@ -136,7 +137,9 @@ class WorkflowChecks(unittest.TestCase):
             ("linux", "linux", "python/bin/python3", "java/bin/java"),
             ("darwin", "mac", "python/bin/python3", "java/bin/java"),
         ):
-            with self.subTest(system=system), patch.object(sys, "platform", system):
+            # 模拟各平台的完整运行时。无内置 MCP 的预设由专门的测试覆盖。
+            with (self.subTest(system=system), patch.object(sys, "platform", system),
+                  patch.object(common, "DEB_WITHOUT_MCP", False)):
                 runtime = root / ".runtime" / folder
                 self.assertEqual(common.runtime_dir(root), runtime)
                 with patch.object(Path, "is_file", return_value=True):
@@ -162,6 +165,56 @@ class WorkflowChecks(unittest.TestCase):
                 common.runtime_dir(root)
         self.assertEqual(Path(webui_state.LOGO_PATH), common.runtime_dir(ROOT) / "logo.ico")
         self.assertEqual(Path(webui_state.LOGO_PNG_PATH), common.runtime_dir(ROOT) / "logo.png")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux tray")
+    def test_linux_tray_port_prompt(self):
+        from web import linux_launcher
+        occupied, available = Mock(), Mock()
+        occupied.bind.side_effect = OSError(98, "occupied")
+        prompt = Mock(side_effect=["invalid", "65536", "49200"])
+        with patch.object(linux_launcher.socket, "socket", side_effect=[occupied, available]):
+            self.assertIs(linux_launcher.listen(49134, prompt), available)
+        occupied.close.assert_called_once()
+        available.bind.assert_called_once_with(("127.0.0.1", 49200))
+        available.listen.assert_called_once()
+        self.assertEqual(prompt.call_count, 3)
+        with patch.object(linux_launcher.socket, "socket", return_value=occupied):
+            self.assertIsNone(linux_launcher.listen(49134, Mock(return_value="")))
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux tray")
+    def test_linux_tray_listener_reopen_and_shutdown(self):
+        from web import webui_main as entry
+        reader, writer = os.pipe()
+        listener = Mock(family=entry.socket.AF_INET)
+        listener.getsockname.return_value = ("127.0.0.1", 49134)
+        listener.getsockopt.return_value = 1
+        env = {"DLQQ_LAUNCHER": "tray", "DLQQ_LAUNCHER_ID": "a" * 48,
+               "DLQQ_LAUNCHER_SOCKET": "a000", "DLQQ_LAUNCHER_REOPEN": f"{reader:x}"}
+        with (patch.dict(os.environ, env), patch.object(entry, "_RESTART_STATE_FILE", ""),
+              patch.object(entry.socket, "socket", side_effect=[listener, Mock()])):
+            server = entry._launcher_server()
+            try:
+                self.assertIs(server.socket, listener)
+                self.assertEqual(server.server_address, listener.getsockname())
+                self.assertTrue(entry._RESTART_STATE_FILE.endswith("restart-state-" + "a" * 48 + ".json"))
+                self.assertFalse(os.get_inheritable(reader))
+                self.assertNotIn("DLQQ_LAUNCHER_SOCKET", os.environ)
+                listener.bind.assert_not_called()
+                self.assertFalse(server.reopen_requested())
+                os.write(writer, b"OO")
+                with patch.object(entry, "_RESTARTING", True):
+                    self.assertFalse(server.reopen_requested())
+                self.assertTrue(server.reopen_requested())
+                self.assertFalse(server.reopen_requested())
+                os.close(writer)
+                writer = None
+                with self.assertRaises(entry._TrayClosed):
+                    server.service_actions()
+            finally:
+                if writer is not None:
+                    os.close(writer)
+                server.server_close()
+            listener.close.assert_called_once()
 
     def test_flat_workspace_upgrade(self):
         root = ROOT / "earlier installation"
@@ -906,19 +959,23 @@ class MCPChecks(unittest.TestCase):
         return {"content": [], "isError": not obj["success"], "structuredContent": obj}
 
     def test_builtin_transports_and_saved_overrides(self):
+        bundled = not common.DEB_WITHOUT_MCP
         with patch("builtins.open", side_effect=FileNotFoundError):
             stdio, http = webui_mcp.load_mcp_servers()
-            self.assertEqual(webui_mcp.enabled_mcp_servers(), [stdio])
+            self.assertEqual(webui_mcp.enabled_mcp_servers(), [stdio] if bundled else [])
         self.assertEqual((stdio["id"], stdio["name"], stdio["transport"], stdio["enabled"]),
-                         ("dlqq-mcp-stdio", "dlqq-mcp", "stdio", True))
+                         ("dlqq-mcp-stdio", "dlqq-mcp", "stdio", bundled))
         self.assertEqual(http, {"id": "dlqq-mcp-http", "name": "dlqq-mcp-http", "enabled": False,
                                 "transport": "http", "url": "http://127.0.0.1:49129/mcp", "result_format": "json"})
         self.assertFalse(mcp_client.is_enabled({"id": http["id"]}))
         self.assertTrue(mcp_client.is_enabled({"id": "third-party"}))
         defaults = mcp_builtin.form_defaults()
         self.assertEqual(defaults["url"], http["url"])
-        self.assertIn('"-Dfile.encoding=UTF-8" -jar ', defaults["http_command"])
-        self.assertIn("--transport http --host 127.0.0.1 --port 49129 --path /mcp -json", defaults["http_command"])
+        if bundled:
+            self.assertIn('"-Dfile.encoding=UTF-8" -jar ', defaults["http_command"])
+            self.assertIn("--transport http --host 127.0.0.1 --port 49129 --path /mcp -json", defaults["http_command"])
+        else:
+            self.assertEqual(defaults["http_command"], "")
         self.assertTrue(defaults["args"].endswith('" -json'))
         java = "java.exe" if sys.platform == "win32" else "java"
         self.assertEqual(Path(mcp_builtin.expand_runtime(defaults["command"], ROOT)),
@@ -1005,6 +1062,8 @@ class MCPChecks(unittest.TestCase):
 
     def test_mcp_switch_persists_and_releases_only_its_client(self):
         stdio, http = webui_mcp.builtin_mcp_servers()
+        # 此处测试用户配置的开关，独立于发行包是否提供本地服务端。
+        stdio.update(command="test-stdio", enabled=True)
         sid, hid = stdio["id"], http["id"]
         stored = {"version": 2, "servers": [stdio, http]}
         clients = []
@@ -1102,15 +1161,54 @@ class MCPChecks(unittest.TestCase):
             spawn.return_value.poll.return_value = None
             root = ROOT / "with spaces"
             with patch.object(common, "find_root", return_value=str(root)):
-                stdio = mcp_client.client_for(mcp_builtin.stdio_config())
+                stdio = mcp_client.client_for(dict(mcp_builtin.stdio_config(), enabled=True))
             runtime = common.runtime_dir(root)
             java = "java.exe" if sys.platform == "win32" else "java"
             self.assertEqual(spawn.call_args.args[0], [str(runtime / "java/bin" / java),
                              "-Dfile.encoding=UTF-8", "-jar", str(runtime / "dlqq_mcp_server.jar"), "-json"])
             self.assertEqual(spawn.call_args.kwargs["cwd"], str(runtime / "default_workspace"))
+            self.assertNotIn("env", spawn.call_args.kwargs)
             hook.assert_called_once_with(spawn.return_value)
             stdio.close()
             spawn.return_value.terminate.assert_called_once()
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Debian packaging")
+    def test_deb_mcp_keeps_the_jar_in_the_installation(self):
+        app = ROOT / "installed app"
+        user = ROOT / "测试用户's data"
+        data, runtime = common.runtime_dir(user), common.runtime_dir(app)
+        java, jar = str(runtime / "java/bin/java"), str(runtime / "dlqq_mcp_server.jar")
+        with (patch.object(common, "find_root", return_value=str(user)),
+              patch.object(common, "resource_root", return_value=app),
+              patch.object(common, "DEB_WITHOUT_MCP", False),
+              patch.object(mcp_client.subprocess, "Popen") as spawn,
+              patch.object(mcp_client.threading, "Thread"),
+              patch.object(mcp_client, "_process_hook", None)):
+            cfg = mcp_builtin.stdio_config()
+            mcp_client.StdioMCPClient(cfg).start()
+            self.assertEqual(spawn.call_args.args[0], [java, "-Dfile.encoding=UTF-8", "-jar", jar, "-json"])
+            self.assertEqual(spawn.call_args.kwargs["cwd"], str(data / "default_workspace"))
+            self.assertEqual(spawn.call_args.kwargs["env"]["DLQQ_MCP_DATA_ROOT"], str(data))
+            command = shlex.split(mcp_builtin.form_defaults()["http_command"])
+            self.assertEqual(command[:5], [f"DLQQ_MCP_DATA_ROOT={data}", java, "-Dfile.encoding=UTF-8", "-jar", jar])
+            for custom in (dict(cfg, id="custom"), dict(cfg, command="custom"),
+                           dict(cfg, args=cfg["args"].replace(".jar", ".jar.bak"))):
+                mcp_client.StdioMCPClient(custom).start()
+                self.assertNotIn("env", spawn.call_args.kwargs)
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Debian packaging")
+    def test_deb_without_mcp_disables_only_the_bundled_preset(self):
+        with patch.object(common, "DEB_WITHOUT_MCP", True):
+            preset = mcp_builtin.stdio_config()
+            self.assertFalse(preset["enabled"])
+            self.assertFalse(mcp_builtin.form_defaults()["http_command"])
+            saved = dict(preset, enabled=True)
+            self.assertFalse(webui_mcp._normalize_mcp_server(saved)["enabled"])
+            for custom in (dict(saved, command="custom"), dict(mcp_builtin.http_config(), enabled=True)):
+                self.assertTrue(webui_mcp._normalize_mcp_server(custom)["enabled"])
+            with patch.object(webui_mcp, "load_mcp_servers", return_value=[preset]):
+                with self.assertRaisesRegex(ValueError, "不含内置 MCP"):
+                    webui_mcp.set_mcp_enabled(preset["id"], True)
 
     def test_http_handshake_headers_session_workspace_and_close(self):
         cfg = dict(mcp_builtin.http_config(), enabled=True)

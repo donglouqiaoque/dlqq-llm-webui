@@ -1,4 +1,4 @@
-"""Resolve the reviewed Windows runtime, audit its licenses and copy only owned files."""
+"""Resolve runtime distributions, audit licenses and copy only owned files."""
 from __future__ import annotations
 
 import argparse
@@ -26,9 +26,9 @@ APPROVED = {
 }
 
 
-def requirements():
+def read_pins(path):
     pins = {}
-    for line in (HERE / "constraints.txt").read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         spec, _, license_id = line.partition("#")
         if not spec.strip():
             continue
@@ -37,6 +37,11 @@ def requirements():
         if key in pins or license_id.strip() not in APPROVED:
             raise ValueError(f"Duplicate or unreviewed runtime requirement: {line}")
         pins[key] = version, license_id.strip()
+    return pins
+
+
+def requirements():
+    pins = read_pins(HERE / "constraints.txt")
     roots = []
     for line in (HERE / "requirements.txt").read_text(encoding="utf-8").splitlines():
         spec = line.partition("#")[0].strip()
@@ -45,9 +50,9 @@ def requirements():
     return pins, roots
 
 
-def resolve(site, *, strict=False):
+def resolve(site, *, strict=False, requirements_data=None):
     """Follow extras and platform markers. A shared namespace is not a distribution."""
-    pins, roots = requirements()
+    pins, roots = requirements_data if requirements_data is not None else requirements()
     installed = {}
     for dist in metadata.distributions(path=[str(site)]):
         key = canonicalize_name(dist.name)
@@ -278,12 +283,12 @@ def inventory(target, *, release=False, verify=False):
           f"WebUI inventory: {len(rows)} packages.")
 
 
-def write_manifest(licenses, rows, verify):
+def write_manifest(licenses, rows, verify, *, platform="win"):
     manifest = licenses / "packages.json"
     text = licenses / "THIRD-PARTY-NOTICES.txt"
     lines = ["WebUI Python packages, including indirect dependencies",
              "Full copyright, license and notice texts are in the indicated files.",
-             "File paths are relative to .runtime/win/python.", ""]
+             f"File paths are relative to .runtime/{platform}/python.", ""]
     for row in rows:
         lines += [f"{row['name']} {row['version']}  {row['license']}", *row["copyright"]]
         if row["author"]:
@@ -298,8 +303,9 @@ def write_manifest(licenses, rows, verify):
         text.write_text(body, encoding="utf-8")
 
 
-def smoke_test():
-    import bleak
+def smoke_test(*, bluetooth=True):
+    if bluetooth:
+        import bleak
     import sqlite3
     import ssl
     from PIL import Image, features
@@ -322,7 +328,7 @@ def smoke_test():
         result = graph.compile().invoke({"value": "ready"})
     if result["value"] != "ready" or not all(features.check(f) for f in ("webp", "jpg", "zlib")):
         raise RuntimeError("Graph or image codec check failed")
-    print("LangChain, LangGraph, image codecs, WebSockets and BLE imports OK.")
+    print("LangChain, LangGraph, image codecs and WebSockets OK." + (" BLE imports OK." if bluetooth else ""))
 
 
 if __name__ == "__main__":

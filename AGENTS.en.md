@@ -60,7 +60,7 @@ Each CLI invocation has its own in-memory log in `code/providers/cli_logs.py`. G
    must go under `.ai_res\script`, temporary output under `.ai_res\temp`; **never write them into
    `.cache`**, which is only for runtime cache data.
 7. **Fixed entry/build script locations**: source build scripts live under `script\`
-   (`compile_start\` builds the C launcher, `make_runtime\` rebuilds the runtime,
+   (`compile_start\` builds the Windows launcher or generates the Linux script, `make_runtime\` rebuilds the runtime,
    `make_release\` builds the release package); `.runtime\` holds only build output and the
    bundled runtime. Do not scatter `.bat` / `.ps1` / `.py` files into the project root or other
    directories.
@@ -128,6 +128,7 @@ Each CLI invocation has its own in-memory log in `code/providers/cli_logs.py`. G
     dependencies. Its notice states that MCP manages its licenses separately and points to the
     server repository and the notices beside the platform JAR. On Windows these are `.runtime/win/LICENSE`,
     `.runtime/win/THIRD-PARTY-NOTICES.txt` and `.runtime/win/licenses/`.
+    Full Linux packages keep the same three items under `.runtime/linux/` and Java notices under `java/legal/`.
     Keep `.runtime` ignored. Load WebUI and MCP license data separately in their own Credits tabs.
 23. **Ask the user when blocked; do not keep forcing it**: when hitting a platform limitation,
     missing credentials/permissions, a task that needs the user to change a server or repository,
@@ -149,9 +150,9 @@ Each CLI invocation has its own in-memory log in `code/providers/cli_logs.py`. G
 Everything except the source build scripts under script\, and the build output and bundled
 runtime under .runtime\, lives under code\ and web\.
 script/                 source build scripts
-  compile_start/        compile_start_exe.bat / start.c / start.rc / resource.h / logo.ico / logo.png: builds .runtime\win\start.exe
+  compile_start/        compile_start_exe.bat builds the Windows C launcher, compile_start.sh uses start.sh.in for Linux, both share icons
   make_runtime/         Python rebuild, dependency pins, notices and offline workflow checks
-  make_release/         runtime and license audits, release build and installer template
+  make_release/         runtime and license audits, Windows installer template, Linux deb build and verification
 .env/                   read-only upstream environment samples (bin\python, bin\java, bin\mingw64, zip)
 .runtime/               local runtime and build output (not in git)
   win/                  Windows runtime
@@ -164,14 +165,18 @@ script/                 source build scripts
     default_workspace/  default Agent workspace
     qqbot/              default QQ workspace root
     mingw64/            MinGW-w64 used to build start.exe (build output)
-  linux/                separately installed runtime for local Linux development
+  linux/                Linux runtime, launcher, icons and optional built-in MCP
+    start.sh            tray launcher, runs the WebUI with project Python
+    logo.ico logo.png   site and tray icons
   mac/                  reserved for the macOS runtime
-.release/               release output (bin / zip / exe / .iss_files, not in git)
+.release/               release output (bin / zip / exe / deb / .iss_files, not in git)
 licenses/               bundled third-party license texts and licenses of non-distributed reference implementations
 code/                   Python backend source root
   webui.py              Launcher entry point, loads web.webui_main
   config/version.json   Project name and version
   web/                  Local console
+    linux_launcher.py   Linux desktop instance, port, log and backend process management
+    linux_tray.py       GTK dialogs, GApplication and the Ayatana tray menu
     webui_main.py       Port binding, HTTP server, restart and shutdown
     webui_server.py     HTTP handler and API/SSE routes
     webui_state.py      Entry paths, shared locks, state and SSE hub
@@ -299,6 +304,10 @@ licenses/               WebUI license texts and source information
 ## 3. Startup chain and process model
 
 ```
+script/compile_start/compile_start.sh       ← generates .runtime/linux/start.sh and icons
+  └─ .runtime/linux/start.sh
+       └─ .runtime/linux/python/bin/python3 -s -P code/webui.py
+
 script\compile_start\compile_start_exe.bat   ← builds .runtime\win\start.exe
   └─ .runtime\win\start.exe (start.exe at the root of a release)
        └─ .runtime\win\python\python.exe code\webui.py    ← foreground, torch loads in training or inference workers
@@ -314,12 +323,30 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\win\start.exe
   Python and forwards command-line arguments. Run `script\compile_start\compile_start_exe.bat`
   on Windows for a new checkout or an upgrade from the flat layout. The old launcher embeds the
   previous path, which the release script checks when using `-SkipBuild`. Releases include the executable.
-- **No user-facing CLI**: docs must not advertise command-line usage. `--config` / `--parent-pid` /
-  `--events` are an **internal protocol** between the WebUI and its children; no compatibility promise.
+- **Linux launcher.** `bash script/compile_start/compile_start.sh` generates an executable from
+  the template and copies both icons. `--check` verifies file contents and execute permissions
+  on the launcher and project Python without writing files. Neither mode installs dependencies
+  or starts the WebUI. `script/compile_start/check_linux_start.py` tests both scripts in a
+  temporary project. With `--desktop` a probe exercises the real tray, repeat activation,
+  restart and exit in the current desktop session without running the WebUI or MCP.
+  `start.sh` locates the project root, clears external Python paths and inherited tray variables
+  and detaches from the terminal by default. The Debian desktop entry uses `Terminal=false`
+  and requires system `libayatana-appindicator3-1`, GTK 3 and GIO. Explicit `--foreground`
+  enables terminal debugging with `Ctrl+C` and reuses the arguments and `restart-state.json` on exit code 75.
+- **Linux tray.** GApplication identifies an instance by user, project root device and inode.
+  A second launch or Open WebUI signals the existing backend through a pipe. The backend
+  opens its own URL with its token. The launcher waits for the panel connection before
+  starting the backend. It logs to `.cache/logs/launcher/launcher-<instance-id>.log` and omits
+  the token from the startup address. Exit or loss of the tray closes the pipe, triggering
+  normal cleanup on EOF. Closing a browser tab keeps tasks running. The desktop sizes the
+  icon, menus and dialogs.
+- **Internal protocol.** Document only the platform launchers. `--config` / `--parent-pid` /
+  `--events` are reserved for communication between the WebUI and its children. They have no
+  user-facing CLI or compatibility guarantee.
 - **Platform directories**. `common.runtime_dir(root)` maps `sys.platform` to `.runtime/win`,
   `.runtime/linux` or `.runtime/mac` for Python, Java, MCP, icons and manifests. The WebUI and
   its children use the project interpreter. Windows uses `python/python.exe`. Linux and macOS
-  use `python/bin/python3`. Only Windows currently ships with a runtime and build scripts.
+  use `python/bin/python3`. The Windows installer and Linux Debian package each ship their own runtime.
   `common.resolve_python()` ignores `python=` and never falls back to PATH or another platform.
   Only Windows suggests `script\make_runtime\make_runtime_env.ps1` for a missing interpreter.
 - **Local Linux development**. For a separate CPython 3.14.10 installation (PSF-2.0), the license
@@ -328,6 +355,24 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\win\start.exe
   `python/licenses/runtime-constraints.txt` for installation. The adjacent `packages.json` and
   `THIRD-PARTY-NOTICES.txt` cover this platform’s WebUI dependencies and exclude packages used
   only for training or fine-tuning.
+- **Linux releases.** `bash script/make_release/make_release_env.sh` builds natively on amd64 or
+  arm64 under `.release/<project_name>-<version>/deb/`. The default build requires built-in MCP,
+  matching licenses and JDK 25 for `jlink`. Missing inputs stop the build. Only `--without-mcp`
+  omits MCP, Java, Bleak and dbus-fast. The WebUI tray uses system libraries independently.
+  The MCP Linux tray and Bluetooth backend share the bundled Python and dbus-fast. Full builds
+  compare the MCP JAR to the input and use Java `--dry-run` to verify the entry point. When the
+  JAR contains `py/linux_tray.py`, check the module and its D-Bus dependencies offline without
+  running the server or connecting to the desktop. `--audit-only` runs read-only checks and
+  `--skip-build` reuses a verified launcher. Linux excludes WinRT pins. The full build merges
+  `constraints-linux.txt`. Relocate the CPython fallback prefix and build paths only in the release
+  copy. Select dependencies via RECORD and infer system requirements with `dpkg-shlibdeps`.
+  Publish only after `check_deb.py` extracts the package, tests offline and checks user initialization.
+- **Debian user directory.** `/usr/bin/dlw` runs `/opt/dlw/.runtime/linux/deb_launch.py`.
+  Program files live in `/opt/dlw`. The user root is `$XDG_DATA_HOME/dlw` or `~/.local/share/dlw`
+  by default. `dlw --check` initializes it and exits. `common.find_root()` derives the writable root
+  from the user's virtual environment. `common.resource_root()` locates the installed assets.
+  Preserve the project layout for `.cache/`, `properties/`, `model/`, `res/` and both workspaces
+  under `.runtime/linux/`. Leave existing settings, demo directories and source checkout data intact.
 - **Workspaces**. New workspaces use the active platform directory. If the corresponding path
   does not exist, `common.runtime_workspace()` reuses an existing flat workspace. Custom paths
   remain unchanged. WebUI creates its default workspace before starting MCP.
@@ -388,17 +433,21 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\win\start.exe
 - **UI theme**: the header theme menu supports system / dark / light (system by default).
   The first paint is set by an inline script in `index.html`; the choice persists in
   `localStorage` under `dlqq-theme`, and xterm colors follow the theme.
+- **Linux layout.** `index.html` sets `html[data-desktop="linux"]` from the browser platform,
+  excluding Android. Load `css/base/linux.css` before `theme.css` and scope its system font,
+  navigation, sidebar and form rules to that selector. Use the available window width and
+  avoid applying device scaling twice. Preserve the existing Windows styles and dimensions.
 - **Instance identity** uses the executable's volume serial number and file ID within a Windows
   login session. Shortcuts and hard links reopen the same instance. Separate copies run independently
   even with identical versions. Tray actions and repeated launches signal a per-file named event.
   The backend opens its own URL with its token. Never look up other instances by window class,
   version or fixed port. Executables in one project directory share project data.
-- **Lifecycle** is managed by the tray. Right-click the tray icon and select Exit to stop the WebUI
+- **Windows lifecycle** is managed by the tray. Right-click the tray icon and select Exit to stop the WebUI
   and its children. Training continues after the browser tab closes. Startup output goes to
   `.cache\logs\launcher\launcher-<file-id>.log`.
-- **Restart after migration** saves the address and token in a one-time
-  `.cache\runtime\restart-state-<file-id>.json`. Python stops child processes and the HTTP server
-  and exits with code 75. The tray keeps the listener and reopen event for the replacement Python
+- **Restart after migration** in Windows and Linux tray mode saves the address and token in a one-time
+  `.cache/runtime/restart-state-<instance-id>.json`. Python stops child processes and the HTTP server
+  and exits with code 75. The tray keeps the listener and reopen event (a pipe on Linux) for the replacement Python
   process. A direct `python code\webui.py` launch uses `restart-state.json` and starts its own
   detached replacement. The frontend locks the page on `restarting=true` and asks the user to refresh or reopen
   the browser.
@@ -406,7 +455,10 @@ script\compile_start\compile_start_exe.bat   ← builds .runtime\win\start.exe
   parent handle and call `os._exit(1)` when the parent is gone (protects against a hard-killed webui).
 - **Job Object**: children also join a `KILL_ON_JOB_CLOSE` job, so when the webui process dies the
   kernel kills every process in the job — even if the tray process is force-killed mid-run.
-- **Port selection** defaults to `127.0.0.1:49134` or uses `--port`. Check the instance first.
+- **Port selection** defaults to `127.0.0.1:49134` or uses `--port`. The Linux tray checks the
+  instance first, binds an exclusive listener and passes it to the backend. Enable
+  `SO_REUSEADDR` for immediate relaunch and keep `SO_REUSEPORT` disabled. Conflicts use
+  a GTK dialog in desktop mode and a terminal prompt in foreground mode. On Windows, check the instance first.
   A new launcher must bind with `SO_EXCLUSIVEADDRUSE` and listen before creating the tray icon,
   log or Python process. Conflicts require an always-on-top input dialog. Accept only a free port
   from 1 through 65535. Never switch automatically. Cancel, close or empty Enter exits.
@@ -852,6 +904,11 @@ QQ submits raw MCP tool names in the `tools` request field. Agent assigns model-
 
 **MCP / Agent** uses `tools/mcp_client.py` for STDIO (one JSON message per line) and Streamable
 HTTP. Enable `dlqq-mcp-stdio` by default with bundled Java and `-json`. Disable `dlqq-mcp-http` by default.
+Full Debian packages keep the main JAR, Java, `libs/` and notices in `/opt/dlw/.runtime/linux/`.
+The bundled STDIO child and copied HTTP command pass the absolute path of the user's `.runtime/linux`
+in `DLQQ_MCP_DATA_ROOT` for the server's `.dlqq/` and default workspace. Leave custom commands alone.
+`--without-mcp` disables the built-in STDIO preset, hides the bundled server command and keeps external
+servers available. Credits indicates when the server is absent from the package.
 The global `enabled` flag controls connections. Disabling a server closes its client, stops retries,
 and excludes tools from cached detection results and old snapshots. Chat, Agent, QQ and permission
 queries use only globally enabled servers. Permission queries prefer STDIO, then HTTP.

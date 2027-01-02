@@ -50,9 +50,9 @@
 
 ## 快速开始
 
-项目按平台存放运行时。Windows 使用 `.runtime/win/`，Linux 本地开发环境使用
-`.runtime/linux/`，macOS 预留 `.runtime/mac/`。目前只随包提供 Windows 运行时和构建入口。
-Linux 开发环境需单独准备，详见[Linux 运行时核对](#linux-运行时核对)。
+项目按平台存放运行时。Windows 使用 `.runtime/win/`，Linux 使用 `.runtime/linux/`，macOS 预留
+`.runtime/mac/`。Windows 安装包和 Linux Debian 包各自附带对应平台的运行时。
+从源码运行 Linux 版前请参阅 [Linux 运行时核对](#linux-运行时核对)。
 
 Windows 源码包首次使用时运行 `script\compile_start\compile_start_exe.bat`（自动模式加 `-ai`），
 然后双击 `.runtime\win\start.exe`。发行包直接双击根目录的 `start.exe`。
@@ -64,6 +64,38 @@ Windows 源码包首次使用时运行 `script\compile_start\compile_start_exe.b
 再次双击同一个 EXE 会打开该实例正在使用的地址。不同的 EXE 文件即使版本相同也能分别运行，
 每个实例使用独立的端口。将鼠标停在托盘图标上可以查看端口和启动器路径。
 同一项目目录下的多份 EXE 仍会共享项目数据，需要隔离数据时请使用不同的项目目录。
+
+**Linux Debian 安装包**。用系统的软件包安装器打开与系统架构和依赖版本匹配的 `.deb`。
+安装后从应用菜单打开「鸫楼桥鹊AI大模型WebUI」。程序在系统托盘中运行并打开默认浏览器，全程无需终端。
+关闭浏览器标签后任务继续运行。再次点击应用图标或选择托盘里的「打开 WebUI」即可回到当前实例。
+托盘也可以「打开日志」「打开目录」或「退出」。退出会停止 WebUI 及其子进程。
+安装版的「打开目录」指向个人目录，源码版指向工程根目录。启动日志位于其中的 `.cache/logs/launcher/`。
+完整包启用内置 STDIO MCP 时，支持系统托盘的服务器还会显示自己的图标，可从那里打开 MCP 控制台。
+`dlw --check` 只初始化个人目录并显示路径，不启动服务。
+
+程序位于 `/opt/dlw`。个人目录默认为 `~/.local/share/dlw`，设置了绝对路径的 `XDG_DATA_HOME` 时
+使用 `$XDG_DATA_HOME/dlw`。个人目录内保留 `.cache/`、`properties/`、`model/`、`res/` 和
+`.runtime/linux/` 的相对位置。默认 Agent 和 QQ 工作区分别在后者的 `default_workspace/` 和 `qqbot/`。
+首次使用时只补齐缺失的配置目录、示例模型和语料目录。升级和卸载保留个人数据，不自动搬移源码工程里的文件。
+
+**Linux 源码启动**。首次使用或更新启动模板和图标后，在项目根目录运行生成脚本。
+
+```bash
+bash script/compile_start/compile_start.sh
+```
+
+生成器把可执行的 `start.sh`、`logo.ico` 和 `logo.png` 放到 `.runtime/linux/`，不安装依赖。
+`.runtime/` 和 `.runtime/linux/` 需要是实际目录。可以在其他位置创建指向 `start.sh` 的软链接。
+加 `--check` 可只读核对脚本和图标的内容，以及脚本和项目 Python 的执行权限。此检查不验证 Python 包，也不启动服务。
+项目 Python 具备 `script/make_runtime/requirements.txt` 中的 WebUI 依赖后，在项目根目录运行
+`./.runtime/linux/start.sh`。与安装版一样，默认启动托盘并脱离终端。
+默认地址为 `127.0.0.1:49134`。从托盘退出后可以立即用原端口重开。若端口被其他程序占用，
+可在弹窗中输入可用端口或取消启动，程序不会自行换端口。
+需要前台调试或在无桌面环境中运行时，可在 `dlw` 或 `start.sh` 后加 `--foreground`，按 `Ctrl+C` 退出。
+
+Linux 桌面模式使用系统 GTK 3、GIO 和 Ayatana AppIndicator（Debian 系统包 `libayatana-appindicator3-1`）。
+托盘图标和菜单跟随桌面面板的大小与字体。Linux 浏览器中的 WebUI 按可用窗口宽度调整页签间距、
+侧栏和表单布局，沿用系统与浏览器的缩放设置。Windows 保留原有布局和比例。
 
 页面共有十六个标签页。
 
@@ -91,7 +123,7 @@ Windows 源码包首次使用时运行 `script\compile_start\compile_start_exe.b
 > 托盘菜单还可以重新打开 WebUI、打开本实例的启动日志和安装目录。启动日志按 EXE 分开存放在 `.cache\logs\launcher\`。
 > 每个模型目录里的权重文件带同名 `.sha256`，可在「签名」页核对后再加载。
 
-命令行不再是使用入口：`--config` / `--parent-pid` 这些参数只由 WebUI 内部调用。
+`--config` 和 `--parent-pid` 等参数只用于 WebUI 与子进程之间的内部调用。
 
 ## 环境准备
 
@@ -112,7 +144,7 @@ Windows 的 WebUI、训练、对话、桥接服务和签名统一使用项目内
 
 ### 第一次安装训练依赖
 
-1. 双击 `.runtime\win\start.exe`（发行包为根目录的 `start.exe`）打开 WebUI；
+1. 按[快速开始](#快速开始)中的平台说明打开 WebUI。
 2. 切到「环境」页；
 3. 点项目 Python 旁边的【检测环境】：检测芯片类型和已安装 torch 暴露的加速器（NVIDIA CUDA、AMD ROCm、Apple MPS、Intel XPU、Ascend NPU、Habana HPU、XLA/TPU、MTIA），读取当前已安装的 Torch / Numpy / transformers 版本；如果 torch 已安装，CUDA 输入框填入安装包自带的 `+cuXXX` 版本（例如已安装 `2.11.0+cu128` 就填 12.8），ROCm 填入安装包自带的 `+rocmX.Y`；未安装时才按实际驱动/系统检测处理；
 4. 安装表单按行填写：
@@ -166,6 +198,8 @@ WebUI 安装依赖使用项目解释器调用 `-m pip`。已有的自定义工�
 
 ### 打包发行
 
+#### Windows
+
 ```text
 script\make_release\make_release_env.ps1
 ```
@@ -200,9 +234,43 @@ WebUI 的 Python 清单位于 `.runtime\win\python\licenses\packages.json`，只
 
 自动化模式加 `-NoPause` 或 `-Ai`。用 `-SkipBuild` 打包已有入口时，脚本会拒绝仍指向旧路径的启动器。
 
+#### Linux Debian 包
+
+在目标架构的 Linux 系统（amd64 或 arm64）上准备 Bash、coreutils、diffutils、dpkg、dpkg-dev、
+binutils 和 desktop-file-utils。先核对[项目 Python 和许可清单](#linux-运行时核对)，再从工程根目录运行。
+
+```bash
+bash script/make_release/make_release_env.sh
+```
+
+默认构建完整包。`.runtime/linux/` 内需要 Microsoft Build of OpenJDK 25（含 `jlink` 和 `jmods`）、
+`dlqq_mcp_server.jar`、`libs/`、`LICENSE`、`THIRD-PARTY-NOTICES.txt` 和 `licenses/`。
+服务端需支持下文的 `DLQQ_MCP_DATA_ROOT`。构建时用 `jlink` 生成精简 Java 运行时，保留 `java/legal/`
+和服务端原始许可。缺材料时列出错误并退出。只需 WebUI 和外部 MCP 时，使用以下命令。
+
+```bash
+bash script/make_release/make_release_env.sh --without-mcp
+```
+
+- `--without-mcp` 省略内置服务器、Java、Bleak 和 dbus-fast。Bleak 用于蓝牙，dbus-fast 还用于 MCP 的 Linux 托盘。
+  WebUI 自身的托盘在两种包中都可用。两个版本的包名相同，
+  同版完整包可直接升级带 `~nomcp1` 后缀的包。
+- 两种模式都可加 `--audit-only` 只读检查现有入口、依赖、许可、示例模型签名和离线工作流。
+  构建时默认重新生成启动脚本和图标，加 `--skip-build` 则校验并沿用已有入口。
+- 产物写入 `.release/<project_name>-<version>/deb/`。`DEB_MAINTAINER` 默认为
+  `鸫楼桥鹊 <noreply@localhost>`，公开发布前请换成真实的 `姓名 <邮箱>`。
+  `dpkg-shlibdeps` 根据实际二进制生成依赖。请在计划支持的最旧系统上准备对应运行时和打包环境，
+  用 `dpkg-deb -f 文件名.deb Depends` 核对兼容性。
+- 脚本只精简发行副本，调整 CPython 的备用前缀和构建路径，按 `RECORD` 复制依赖。
+  完整包核对 MCP JAR 与构建输入一致，并用随包 Java 检查入口。若 JAR 含 Linux 托盘模块，
+  还会用 WebUI 随包的 CPython 检查该模块和 D-Bus 依赖，内置 MCP 与 WebUI 共用这个解释器。
+  不带本地训练包、缓存或个人工作区。生成后会在临时目录解包，复核依赖、许可、离线工作流和两次用户初始化，
+  验证通过后才替换同名产物。整个打包过程不安装软件或启动服务。
+
 ### 用哪个 Python
 
-解释器路径由所在平台决定。Linux 和 macOS 需在对应目录中另行提供原生运行时。
+解释器路径由所在平台决定。Linux 源码工程和 macOS 需另行准备原生运行时。
+Debian 安装版以随包 CPython 为基础，在个人目录下建立虚拟环境。环境页安装的训练依赖只写入个人环境。
 
 ```text
 Windows  .runtime/win/python/python.exe
@@ -220,8 +288,9 @@ macOS    .runtime/mac/python/bin/python3
 
 准备 Linux x86-64 开发环境时，将原生 CPython 放在 `.runtime/linux/python/`，将 Microsoft Build of OpenJDK 25
 放在 `.runtime/linux/java/`。项目解释器和 Java 入口分别为 `python/bin/python3` 和 `java/bin/java`。
-保留同版 MCP 服务端的 `dlqq_mcp_server.jar`、`libs/`、`LICENSE`、`THIRD-PARTY-NOTICES.txt`
-和 `licenses/`，与 `java/` 并列放置。站点图标为同级的 `logo.ico` 和 `logo.png`。
+使用内置 MCP 时，保留同版服务端的 `dlqq_mcp_server.jar`、`libs/`、`LICENSE`、
+`THIRD-PARTY-NOTICES.txt` 和 `licenses/`，与 `java/` 并列放置。
+启动脚本和站点图标按[快速开始](#快速开始)生成。运行 `bash script/compile_start/compile_start.sh --check` 可单独核对。
 
 以本地安装的 CPython 3.14.10（PSF-2.0）为例，许可证原文在
 `.runtime/linux/python/lib/python3.14/LICENSE.txt`。`python/VERSION.txt` 记录解释器和本机安装的包版本。
@@ -823,7 +892,7 @@ QQ 文件迁移要求来源有 `.dlqq-qqbot` 标记，非空目标也须是有�
 ## 目录结构
 ```
 script\                 源码构建脚本（构建入口、运行时、发行包）
-  compile_start\        编译 .runtime\win\start.exe（C 启动器 + 图标）
+  compile_start\        编译 Windows 启动器或生成 Linux 启动脚本，复制图标
   make_runtime\         重建项目 Python、锁定依赖、生成许可清单、离线验证工作流
   make_release\         发行预检、精简运行环境和打包脚本、安装模板
 .env\                   只读的上游环境样本（bin\python、bin\java、bin\mingw64、zip）
@@ -837,10 +906,12 @@ script\                 源码构建脚本（构建入口、运行时、发行�
     mingw64\            Windows 启动器编译工具链
     default_workspace\  Agent 默认工作区
     qqbot\              QQ 默认根工作区
-  linux\                单独安装的 Linux 本地开发运行时
+  linux\                Linux 运行时、启动脚本和图标，完整包还包括内置 MCP
+    start.sh            托盘入口，使用项目 Python 启动 WebUI
+    logo.ico logo.png   站点和托盘图标
   mac\                  macOS 运行时预留目录
 licenses\               随包第三方许可证文本，以及未随包分发的参考实现许可证
-.release\               发行包输出（bin / zip / exe / .iss_files，不进版本库）
+.release\               发行包输出（bin / zip / exe / deb / .iss_files，不进版本库）
 code\                   Python 后端，按功能分包
   webui.py              启动器调用的 WebUI 入口
   config\version.json   项目名和版本号
@@ -897,6 +968,9 @@ licenses\               WebUI 依赖的许可文本和源代码说明
 ## 常见问题
 
 **Q：双击后没有窗口，也没有托盘图标？**
+
+Linux 下先查看是否有端口提示，再检查桌面面板的 AppIndicator 支持。GNOME 用户可在「扩展」中检查
+AppIndicator 扩展是否已启用。首次启动时若无法连接托盘，程序会提示并退出，避免留下无法操作的后台服务。
 
 `start.exe` 是托盘程序，不会打开命令行窗口。先检查是否有置顶的端口输入窗口，再看右下角通知区域。
 等待选择端口时还没有启动后端，也不会生成新的启动日志。若后端启动失败，请按报错中的路径查看
@@ -1003,7 +1077,7 @@ Ollama/bge-m3:latest（API · 嵌入）
 
 | 名称 | 传输 | 默认状态 | 连接方式 |
 |---|---|---|---|
-| `dlqq-mcp` | STDIO | 启用 | WebUI 用随包 Java 启动 `dlqq_mcp_server.jar -json`，禁用时关闭子进程 |
+| `dlqq-mcp` | STDIO | 启用，无内置 MCP 的 Debian 包除外 | WebUI 用随包 Java 启动 `dlqq_mcp_server.jar -json`，禁用时关闭子进程 |
 | `dlqq-mcp-http` | HTTP | 禁用 | 连接独立运行的 `http://127.0.0.1:49129/mcp`，禁用时仅断开客户端 |
 
 服务器名称旁的【已启用 / 已禁用】开关对已保存的配置立即生效，不会提交表单中尚未保存的改动。
@@ -1012,8 +1086,13 @@ Agent 会话内的工具勾选会保留。两条预设同时启用时，工作�
 STDIO 配置中的 `${runtime}` 在启动时展开成当前平台的运行时目录，例如 `.runtime/win`。
 内置预设按平台选择 `java/bin/java.exe` 或 `java/bin/java`，保留自定义命令和启用状态。
 
+Debian 完整包的主 JAR、`libs/`、Java 和许可文件始终位于 `/opt/dlw/.runtime/linux/`。
+STDIO 子进程和【复制启动命令】生成的 HTTP 命令都将 `DLQQ_MCP_DATA_ROOT` 设为个人目录下
+`.runtime/linux` 的绝对路径。支持该变量的服务端将 `.dlqq/` 和默认 `default_workspace/` 放在这里，
+显式指定的工作区优先。`--without-mcp` 版本禁用内置 STDIO 预设并隐藏内置服务启动命令，仍可配置外部服务。
+
 要使用 HTTP，选择 `dlqq-mcp-http`。已有服务时填写实际地址，点击【保存】后启用。
-如果要单独运行随包服务，可在默认地址下点击【复制启动命令】，在 WebUI 根目录的 PowerShell 运行以下命令。
+如果要单独运行随包服务，可在默认地址下点击【复制启动命令】。Windows 在 WebUI 根目录的 PowerShell 中运行的示例如下。
 
 ```powershell
 .\.runtime\win\java\bin\java.exe "-Dfile.encoding=UTF-8" -jar .\.runtime\win\dlqq_mcp_server.jar --transport http --host 127.0.0.1 --port 49129 --path /mcp -json

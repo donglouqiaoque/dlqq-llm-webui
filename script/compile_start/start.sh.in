@@ -1,0 +1,36 @@
+#!/bin/bash
+# 由 compile_start.sh 安装到 .runtime/linux/start.sh。按实际位置定位工程，允许通过软链接启动。
+set -euo pipefail
+
+self=$(realpath -e -- "${BASH_SOURCE[0]}")
+root=${self%/*}
+if [[ "$root" == */.runtime/linux ]]; then
+    root=${root%/.runtime/linux}
+fi
+python="$root/.runtime/linux/python/bin/python3"
+entry="$root/code/webui.py"
+if [[ ! -f "$entry" || ! -r "$entry" ]]; then
+    printf '[错误] 找不到可读的 WebUI 入口：%s\n' "$entry" >&2
+    exit 1
+fi
+if [[ ! -f "$python" || ! -x "$python" ]]; then
+    printf '[错误] 找不到可执行的项目 Python：%s\n' "$python" >&2
+    exit 1
+fi
+
+cd -- "$root"
+unset PYTHONHOME PYTHONPATH DLQQ_LAUNCHER DLQQ_LAUNCHER_SOCKET DLQQ_LAUNCHER_REOPEN DLQQ_LAUNCHER_ID
+export PYTHONNOUSERSITE=1 PYTHONSAFEPATH=1 PYTHONUNBUFFERED=1 PYTHONIOENCODING=utf-8
+
+if [[ ${1-} != --foreground ]]; then
+    exec "$python" -I -B -X utf8 "$root/code/web/linux_launcher.py" "$@"
+fi
+
+# 仅显式请求前台调试时保留终端入口。
+shift
+export DLQQ_LAUNCHER_RESTART=1
+while true; do
+    status=0
+    "$python" -s -P "$entry" "$@" --host=127.0.0.1 || status=$?
+    (( status == 75 )) || exit "$status"
+done

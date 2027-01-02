@@ -87,19 +87,34 @@ def python(runtime, licenses, notices, credits):
     check(Path(sys.prefix).samefile(py), "Use the target Python interpreter for this audit")
     version = sys.version.split()[0]
     check(version in notices and version in credits, f"Review CPython {version}")
-    read(py / "LICENSE.txt", "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2",
-         "Microsoft Distributable Code", "libffi", "bzip2", "Zstandard")
-    read(licenses / "PYTHON-BUNDLED-LIBS.txt", version, ssl.OPENSSL_VERSION.split()[1],
-         sqlite3.sqlite_version, zlib.ZLIB_RUNTIME_VERSION, pyexpat.EXPAT_VERSION.split("_")[1],
-         decimal.__libmpdec_version__, unicodedata.unidata_version, ".".join(map(str, zstd.zstd_version_info)))
+    if sys.platform.startswith("linux"):
+        stdlib = py / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}"
+        read(stdlib / "LICENSE.txt", "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2")
+        read(py / "licenses/THIRD-PARTY-NOTICES.txt", "websockets", "langgraph")
+        license_path = (stdlib / "LICENSE.txt").relative_to(py.parents[2]).as_posix()
+        check(license_path in credits and license_path in notices, "Review Linux CPython license path")
+    else:
+        stdlib = py / "Lib"
+        read(py / "LICENSE.txt", "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2",
+             "Microsoft Distributable Code", "libffi", "bzip2", "Zstandard")
+        read(licenses / "PYTHON-BUNDLED-LIBS.txt", version, ssl.OPENSSL_VERSION.split()[1],
+             sqlite3.sqlite_version, zlib.ZLIB_RUNTIME_VERSION, pyexpat.EXPAT_VERSION.split("_")[1],
+             decimal.__libmpdec_version__, unicodedata.unidata_version, ".".join(map(str, zstd.zstd_version_info)))
     packages = json.loads(read(py / "licenses/packages.json"))
     versions = {item["name"].lower(): item["version"] for item in packages}
-    wheels = list((py / "Lib/ensurepip/_bundled").glob("*.whl"))
+    wheels = list((stdlib / "ensurepip/_bundled").glob("*.whl"))
     check([item.name for item in wheels] == [f"pip-{versions['pip']}-py3-none-any.whl"], "Review ensurepip")
     for name in ("langchain", "langchain-core", "langgraph", "langsmith", "pillow", "pydantic",
                  "tenacity", "pip", "setuptools", "packaging", "websockets", "certifi", "meteorjson"):
         check(f"{name} {versions[name]}" in notices.lower(), f"Review notice for {name}")
-    read(py / "licenses/meteorjson/LICENSE-MPL-2.0", "Mozilla Public License")
+    mpl = py / "licenses/meteorjson/LICENSE-MPL-2.0"
+    if sys.platform.startswith("linux"):
+        site = stdlib / "site-packages"
+        mpl = site / f"meteorjson-{versions['meteorjson']}.dist-info/licenses/LICENSE-MPL-2.0"
+        cert = site / f"certifi-{versions['certifi']}.dist-info/licenses/LICENSE"
+        read(cert, "Mozilla Public License")
+        read(licenses / "SOURCE-AVAILABILITY.txt", mpl.relative_to(site).as_posix(), cert.relative_to(site).as_posix())
+    read(mpl, "Mozilla Public License")
     print(f"Checked CPython {version}, native components, ensurepip and Python attributions.")
 
 
@@ -128,7 +143,7 @@ def web(root, notices, credits):
     print("Checked front-end libraries, font set and license files.")
 
 
-def audit(root, release):
+def audit(root, release, *, with_mcp=True):
     sys.path.insert(0, str(root / "code"))
     from core import common
     from web.webui_credits import WEBUI_LICENSE_FILES, credits
@@ -140,14 +155,23 @@ def audit(root, release):
     for file in required:
         read(root / "licenses" / file)
     read(root / "licenses/SOURCE-AVAILABILITY.txt", "certifi", "meteorjson")
-    originals = mcp_files(runtime)
-    if release:
-        check(originals == mcp_files(common.runtime_dir(Path(__file__).resolve().parents[2])),
-              "Release MCP notices differ from the original files beside the jar")
-    print(f"Checked {len(originals)} original MCP notice files.")
+    if with_mcp:
+        originals = mcp_files(runtime)
+        if release:
+            check(originals == mcp_files(common.runtime_dir(Path(__file__).resolve().parents[2])),
+                  "Release MCP notices differ from the original files beside the jar")
+        print(f"Checked {len(originals)} original MCP notice files.")
+        java(runtime, release)
+    else:
+        check(sys.platform.startswith("linux"), "Only Linux supports a WebUI-only package")
+        if release:
+            check(common.DEB_WITHOUT_MCP and not any((runtime / name).exists() for name in
+                  ("java", "libs", "dlqq_mcp_server.jar", "LICENSE", "THIRD-PARTY-NOTICES.txt", "licenses")),
+                  "Unexpected MCP payload or missing WebUI-only marker")
     notices = read(root / "THIRD-PARTY-NOTICES.txt", "dlqq-llm-webui", "SOURCE-AVAILABILITY.txt",
                    "单独管理", "https://github.com/donglouqiaoque/dlqq-mcp-server-java-server",
-                   ".runtime/win/LICENSE", ".runtime/win/THIRD-PARTY-NOTICES.txt", ".runtime/win/licenses/")
+                   ".runtime/win/LICENSE", ".runtime/win/THIRD-PARTY-NOTICES.txt", ".runtime/win/licenses/",
+                   ".runtime/linux/LICENSE", ".runtime/linux/THIRD-PARTY-NOTICES.txt", ".runtime/linux/licenses/")
     html = read(root / "web/index.html", 'data-credit="webui"', 'data-credit="mcp"', '/assert/js/system/credits.js')
     ui_html, mcp_html = html.split('id="creditWebui"', 1)[1].split('id="creditMcp"', 1)
     mcp_html = mcp_html.split("</section>", 1)[0]
@@ -155,10 +179,9 @@ def audit(root, release):
     check("credit-docs" in ui_html and "credit-python" in ui_html, "Missing WebUI credits panel")
     data = credits(root, "webui")
     check(not data["missing"] and data["packages"], f"Incomplete WebUI credits: {data['missing']}")
-    check(not any(row["name"].lower().startswith(("bleak", "winrt-")) for row in data["packages"]),
+    check(not any(row["name"].lower().startswith(("bleak", "dbus-fast", "winrt-")) for row in data["packages"]),
           "MCP-only Python packages in WebUI credits")
     check(all(not f["path"].startswith(".runtime/") for f in data["files"]), "MCP documents in WebUI")
-    java(runtime, release)
     python(runtime, root / "licenses", notices, ui_html)
     web(root, notices, ui_html)
     print("Notice checks passed. Confirm corresponding sources before publishing.")
